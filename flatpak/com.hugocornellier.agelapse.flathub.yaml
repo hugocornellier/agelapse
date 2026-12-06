@@ -42,6 +42,10 @@ finish-args:
   - --talk-name=org.freedesktop.ScreenSaver
   - --talk-name=org.gnome.SessionManager
 
+  # Flathub updates the app itself, so the in-app update check stays off.
+  # (A flatpak cannot otherwise tell which remote it was installed from.)
+  - --env=AGELAPSE_DISTRIBUTION=flathub
+
 # FFmpeg extension for video encoding
 add-extensions:
   org.freedesktop.Platform.ffmpeg-full:
