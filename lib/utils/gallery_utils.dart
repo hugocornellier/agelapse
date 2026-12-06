@@ -547,10 +547,12 @@ class GalleryUtils {
     }
 
     // One private folder per archive: several zips import in parallel, and
-    // their entries often share names (IMG_0001.jpg).
-    final Directory workDir = await Directory(
+    // their entries often share names (IMG_0001.jpg). The temp root is not
+    // guaranteed to exist (macOS returns a cache folder it does not create).
+    final Directory tempRoot = await Directory(
       await zipTempRoot(),
-    ).createTemp('zip_import_');
+    ).create(recursive: true);
+    final Directory workDir = await tempRoot.createTemp('zip_import_');
     try {
       for (int i = 0; i < zipEntries.length; i++) {
         final entry = zipEntries[i];

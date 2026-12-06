@@ -289,6 +289,28 @@ void main() {
       await expectTempCleanedUp();
     });
 
+    test('a temp root that does not exist yet is created', () async {
+      // macOS hands out a cache folder that nothing has created yet.
+      for (final processor in [
+        GalleryUtils.processPickedZipFile,
+        GalleryUtils.processPickedZipFileDesktop,
+      ]) {
+        final missingRoot = Directory(
+          p.join(tmp.path, 'missing', 'cache${imported.length}'),
+        );
+        expect(missingRoot.existsSync(), isFalse);
+        GalleryUtils.zipTempRoot = () async => missingRoot.path;
+        final before = imported.length;
+
+        final successes = await runZip(processor, await sampleZip());
+
+        expect(successes, photos.length);
+        expect(imported.length - before, photos.length);
+        expect(missingRoot.existsSync(), isTrue);
+        expect(missingRoot.listSync(), isEmpty);
+      }
+    });
+
     test('a zip with nothing importable imports nothing', () async {
       final zipPath = p.join(tmp.path, 'junk.zip');
       await _writeZip(zipPath, junk);
