@@ -236,10 +236,9 @@ Future<bool> _isWritableDirectory(String path) async {
   try {
     final dir = Directory(path);
     if (!dir.existsSync()) return false;
-    final probe = File(
-      p.join(path, '.agelapse-write-test-$pid-${DateTime.now().microsecond}'),
-    );
-    await probe.writeAsString('');
+    // A new folder with a name nobody can guess, so the probe can never
+    // follow a link someone left in its place.
+    final probe = await dir.createTemp('.agelapse-write-test-');
     await probe.delete();
     return true;
   } catch (_) {

@@ -75,7 +75,7 @@ class _Fixture {
     install: (kind, file, asset, dir) async {},
     quit: () async => quits++,
     freeBytes: (_) async => null,
-    workDir: () => Directory(
+    workDir: () async => Directory(
       '${Directory.systemTemp.path}/agelapse-banner-test-${identityHashCode(this)}',
     ),
     log: (_) {},
