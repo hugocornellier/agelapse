@@ -15,6 +15,7 @@ import '../stabilization_service.dart';
 import '../user_data_jobs.dart';
 import '../video_compile_coordinator.dart';
 import 'install_kind.dart';
+import 'other_copies.dart' as copies;
 import 'safe_folder.dart';
 import 'update_check.dart';
 import 'update_download.dart';
@@ -68,6 +69,10 @@ typedef AssetDownloader =
 const String kBusyMessage =
     'Finish or stop the current import, export or stabilization first.';
 
+/// Shown when another AgeLapse window runs from the same install: the update
+/// would replace the program under it.
+const String kOtherCopyMessage = 'Close the other AgeLapse windows first.';
+
 /// The desktop updater: one background check after the first frame, a
 /// banner, and an in-place update only when the user clicks for it.
 class UpdateController extends ChangeNotifier {
@@ -77,6 +82,7 @@ class UpdateController extends ChangeNotifier {
     UpdateSettingsStore? store,
     Future<ReleaseInfo?> Function(String userAgent)? fetch,
     bool Function()? isAppBusy,
+    Future<bool> Function()? otherCopyRunning,
     Future<bool> Function(Uri url)? openUrl,
     AssetDownloader? download,
     UpdateInstaller? install,
@@ -92,6 +98,7 @@ class UpdateController extends ChangeNotifier {
        _currentVersion = currentVersion ?? _packageVersion,
        _store = store ?? _DbSettingsStore(),
        _isAppBusy = isAppBusy ?? appBusy,
+       _otherCopyRunning = otherCopyRunning ?? copies.otherCopyRunning,
        _openUrl = openUrl ?? _launch,
        _quit = quit ?? _quitApp,
        _freeBytes = freeBytes ?? freeBytesAt,
@@ -114,6 +121,7 @@ class UpdateController extends ChangeNotifier {
   final UpdateSettingsStore _store;
   late final Future<ReleaseInfo?> Function(String userAgent) _fetch;
   final bool Function() _isAppBusy;
+  final Future<bool> Function() _otherCopyRunning;
   final Future<bool> Function(Uri url) _openUrl;
   late final AssetDownloader _download;
   late final UpdateInstaller _install;
@@ -312,6 +320,8 @@ class UpdateController extends ChangeNotifier {
     try {
       // A private folder in the app's cache, never a shared temp folder.
       await _cleanup;
+      // The other window may be using the work folder or the program.
+      if (await _otherCopyRunning()) throw _otherCopy;
       dir = await _workDir();
       await _requireSpace(dir.path, asset.size + 64 * 1024 * 1024);
       if (kind == InstallKind.linuxBundle) {
@@ -331,6 +341,7 @@ class UpdateController extends ChangeNotifier {
       if (_isAppBusy()) {
         throw const UpdateFailure(kBusyMessage, offerReleasePage: false);
       }
+      if (await _otherCopyRunning()) throw _otherCopy;
       _phase = UpdatePhase.installing;
       _progress = null;
       _cancel = null;
@@ -360,6 +371,11 @@ class UpdateController extends ChangeNotifier {
       await _e2e?.failed(this, _short(e));
     }
   }
+
+  static const UpdateFailure _otherCopy = UpdateFailure(
+    kOtherCopyMessage,
+    offerReleasePage: false,
+  );
 
   /// Cancels a running download. Installing cannot be cancelled from here.
   void cancel() => _cancel?.cancel();
@@ -458,6 +474,8 @@ class UpdateController extends ChangeNotifier {
     // An update started meanwhile waits for this first.
     _cleanup = () async {
       try {
+        // Another window may be in the middle of its own update.
+        if (await _otherCopyRunning()) return;
         await _deleteQuietly(await _workDir());
       } catch (e) {
         _log('Updater: ${_short(e)}');

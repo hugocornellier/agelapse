@@ -64,6 +64,7 @@ class _Harness {
   final _MemStore store;
   int? free;
   bool busy = false;
+  bool otherCopy = false;
 
   int detects = 0;
   final fetches = <String>[];
@@ -102,6 +103,7 @@ class _Harness {
       return fetchGate?.future ?? Future.value(fetchResult);
     },
     isAppBusy: () => busy,
+    otherCopyRunning: () async => otherCopy,
     openUrl: (uri) async {
       opened.add(uri);
       return true;
@@ -324,6 +326,18 @@ void main() {
       expect(File('${h.work.path}/old.part').existsSync(), isFalse);
     });
 
+    test('are kept while another AgeLapse window runs', () async {
+      final h = _Harness()
+        ..fetchResult = release('2.9.0')
+        ..otherCopy = true;
+      await h.work.create(recursive: true);
+      File('${h.work.path}/theirs.part').writeAsStringSync('x');
+      await h.controller.start();
+      await h.controller.startUpdate();
+      expect(h.workDirCalls, 0);
+      expect(File('${h.work.path}/theirs.part').existsSync(), isTrue);
+    });
+
     test('a copy that cannot update itself never touches the disk', () async {
       final h = _Harness(kind: InstallKind.releasePage)
         ..fetchResult = release('2.9.0');
@@ -341,6 +355,7 @@ void main() {
         endpoint: _github,
         fetch: (_) async => release('2.9.0'),
         isAppBusy: () => false,
+        otherCopyRunning: () async => false,
         openUrl: (_) async => true,
         download: (a, d, p, c) async => throw StateError('not reached'),
         install: (k, f, a, d) async => throw StateError('not reached'),
@@ -429,6 +444,37 @@ void main() {
       expect(h.controller.errorOffersReleasePage, isFalse);
       expect(h.work.existsSync(), isFalse, reason: 'the download is removed');
     });
+
+    test('refuses while another AgeLapse window runs', () async {
+      final h = _Harness()
+        ..fetchResult = release('2.9.0')
+        ..otherCopy = true;
+      await h.controller.start();
+      await h.controller.startUpdate();
+      expect(h.downloads, 0);
+      expect(h.installs, isEmpty);
+      expect(h.quits, 0);
+      expect(h.controller.phase, UpdatePhase.failed);
+      expect(h.controller.error, kOtherCopyMessage);
+      expect(h.controller.errorOffersReleasePage, isFalse);
+    });
+
+    test(
+      'refuses if another window opens while the update downloads',
+      () async {
+        final h = _Harness()..fetchResult = release('2.9.0');
+        h.onDownload = (asset, dir, onProgress, cancel) async {
+          h.otherCopy = true;
+          return File('${dir.path}/${asset.name}')..writeAsStringSync('x');
+        };
+        await h.controller.start();
+        await h.controller.startUpdate();
+        expect(h.installs, isEmpty);
+        expect(h.quits, 0);
+        expect(h.controller.error, kOtherCopyMessage);
+        expect(h.work.existsSync(), isFalse, reason: 'the download is removed');
+      },
+    );
 
     test('refuses when the disk is too full', () async {
       final h = _Harness(free: 1024)..fetchResult = release('2.9.0');
