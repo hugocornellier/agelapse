@@ -28,6 +28,7 @@ import '../utils/date_stamp_utils.dart';
 import '../utils/project_utils.dart';
 import '../utils/utils.dart';
 import 'bool_setting_switch.dart';
+import 'check_for_updates_setting.dart';
 import 'custom_dropdown_button.dart';
 import '../screens/projects_page.dart';
 import 'confirm_action_dialog.dart';
@@ -2302,6 +2303,7 @@ class SettingsSheetState extends State<SettingsSheet> {
   Widget _buildAdvancedSettings() {
     return Column(
       children: [
+        const CheckForUpdatesSetting(),
         BoolSettingSwitch(
           title: 'RAW photo support',
           initialValue: _losslessStorage,
