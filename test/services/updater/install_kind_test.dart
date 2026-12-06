@@ -1,6 +1,8 @@
 import 'dart:ffi' show Abi;
+import 'dart:io';
 
 import 'package:agelapse/services/updater/install_kind.dart';
+import 'package:agelapse/services/updater/windows_registry.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 InstallProbes probes({
@@ -232,17 +234,6 @@ void main() {
   });
 
   group('parsers', () {
-    test('reg query output', () {
-      const out =
-          '\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8D6A1D50-8A21-4E3C-9BB9-3CBB0A1C2F3C}_is1\r\n'
-          '    InstallLocation    REG_SZ    C:\\Program Files\\AgeLapse\\\r\n\r\n';
-      expect(
-        parseRegQueryValue(out, 'InstallLocation'),
-        r'C:\Program Files\AgeLapse\',
-      );
-      expect(parseRegQueryValue('ERROR: not found', 'InstallLocation'), isNull);
-    });
-
     test('dpkg-query -S output', () {
       expect(parseDpkgOwner('agelapse: /opt/agelapse/agelapse\n'), 'agelapse');
       expect(
@@ -252,5 +243,57 @@ void main() {
       expect(parseDpkgOwner('a, b: /usr/bin/x\n'), isNull);
       expect(parseDpkgOwner(''), isNull);
     });
+  });
+
+  group('Windows registry', () {
+    test('the key is the one Inno writes for our AppId', () {
+      expect(
+        kInnoUninstallKey,
+        r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\'
+        '{8D6A1D50-8A21-4E3C-9BB9-3CBB0A1C2F3C}_is1',
+      );
+    });
+
+    test('reads nothing off Windows', () {
+      if (Platform.isWindows) return;
+      expect(readRegistryString(kHkeyCurrentUser, r'Software\X', 'Y'), isNull);
+    });
+
+    test(
+      'reads a REG_SZ value and gives null for a missing key or value',
+      () async {
+        final key =
+            'Software\\AgeLapseUpdaterTest-$pid-'
+            '${DateTime.now().microsecondsSinceEpoch}';
+        const path = r'C:\Program Files\AgeLapse';
+        final add = await Process.run('reg', [
+          'add',
+          'HKCU\\$key',
+          '/v',
+          'InstallLocation',
+          '/t',
+          'REG_SZ',
+          '/d',
+          path,
+          '/f',
+        ]);
+        expect(add.exitCode, 0, reason: '${add.stdout}${add.stderr}');
+        addTearDown(() => Process.run('reg', ['delete', 'HKCU\\$key', '/f']));
+        expect(
+          readRegistryString(kHkeyCurrentUser, key, 'InstallLocation'),
+          path,
+        );
+        expect(readRegistryString(kHkeyCurrentUser, key, 'Missing'), isNull);
+        expect(
+          readRegistryString(kHkeyCurrentUser, '$key\\Nope', 'InstallLocation'),
+          isNull,
+        );
+        expect(
+          readRegistryString(kHkeyLocalMachine, kInnoUninstallKey, 'Nope'),
+          isNull,
+        );
+      },
+      skip: Platform.isWindows ? false : 'Windows only',
+    );
   });
 }

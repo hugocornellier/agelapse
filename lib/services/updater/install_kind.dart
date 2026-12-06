@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'windows_registry.dart';
+
 /// How this copy of AgeLapse was installed, which decides what the updater
 /// may do with it.
 enum InstallKind {
@@ -194,35 +196,13 @@ Future<bool> _isWritableDirectory(String path) async {
   }
 }
 
-Future<String?> _readInnoInstallLocation() async {
-  const key =
-      r'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\'
-      '${kInnoAppId}_is1';
-  try {
-    final result = await Process.run('reg', [
-      'query',
-      key,
-      '/v',
-      'InstallLocation',
-      '/reg:64',
-    ]).timeout(const Duration(seconds: 5));
-    if (result.exitCode != 0) return null;
-    return parseRegQueryValue(result.stdout.toString(), 'InstallLocation');
-  } catch (_) {
-    return null;
-  }
-}
+/// The Uninstall key our Inno installer writes (64-bit view, AppId + "_is1").
+const String kInnoUninstallKey =
+    r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\'
+    '${kInnoAppId}_is1';
 
-/// Extracts a REG_SZ value from `reg query` output.
-String? parseRegQueryValue(String output, String name) {
-  for (final line in output.split(RegExp(r'\r?\n'))) {
-    final m = RegExp(
-      '^\\s*${RegExp.escape(name)}\\s+REG_(?:EXPAND_)?SZ\\s+(.*)\$',
-    ).firstMatch(line);
-    if (m != null) return m.group(1)!.trim();
-  }
-  return null;
-}
+Future<String?> _readInnoInstallLocation() async =>
+    readRegistryString(kHkeyLocalMachine, kInnoUninstallKey, 'InstallLocation');
 
 Future<String?> _dpkgPackageOwning(String path) async {
   try {
