@@ -66,8 +66,7 @@ typedef AssetDownloader =
 /// Shown when an update is asked for while the app is writing the user's
 /// data; quitting then could leave a project half imported or exported.
 const String kBusyMessage =
-    'Finish or stop the current import, export, folder scan, stabilization '
-    'or video export first, then update.';
+    'Finish or stop the current import, export or stabilization first.';
 
 /// The desktop updater: one background check after the first frame, a
 /// banner, and an in-place update only when the user clicks for it.

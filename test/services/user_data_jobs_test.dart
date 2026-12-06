@@ -76,6 +76,7 @@ void main() {
     test('the message names what to finish', () {
       expect(kBusyMessage, contains('import'));
       expect(kBusyMessage, contains('export'));
+      expect(kBusyMessage, contains('stabilization'));
     });
   });
 }
