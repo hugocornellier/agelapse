@@ -28,12 +28,15 @@ class UpdateE2e {
   }
 
   void _line(String s) {
+    final line = '${DateTime.now().toIso8601String()} pid=$pid $s';
+    // Also on stdout: a sandboxed macOS build may not reach the log path.
     try {
-      File(_logPath).writeAsStringSync(
-        '${DateTime.now().toIso8601String()} pid=$pid $s\n',
-        mode: FileMode.append,
-        flush: true,
-      );
+      stdout.writeln('AGELAPSE_E2E $line');
+    } catch (_) {}
+    try {
+      final file = File(_logPath);
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync('$line\n', mode: FileMode.append, flush: true);
     } catch (_) {}
   }
 
