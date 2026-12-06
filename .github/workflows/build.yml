@@ -96,7 +96,13 @@ jobs:
           target: android
 
       - name: Build APK (debug)
-        run: flutter build apk --debug
+        run: |
+          for attempt in 1 2 3; do
+            flutter build apk --debug && exit 0
+            echo "flutter build apk attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
 
       - name: Create CI release keystore
         if: matrix.flutter-channel == 'stable'
@@ -119,7 +125,13 @@ jobs:
 
       - name: Build APK (release)
         if: matrix.flutter-channel == 'stable'
-        run: flutter build apk --release
+        run: |
+          for attempt in 1 2 3; do
+            flutter build apk --release && exit 0
+            echo "flutter build apk attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
 
   build-ios:
     name: Build iOS (${{ matrix.flutter-channel }})
