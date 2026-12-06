@@ -16,6 +16,7 @@ import '../../integration_test/drawtext_render_check.dart';
 void main() {
   final ffmpeg = _findFfmpeg();
   final skip = ffmpeg == null ? 'no ffmpeg found' : null;
+  final sendcmdSkip = skip ?? _sendcmdSkip(ffmpeg!);
   late Directory dir;
   late DrawtextRenderChecker checker;
 
@@ -39,12 +40,20 @@ void main() {
     } catch (_) {}
   });
 
-  Future<List<DrawtextRenderResult>> runAll(DrawtextChainBuilder chain) async {
+  Future<List<DrawtextRenderResult>> runAll(
+    DrawtextChainBuilder chain, {
+    bool sendcmd = false,
+  }) async {
     final results = <DrawtextRenderResult>[];
     for (final route in DrawtextRoute.values) {
       for (final text in drawtextRenderTexts) {
         results.add(
-          await checker.check(text: text, chain: chain, route: route),
+          await checker.check(
+            text: text,
+            chain: chain,
+            route: route,
+            sendcmd: sendcmd,
+          ),
         );
       }
       for (final fontDir in drawtextRenderFontDirs(
@@ -56,6 +65,7 @@ void main() {
             fontDir: fontDir,
             chain: chain,
             route: route,
+            sendcmd: sendcmd,
           ),
         );
       }
@@ -85,6 +95,27 @@ void main() {
     expect(bad, isEmpty);
   }, skip: skip);
 
+  test('every text and font path is drawn exactly as written through '
+      'sendcmd', () async {
+    final results = await runAll(
+      VideoUtils.dateStampDrawtextChain,
+      sendcmd: true,
+    );
+    final bad = results.where((r) => r.outcome != DrawtextOutcome.ok);
+    // ignore: avoid_print
+    print('sendcmd: ${results.length - bad.length}/${results.length} ok');
+    for (final r in bad) {
+      // ignore: avoid_print
+      print('  $r');
+    }
+    // Every case ran: each text and font folder on both routes.
+    final cases =
+        drawtextRenderTexts.length +
+        drawtextRenderFontDirs(isWindows: Platform.isWindows).length;
+    expect(results, hasLength(DrawtextRoute.values.length * cases));
+    expect(bad, isEmpty);
+  }, skip: sendcmdSkip);
+
   test('the escaping before the fix broke a time format', () async {
     final results = await runAll(_oldDateStampDrawtextChain);
     final bad = results.where((r) => r.outcome != DrawtextOutcome.ok).toList();
@@ -105,6 +136,16 @@ void main() {
       expect(outcome('text "Jan 15, 2024"', route), DrawtextOutcome.ok);
     }
   }, skip: skip);
+}
+
+/// Null when [ffmpeg] has the sendcmd filter, else why the sendcmd test is
+/// skipped.
+String? _sendcmdSkip(String ffmpeg) {
+  final r = Process.runSync(ffmpeg, ['-hide_banner', '-filters']);
+  if (r.exitCode == 0 && VideoUtils.ffmpegFiltersListSendcmd('${r.stdout}')) {
+    return null;
+  }
+  return '$ffmpeg has no sendcmd filter';
 }
 
 String? _findFfmpeg() {

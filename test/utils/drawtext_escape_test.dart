@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math';
 
 import 'package:agelapse/utils/video_utils.dart';
@@ -176,6 +177,291 @@ void main() {
       }
     });
   });
+
+  group('date stamp through sendcmd', () {
+    const alphabet = [
+      r'\', "'", '"', ':', '%', '{', '}', ',', ';', '[', ']', '=', '#', //
+      '-', ' ', '\t', '\n', '\r', '\f', 'a', '1', 'é', 'я', '日', '😀', //
+    ];
+
+    test('the filters list probe finds sendcmd only as a filter name', () {
+      // Listing formats of ffmpeg 8.0 (two flag columns) and 6.1 (three).
+      const v8 =
+          'Filters:\n'
+          '  T.. = Timeline support\n'
+          '  .S. = Slice threading\n'
+          ' T. drawtext          V->V       Draw text on top of video.\n'
+          ' .. asendcmd          A->A       Send commands to filters.\n'
+          ' .. sendcmd           V->V       Send commands to filters.\n';
+      const v61 =
+          'Filters:\n'
+          '  ..C = Command support\n'
+          ' T.C drawtext          V->V       Draw text on top of video.\n'
+          ' ... sendcmd           V->V       Send commands to filters.\n';
+      expect(VideoUtils.ffmpegFiltersListSendcmd(v8), isTrue);
+      expect(VideoUtils.ffmpegFiltersListSendcmd(v61), isTrue);
+      expect(
+        VideoUtils.ffmpegFiltersListSendcmd(v8.replaceAll('\n', '\r\n')),
+        isTrue,
+      );
+      // Builds without the filter: only names that contain the word, or a
+      // description that mentions it.
+      const without =
+          'Filters:\n'
+          ' T. drawtext          V->V       Draw text on top of video.\n'
+          ' .. asendcmd          A->A       Send commands to filters.\n'
+          ' .. zmq               V->V       Receive commands (like sendcmd).\n';
+      expect(VideoUtils.ffmpegFiltersListSendcmd(without), isFalse);
+      expect(VideoUtils.ffmpegFiltersListSendcmd(''), isFalse);
+      expect(VideoUtils.ffmpegFiltersListSendcmd(null), isFalse);
+    });
+
+    test('each photo starts its date exactly, at every photos/s', () {
+      for (var fps = 1; fps <= 120; fps++) {
+        final outFps = VideoUtils.outputFps(fps);
+        final perPhoto = outFps ~/ fps;
+        expect(outFps % fps, 0, reason: 'fps $fps');
+        // A frame's time as sendcmd sees it: its pts rescaled to
+        // microseconds, rounded to nearest. Frames come at the photo rate
+        // (plain and blur) or at the output rate (solid color).
+        int frameMicros(int frame, int rate) =>
+            (frame * 1000000 + rate ~/ 2) ~/ rate;
+        expect(VideoUtils.dateStampBoundaryMicros(0, fps), 0);
+        for (var k = 1; k <= 20000; k++) {
+          final b = VideoUtils.dateStampBoundaryMicros(k, fps);
+          final where = 'fps $fps, photo $k';
+          // Photo k starts at frame k (photo rate) or k * perPhoto (output
+          // rate); the frame before it belongs to photo k - 1. An interval
+          // holds start <= t < end.
+          expect(frameMicros(k - 1, fps) < b, isTrue, reason: where);
+          expect(b <= frameMicros(k, fps), isTrue, reason: where);
+          expect(
+            frameMicros(k * perPhoto - 1, outFps) < b,
+            isTrue,
+            reason: where,
+          );
+          expect(b <= frameMicros(k * perPhoto, outFps), isTrue, reason: where);
+        }
+      }
+    });
+
+    test('every date decodes back to itself from the commands file', () {
+      final random = Random(20261207);
+      final texts = <String>[
+        '12:30', "it's", "Jan 15 '24", '100%', '%{pts}', r'a\b', r'a\', //
+        'a,b', 'a;b', '[x]', 'a=b', '"q"', ' Jan 15 ', '', ' ', '#1', //
+        '1-2', '15 янв. 2024', '2024年1月15日', '🎂 Jan 15', 'Jan 15\n2024',
+        '\tJan\t', 'a\u0000b',
+        for (var i = 0; i < 3000; i++)
+          [
+            for (var n = random.nextInt(12); n > 0; n--)
+              alphabet[random.nextInt(alphabet.length)],
+          ].join(),
+      ];
+      const fps = 7;
+      final ranges = [
+        for (var i = 0; i < texts.length; i++)
+          (date: texts[i], startFrame: 3 * i, endFrame: 3 * i + i % 3),
+      ];
+      final intervals = _parseSendcmd(
+        VideoUtils.dateStampSendcmdCommands(dateRanges: ranges, fps: fps),
+      );
+      expect(intervals, hasLength(texts.length));
+      for (var i = 0; i < texts.length; i++) {
+        final interval = intervals[i];
+        final range = ranges[i];
+        final where = _show(texts[i]);
+        expect(interval.start, _seconds(range.startFrame, fps), reason: where);
+        expect(interval.end, _seconds(range.endFrame + 1, fps), reason: where);
+        expect(interval.commands, hasLength(3), reason: where);
+        final [reinit, enable, disable] = interval.commands;
+        expect(
+          (reinit.flags, reinit.target, reinit.command),
+          ('enter', 'drawtext@ds', 'reinit'),
+          reason: where,
+        );
+        // drawtext reinit reads its argument as an option string ('=' and
+        // ':'), then expands the text.
+        final options = _parseOptions(reinit.arg);
+        expect(options.keys, ['text'], reason: where);
+        expect(
+          _expand(options['text']!.single),
+          texts[i].replaceAll('\u0000', ''),
+          reason: where,
+        );
+        expect(
+          (enable.flags, enable.target, enable.command, enable.arg),
+          ('enter', 'drawtext@ds', 'enable', '1'),
+        );
+        expect(
+          (disable.flags, disable.target, disable.command, disable.arg),
+          ('leave', 'drawtext@ds', 'enable', '0'),
+        );
+      }
+    });
+
+    test('the graph keeps the commands file and font paths whole', () {
+      const paths = [
+        '/tmp/agelapse_filtergraph_1_dates.txt',
+        r'C:\Users\Zoë\AppData\Local\Temp\agelapse_filtergraph_1_dates.txt',
+        r"C:\Users\O'Brien\Temp\agelapse_filtergraph_1_dates.txt",
+        r'D:\Фото [1];a,b\Temp\agelapse_filtergraph_1_dates.txt',
+        '/Users/ユーザー/it\'s "here"/100%/agelapse_filtergraph_1_dates.txt',
+        ' /lead and trail/ ',
+      ];
+      const firstDate = "12:30 on it's 100%";
+      for (final commandsPath in paths) {
+        for (final fontPath in [
+          r'C:\Windows\Fonts\arial.ttf',
+          "/fonts/O'Brien: [1]/font.ttf",
+        ]) {
+          final (graph, label) = VideoUtils.dateStampSendcmdGraph(
+            firstDate: firstDate,
+            commandsFilePath: commandsPath,
+            fontFilePath: fontPath,
+            fontSize: 40,
+            xExpr: 'W-tw-10',
+            yExpr: 'H-th-20',
+            inputLabel: 'base',
+          );
+          final where = _show(commandsPath);
+          expect(label, 'ds');
+          final filters = _parseGraph(graph);
+          expect(filters, hasLength(2), reason: where);
+          final sendcmd = filters.firstWhere((f) => f.name == 'sendcmd');
+          final drawtext = filters.firstWhere((f) => f.name != 'sendcmd');
+          expect(sendcmd.inputs, ['base'], reason: where);
+          expect(sendcmd.outputs, ['dsc'], reason: where);
+          expect(sendcmd.options, {
+            'f': [commandsPath],
+          }, reason: where);
+          expect(drawtext.name, VideoUtils.dateStampDrawtextTarget);
+          expect(drawtext.inputs, ['dsc']);
+          expect(drawtext.outputs, ['ds']);
+          expect(drawtext.options['fontfile'], [
+            fontPath.replaceAll(r'\', '/'),
+          ], reason: where);
+          expect(_expand(drawtext.options['text']!.single), firstDate);
+          // Hidden until the first date's interval enables it.
+          expect(drawtext.options['enable'], ['0']);
+        }
+      }
+    });
+
+    test('the commands file is named like the filter graph files', () async {
+      final dir = await Directory.systemTemp.createTemp('ds_cmds_test_');
+      try {
+        final path = await VideoUtils.writeDateStampCommandsFile(
+          'x;\n',
+          dir.path,
+        );
+        expect(path, isNotNull);
+        expect(
+          RegExp(r'agelapse_filtergraph_[^/\\]*\.txt$').hasMatch(path!),
+          isTrue,
+          reason: path,
+        );
+        expect(await File(path).readAsString(), 'x;\n');
+        expect(
+          await VideoUtils.writeDateStampCommandsFile(
+            'x;\n',
+            '${dir.path}/missing/dir',
+          ),
+          isNull,
+        );
+        expect(dir.listSync(), hasLength(1));
+      } finally {
+        await dir.delete(recursive: true);
+      }
+    });
+  });
+}
+
+String _seconds(int frame, int fps) {
+  final micros = VideoUtils.dateStampBoundaryMicros(frame, fps);
+  return '${micros ~/ 1000000}.${(micros % 1000000).toString().padLeft(6, '0')}';
+}
+
+typedef _SendcmdCommand = ({
+  String flags,
+  String target,
+  String command,
+  String arg,
+});
+
+typedef _Interval = ({
+  String start,
+  String end,
+  List<_SendcmdCommand> commands,
+});
+
+/// A copy of libavfilter/f_sendcmd.c parse_intervals (the same in ffmpeg
+/// 6.1 and 8.0), keeping the interval times as written.
+List<_Interval> _parseSendcmd(String file) {
+  const spaces = ' \f\t\n\r';
+  const delims = ' \f\t\n\r,;';
+  final intervals = <_Interval>[];
+  var p = 0;
+  void skipSpaces() {
+    while (p < file.length && spaces.contains(file[p])) {
+      p++;
+    }
+  }
+
+  while (true) {
+    // skip_comments
+    while (true) {
+      skipSpaces();
+      if (p < file.length && file[p] == '#') {
+        while (p < file.length && file[p] != '\n') {
+          p++;
+        }
+      } else {
+        break;
+      }
+    }
+    if (p >= file.length) break;
+    final (interval, afterInterval) = _getToken(file, p, delims);
+    p = afterInterval;
+    final dash = interval.indexOf('-');
+    expect(dash, greaterThan(0), reason: 'interval $interval');
+    final commands = <_SendcmdCommand>[];
+    while (p < file.length) {
+      skipSpaces();
+      expect(file[p], '[', reason: 'flags at $p');
+      final close = file.indexOf(']', p);
+      final flags = file.substring(p + 1, close);
+      p = close + 1;
+      skipSpaces();
+      final (target, afterTarget) = _getToken(file, p, delims);
+      p = afterTarget;
+      skipSpaces();
+      final (command, afterCommand) = _getToken(file, p, delims);
+      p = afterCommand;
+      skipSpaces();
+      final (arg, afterArg) = _getToken(file, p, delims);
+      p = afterArg;
+      expect(target, isNotEmpty);
+      expect(command, isNotEmpty);
+      commands.add((flags: flags, target: target, command: command, arg: arg));
+      skipSpaces();
+      expect(
+        p < file.length && (file[p] == ';' || file[p] == ','),
+        isTrue,
+        reason: 'separator after $command $arg',
+      );
+      if (file[p] == ';') break;
+      p++;
+    }
+    expect(p < file.length && file[p] == ';', isTrue, reason: 'interval end');
+    p++;
+    intervals.add((
+      start: interval.substring(0, dash),
+      end: interval.substring(dash + 1),
+      commands: commands,
+    ));
+  }
+  return intervals;
 }
 
 (String, String) _chain(List<String> dates, String fontPath) =>
