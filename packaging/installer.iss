@@ -62,6 +62,54 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDi
 Name: "desktopicon"; Description: "Create a desktop icon"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
 
 [Code]
+// In-app updates. The running app starts this installer with
+//   /SILENT /RELAUNCH=1 /WAITPID=<app pid> /READYFILE=<...>.agelapse-ready
+// None of these parameters exist in a normal install, so it behaves exactly
+// as before. READYFILE tells the app that UAC was accepted and it may quit;
+// WAITPID makes Setup wait for the app to exit before any file is replaced;
+// RELAUNCH starts the new version as the original, non-elevated user.
+const
+  SYNCHRONIZE = $00100000;
+  WAIT_OBJECT_0 = 0;
+
+function OpenProcess(dwDesiredAccess: DWORD; bInheritHandle: BOOL; dwProcessId: DWORD): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(hHandle: THandle; dwMilliseconds: DWORD): DWORD;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseHandle(hObject: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function RelaunchRequested: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
+function InitializeSetup: Boolean;
+var
+  ReadyFile: String;
+  WaitPid: Integer;
+  ProcHandle: THandle;
+begin
+  Result := True;
+  ReadyFile := ExpandConstant('{param:READYFILE|}');
+  WaitPid := StrToIntDef(ExpandConstant('{param:WAITPID|0}'), 0);
+  if (ReadyFile <> '') and (Lowercase(ExtractFileExt(ReadyFile)) = '.agelapse-ready') then
+    SaveStringToFile(ReadyFile, 'ready', False);
+  if WaitPid > 0 then
+  begin
+    ProcHandle := OpenProcess(SYNCHRONIZE, False, WaitPid);
+    if ProcHandle <> 0 then
+    begin
+      if WaitForSingleObject(ProcHandle, 60000) <> WAIT_OBJECT_0 then
+      begin
+        Log('AgeLapse did not exit within 60 seconds; update abandoned.');
+        Result := False;
+      end;
+      CloseHandle(ProcHandle);
+    end;
+  end;
+end;
+
 function NeedsVCRedist: Boolean;
 begin
   Result :=
@@ -73,3 +121,5 @@ end;
 [Run]
 Filename: "{tmp}\VC_redist.x64.exe"; Parameters: "/install /quiet /norestart /log ""{tmp}\vcredist.log"""; StatusMsg: "Installing Microsoft Visual C++ Runtime..."; Check: NeedsVCRedist; Flags: skipifdoesntexist waituntilterminated
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
+; In-app update only: start the new version as the user who ran the old one.
+Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Flags: nowait runasoriginaluser; Check: RelaunchRequested
