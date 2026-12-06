@@ -69,17 +69,20 @@ class FFmpegProcessManager {
   /// Starts an ffmpeg process (desktop) and tracks it until it exits.
   ///
   /// The started process is available as [FFmpegRun.process] for reading its
-  /// output. Throws if the process cannot be started.
+  /// output. [workingDirectory], if given, is the folder it runs in.
+  /// Throws if the process cannot be started.
   Future<FFmpegRun> startProcess(
     String executable,
-    List<String> arguments,
-  ) async {
+    List<String> arguments, {
+    String? workingDirectory,
+  }) async {
     final run = FFmpegRun._(this);
     _runs.add(run);
     try {
       final proc = await Process.start(
         executable,
         arguments,
+        workingDirectory: workingDirectory,
         runInShell: false,
       );
       LogService.instance.log(

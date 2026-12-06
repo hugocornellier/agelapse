@@ -231,6 +231,83 @@ void main() {
         ":enable='gte(t\\,0.999999)*lt(t\\,1.499999)'[dt1]",
       );
     });
+
+    test('names the font by file name only when asked to', () {
+      final (graph, _) = VideoUtils.dateStampDrawtextChain(
+        dateRanges: [(date: 'Jan 01, 2024', startFrame: 0, endFrame: 0)],
+        fontFilePath: 'agelapse_drawtext_font.ttf',
+        fontSize: 40,
+        xExpr: '10',
+        yExpr: '20',
+        fps: 1,
+        inputLabel: '0',
+      );
+      expect(
+        graph,
+        "[0]drawtext=fontfile='agelapse_drawtext_font.ttf'"
+        ":text='Jan 01, 2024':fontsize=40:fontcolor=white"
+        ':shadowcolor=black@0.54:shadowx=1:shadowy=1:box=1'
+        ':boxcolor=black@0.5:boxborderw=4:x=10:y=20'
+        ":enable='gte(t\\,0.000000)*lt(t\\,0.999999)'[dt0]",
+      );
+    });
+  });
+
+  group('drawtextFontLocation', () {
+    const fontName = 'agelapse_drawtext_font.ttf';
+
+    test('Windows, bundled font under a non-ASCII user folder', () {
+      for (final user in ['Zoë Smith', 'Зоя Смирнова', '山田太郎']) {
+        final dir = 'C:\\Users\\$user\\AppData\\Local\\Temp\\date_stamps_1';
+        final font = VideoUtils.drawtextFontLocation(
+          '$dir\\$fontName',
+          isWindows: true,
+        );
+        expect(font.fontFileArg, fontName, reason: user);
+        expect(font.workingDirectory, dir, reason: user);
+      }
+    });
+
+    test('Windows, custom font under a non-ASCII user folder', () {
+      const dir = r'C:\Users\Zoë\Documents\AgeLapse\custom_fonts';
+      final font = VideoUtils.drawtextFontLocation(
+        '$dir\\CustomFont_1796503291322.ttf',
+        isWindows: true,
+      );
+      expect(font.fontFileArg, 'CustomFont_1796503291322.ttf');
+      expect(font.workingDirectory, dir);
+    });
+
+    test('Windows, ASCII path keeps the full path', () {
+      const fontPath =
+          r'C:\Users\runneradmin\AppData\Local\Temp\date_stamps_1'
+          r'\agelapse_drawtext_font.ttf';
+      final font = VideoUtils.drawtextFontLocation(fontPath, isWindows: true);
+      expect(font.fontFileArg, fontPath);
+      expect(font.workingDirectory, isNull);
+    });
+
+    test('Windows, a file name that is not plain ASCII keeps the path', () {
+      const fontPath = r'C:\Users\Zoë\fonts\Schrift Grüße.ttf';
+      final font = VideoUtils.drawtextFontLocation(fontPath, isWindows: true);
+      expect(font.fontFileArg, fontPath);
+      expect(font.workingDirectory, isNull);
+    });
+
+    test('macOS, Linux and mobile keep the full path', () {
+      for (final fontPath in [
+        '/Users/Zoë Smith/Library/Caches/date_stamps_1/$fontName',
+        '/home/зоя/.cache/date_stamps_1/$fontName',
+        '/var/mobile/Containers/Data/tmp/date_stamps_1/$fontName',
+      ]) {
+        final font = VideoUtils.drawtextFontLocation(
+          fontPath,
+          isWindows: false,
+        );
+        expect(font.fontFileArg, fontPath);
+        expect(font.workingDirectory, isNull);
+      }
+    });
   });
 }
 

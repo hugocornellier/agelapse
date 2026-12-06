@@ -157,5 +157,24 @@ void main() {
       expect(await run.exitCode, 0);
       expect(FFmpegProcessManager.instance.hasActiveProcess, isFalse);
     }, skip: noPosixTools);
+
+    test('runs the process in workingDirectory when given', () async {
+      final base = await Directory.systemTemp.createTemp('ffmpeg_pm_cwd');
+      addTearDown(() => base.delete(recursive: true));
+      // Like the Windows date stamp case: a folder with non-ASCII letters.
+      final dir = await Directory('${base.path}/Zoë Ångström').create();
+
+      final run = await FFmpegProcessManager.instance.startProcess(
+        Platform.isWindows ? 'cmd' : 'sh',
+        Platform.isWindows
+            ? ['/c', 'echo x>marker.txt']
+            : ['-c', 'echo x > marker.txt'],
+        workingDirectory: dir.path,
+      );
+
+      expect(await run.exitCode, 0);
+      expect(File('${dir.path}/marker.txt').existsSync(), isTrue);
+      expect(FFmpegProcessManager.instance.hasActiveProcess, isFalse);
+    });
   });
 }

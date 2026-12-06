@@ -32,11 +32,16 @@ class DateStampOverlayInfo {
   final String? tempDir; // font temp dir if bundled font was extracted
   final String outputMapLabel;
 
+  /// Folder ffmpeg must run in when the graph names the font by file name
+  /// only; see [VideoUtils.drawtextFontLocation]. Null otherwise.
+  final String? workingDirectory;
+
   DateStampOverlayInfo({
     required this.filterComplex,
     this.pngInputPaths = const [],
     this.tempDir,
     required this.outputMapLabel,
+    this.workingDirectory,
   });
 }
 
@@ -334,6 +339,31 @@ class VideoUtils {
     final String start = formatFilterSeconds(startSec);
     final String end = formatFilterSeconds((endFrame + 1) / fps - margin);
     return 'gte(t\\,$start)*lt(t\\,$end)';
+  }
+
+  /// How the drawtext filter should name the font at [fontFilePath], and the
+  /// folder ffmpeg must then run in (null: wherever it is started).
+  ///
+  /// On Windows, ffmpeg's freetype opens the font with the ANSI fopen, so a
+  /// path with non-ASCII letters (a user folder like C:\Users\Zoë) is not
+  /// found and the encode fails. There the font is named by its file name
+  /// and ffmpeg runs in its folder, so no non-ASCII path reaches freetype.
+  /// Every other case keeps the full path, as before.
+  @visibleForTesting
+  static ({String fontFileArg, String? workingDirectory}) drawtextFontLocation(
+    String fontFilePath, {
+    required bool isWindows,
+  }) {
+    if (isWindows && fontFilePath.codeUnits.any((c) => c > 0x7F)) {
+      final name = path.windows.basename(fontFilePath);
+      if (RegExp(r'^[A-Za-z0-9._-]+$').hasMatch(name)) {
+        return (
+          fontFileArg: name,
+          workingDirectory: path.windows.dirname(fontFilePath),
+        );
+      }
+    }
+    return (fontFileArg: fontFilePath, workingDirectory: null);
   }
 
   /// Builds the date stamp's chained drawtext filters, one per date range,
@@ -809,9 +839,20 @@ class VideoUtils {
         yExpr = 'H-th-$marginV';
     }
 
+    final font = drawtextFontLocation(
+      fontFilePath,
+      isWindows: Platform.isWindows,
+    );
+    if (font.workingDirectory != null) {
+      LogService.instance.log(
+        "[VIDEO] Font path is not ASCII: ffmpeg runs in "
+        "${font.workingDirectory} and loads ${font.fontFileArg}",
+      );
+    }
+
     final (filterComplex, currentLabel) = dateStampDrawtextChain(
       dateRanges: dateRanges,
-      fontFilePath: fontFilePath,
+      fontFilePath: font.fontFileArg,
       fontSize: fontSize,
       xExpr: xExpr,
       yExpr: yExpr,
@@ -832,6 +873,7 @@ class VideoUtils {
       pngInputPaths: const [],
       tempDir: fontTempDir,
       outputMapLabel: currentLabel,
+      workingDirectory: font.workingDirectory,
     );
   }
 
@@ -2641,6 +2683,7 @@ class VideoUtils {
       final run = await FFmpegProcessManager.instance.startProcess(
         ffmpegExe,
         args,
+        workingDirectory: dateStampOverlay?.workingDirectory,
       );
       final proc = run.process!;
       LogService.instance.log(
