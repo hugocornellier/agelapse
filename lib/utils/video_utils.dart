@@ -148,8 +148,143 @@ class FilterChainResult {
   bool get hasMap => mapLabel != null && mapLabel!.isNotEmpty;
 }
 
+/// How a desktop encode hands its filter graph to the ffmpeg executable.
+///
+/// The date stamp adds one drawtext filter per date, so the graph grows with
+/// the project. Passed inline it hits the OS command line limit (Windows
+/// caps the whole command at 32,767 characters, about 100 dates), and ffmpeg
+/// never starts. Passing it in a file has no such limit.
+enum FilterGraphOption {
+  /// `-filter_complex <graph>`: the graph on the command line. Used when
+  /// ffmpeg's version is unknown.
+  inline,
+
+  /// `-filter_complex_script <file>`: ffmpeg 6.x and older. Deprecated in
+  /// 7.0 and removed in 9.0.
+  scriptFile,
+
+  /// `-/filter_complex <file>`: ffmpeg 7.0 and newer.
+  optionFile,
+}
+
 class VideoUtils {
   static int currentFrame = 1;
+
+  /// Picks how to pass a filter graph to the ffmpeg that printed
+  /// [versionOutput] (the output of `ffmpeg -version`).
+  ///
+  /// Decided by the libavfilter major version, which every build prints,
+  /// including git builds whose version string (`N-12345-gabcdef`) has no
+  /// release number: libavfilter 10 shipped with ffmpeg 7.0. Falls back to
+  /// the `ffmpeg version` line, then to [FilterGraphOption.inline] when
+  /// neither can be read.
+  @visibleForTesting
+  static FilterGraphOption filterGraphOptionFromVersion(String? versionOutput) {
+    if (versionOutput == null) return FilterGraphOption.inline;
+    final lavfi = RegExp(
+      r'^\s*libavfilter\s+(\d+)\.',
+      multiLine: true,
+    ).firstMatch(versionOutput);
+    if (lavfi != null) {
+      final major = int.tryParse(lavfi.group(1)!);
+      if (major != null) {
+        return major >= 10
+            ? FilterGraphOption.optionFile
+            : FilterGraphOption.scriptFile;
+      }
+    }
+    final release = RegExp(
+      r'^ffmpeg version n?(\d+)\.\d',
+      multiLine: true,
+    ).firstMatch(versionOutput);
+    if (release != null) {
+      final major = int.tryParse(release.group(1)!);
+      if (major != null) {
+        return major >= 7
+            ? FilterGraphOption.optionFile
+            : FilterGraphOption.scriptFile;
+      }
+    }
+    return FilterGraphOption.inline;
+  }
+
+  /// The ffmpeg arguments that pass [graph] using [option]. [graphFilePath]
+  /// is the file holding [graph]; without it the graph goes inline.
+  @visibleForTesting
+  static List<String> filterGraphArgs(
+    String graph,
+    FilterGraphOption option,
+    String? graphFilePath,
+  ) {
+    if (graphFilePath == null) return ['-filter_complex', graph];
+    switch (option) {
+      case FilterGraphOption.inline:
+        return ['-filter_complex', graph];
+      case FilterGraphOption.scriptFile:
+        return ['-filter_complex_script', graphFilePath];
+      case FilterGraphOption.optionFile:
+        return ['-/filter_complex', graphFilePath];
+    }
+  }
+
+  /// Writes [graph] to a new file in [dir] (UTF-8, no BOM, nothing added)
+  /// and returns its path, or null if it could not be written.
+  @visibleForTesting
+  static Future<String?> writeFilterGraphFile(String graph, String dir) async {
+    final file = File(
+      path.join(
+        dir,
+        'agelapse_filtergraph_${DateTime.now().microsecondsSinceEpoch}.txt',
+      ),
+    );
+    try {
+      await file.writeAsString(graph, flush: true);
+      return file.path;
+    } catch (e) {
+      LogService.instance.log("[VIDEO] Could not write filter graph file: $e");
+      await _deleteQuietly(file.path);
+      return null;
+    }
+  }
+
+  /// [FilterGraphOption] per ffmpeg executable, probed once.
+  static final Map<String, FilterGraphOption> _filterGraphOptions = {};
+
+  /// How to pass filter graphs to [ffmpegExe]. Runs `ffmpeg -version` the
+  /// first time; if that fails the graph goes inline, as before.
+  static Future<FilterGraphOption> _filterGraphOptionFor(
+    String ffmpegExe,
+  ) async {
+    final cached = _filterGraphOptions[ffmpegExe];
+    if (cached != null) return cached;
+    String? output;
+    try {
+      final proc = await Process.start(ffmpegExe, ['-hide_banner', '-version']);
+      final stdoutText = proc.stdout.transform(utf8.decoder).join();
+      unawaited(proc.stderr.drain<void>());
+      final code = await proc.exitCode.timeout(
+        const Duration(seconds: 15),
+        onTimeout: () {
+          proc.kill();
+          return -1;
+        },
+      );
+      if (code == 0) output = await stdoutText;
+    } catch (e) {
+      LogService.instance.log("[VIDEO] ffmpeg version probe failed: $e");
+    }
+    final option = filterGraphOptionFromVersion(output);
+    final firstLine = output?.split('\n').first.trim();
+    LogService.instance.log(
+      "[VIDEO] ffmpeg version: ${firstLine ?? 'unknown'}; "
+      "filter graph passed as ${option.name}",
+    );
+    // An unreadable probe is retried next compile.
+    if (option != FilterGraphOption.inline) {
+      _filterGraphOptions[ffmpegExe] = option;
+    }
+    return option;
+  }
 
   // Minimum output fps to ensure broad player/browser compatibility.
   // Videos below ~10fps can cause jittery playback in VLC, seeking issues
@@ -199,6 +334,73 @@ class VideoUtils {
     final String start = formatFilterSeconds(startSec);
     final String end = formatFilterSeconds((endFrame + 1) / fps - margin);
     return 'gte(t\\,$start)*lt(t\\,$end)';
+  }
+
+  /// Builds the date stamp's chained drawtext filters, one per date range,
+  /// starting from [inputLabel]. Returns the graph and its output label.
+  @visibleForTesting
+  static (String, String) dateStampDrawtextChain({
+    required List<({String date, int startFrame, int endFrame})> dateRanges,
+    required String fontFilePath,
+    required int fontSize,
+    required String xExpr,
+    required String yExpr,
+    required int fps,
+    required String inputLabel,
+  }) {
+    // Escape font path for FFmpeg filter option parsing:
+    // 1. Convert Windows backslashes to forward slashes
+    // 2. Escape colons with \: (colon is FFmpeg's filter option separator)
+    // 3. Escape single quotes
+    // In Dart: '\\:' produces the string \: which FFmpeg interprets as literal colon.
+    final escapedFontPath = fontFilePath
+        .replaceAll('\\', '/')
+        .replaceAll(':', '\\:');
+
+    // Build chained drawtext filters: one per date range with enable expressions.
+    // Each drawtext renders text for its time window. This uses zero extra inputs
+    // (unlike the old overlay approach) while correctly showing per-frame dates.
+    final filterParts = <String>[];
+    String currentLabel = inputLabel;
+
+    for (int i = 0; i < dateRanges.length; i++) {
+      final range = dateRanges[i];
+      final enableExpr = dateStampEnableExpr(
+        startFrame: range.startFrame,
+        endFrame: range.endFrame,
+        fps: fps,
+      );
+
+      // Escape the date text for FFmpeg filter option parsing.
+      // Colons, single quotes, backslashes, and semicolons must be escaped.
+      final escapedText = range.date
+          .replaceAll('\\', '\\\\\\\\')
+          .replaceAll("'", "'\\\\\\''")
+          .replaceAll(':', '\\\\:')
+          .replaceAll(';', '\\\\;');
+
+      final nextLabel = 'dt$i';
+      filterParts.add(
+        '[$currentLabel]drawtext='
+        "fontfile='$escapedFontPath'"
+        ":text='$escapedText'"
+        ':fontsize=$fontSize'
+        ':fontcolor=white'
+        ':shadowcolor=black@0.54'
+        ':shadowx=1'
+        ':shadowy=1'
+        ':box=1'
+        ':boxcolor=black@0.5'
+        ':boxborderw=4'
+        ':x=$xExpr'
+        ':y=$yExpr'
+        ":enable='$enableExpr'"
+        '[$nextLabel]',
+      );
+      currentLabel = nextLabel;
+    }
+
+    return (filterParts.join(';'), currentLabel);
   }
 
   /// Calculates Gaussian blur sigma based on video height and optional
@@ -607,59 +809,15 @@ class VideoUtils {
         yExpr = 'H-th-$marginV';
     }
 
-    // Escape font path for FFmpeg filter option parsing:
-    // 1. Convert Windows backslashes to forward slashes
-    // 2. Escape colons with \: (colon is FFmpeg's filter option separator)
-    // 3. Escape single quotes
-    // In Dart: '\\:' produces the string \: which FFmpeg interprets as literal colon.
-    final escapedFontPath = fontFilePath
-        .replaceAll('\\', '/')
-        .replaceAll(':', '\\:');
-
-    // Build chained drawtext filters: one per date range with enable expressions.
-    // Each drawtext renders text for its time window. This uses zero extra inputs
-    // (unlike the old overlay approach) while correctly showing per-frame dates.
-    final filterParts = <String>[];
-    String currentLabel = videoInputLabel;
-
-    for (int i = 0; i < dateRanges.length; i++) {
-      final range = dateRanges[i];
-      final enableExpr = dateStampEnableExpr(
-        startFrame: range.startFrame,
-        endFrame: range.endFrame,
-        fps: fps,
-      );
-
-      // Escape the date text for FFmpeg filter option parsing.
-      // Colons, single quotes, backslashes, and semicolons must be escaped.
-      final escapedText = range.date
-          .replaceAll('\\', '\\\\\\\\')
-          .replaceAll("'", "'\\\\\\''")
-          .replaceAll(':', '\\\\:')
-          .replaceAll(';', '\\\\;');
-
-      final nextLabel = 'dt$i';
-      filterParts.add(
-        '[$currentLabel]drawtext='
-        "fontfile='$escapedFontPath'"
-        ":text='$escapedText'"
-        ':fontsize=$fontSize'
-        ':fontcolor=white'
-        ':shadowcolor=black@0.54'
-        ':shadowx=1'
-        ':shadowy=1'
-        ':box=1'
-        ':boxcolor=black@0.5'
-        ':boxborderw=4'
-        ':x=$xExpr'
-        ':y=$yExpr'
-        ":enable='$enableExpr'"
-        '[$nextLabel]',
-      );
-      currentLabel = nextLabel;
-    }
-
-    final filterComplex = filterParts.join(';');
+    final (filterComplex, currentLabel) = dateStampDrawtextChain(
+      dateRanges: dateRanges,
+      fontFilePath: fontFilePath,
+      fontSize: fontSize,
+      xExpr: xExpr,
+      yExpr: yExpr,
+      fps: fps,
+      inputLabel: videoInputLabel,
+    );
 
     LogService.instance.log(
       "[VIDEO] Date stamp using ${dateRanges.length} chained drawtext filters "
@@ -2362,8 +2520,24 @@ class VideoUtils {
       needsColorOverlay: needsColorOverlay || needsBlurOverlay,
       pixelFormat: codec.pixelFormat,
     );
+    // The graph goes to ffmpeg in a file: with a date stamp it can be far
+    // longer than the OS allows on a command line. Deleted with the concat
+    // list once the encode ends.
+    String? graphFile;
     if (filterResult.hasFilter) {
-      args.addAll(['-filter_complex', filterResult.filterComplex!]);
+      final graph = filterResult.filterComplex!;
+      final option = await _filterGraphOptionFor(ffmpegExe);
+      if (option != FilterGraphOption.inline) {
+        graphFile = await writeFilterGraphFile(
+          graph,
+          Directory.systemTemp.path,
+        );
+      }
+      args.addAll(filterGraphArgs(graph, option, graphFile));
+      LogService.instance.log(
+        "[VIDEO] Filter graph: ${graph.length} chars, "
+        "${graphFile != null ? 'passed in $graphFile' : 'passed inline'}",
+      );
     }
     if (filterResult.hasMap) {
       args.addAll(['-map', filterResult.mapLabel!]);
@@ -2526,6 +2700,7 @@ class VideoUtils {
       return monitor.result(exitCode: -1, cancelled: job.isCancelled);
     } finally {
       await _deleteQuietly(listPath);
+      if (graphFile != null) await _deleteQuietly(graphFile);
       LogService.instance.log("[VIDEO] Cleaned up concat list file");
     }
   }
