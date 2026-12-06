@@ -264,6 +264,7 @@ jobs:
               --enable-filter=colorchannelmixer \
               --enable-filter=color \
               --enable-filter=drawtext \
+              --enable-filter=sendcmd \
               --enable-libx264 \
               --enable-libvpx \
               --enable-libfreetype \

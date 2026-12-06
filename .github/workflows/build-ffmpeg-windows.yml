@@ -149,6 +149,7 @@ jobs:
             --enable-filter=colorchannelmixer \
             --enable-filter=color \
             --enable-filter=drawtext \
+            --enable-filter=sendcmd \
             --enable-libfreetype \
             --enable-libharfbuzz \
             --enable-protocol=file \
