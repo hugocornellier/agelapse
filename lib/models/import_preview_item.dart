@@ -27,12 +27,18 @@ class ImportPreviewItem {
   final int captureOffsetMinutes;
   final DateSourceTier sourceTier;
 
+  /// True when [filePath] is a zip archive. Its photos are extracted on
+  /// import and each one is dated on its own, so [timestampMs] only orders
+  /// the archive in the preview list.
+  final bool isArchive;
+
   const ImportPreviewItem({
     required this.filePath,
     required this.filename,
     required this.timestampMs,
     required this.captureOffsetMinutes,
     required this.sourceTier,
+    this.isArchive = false,
   });
 
   /// The capture-local DateTime for display, derived from [timestampMs] and
@@ -43,5 +49,5 @@ class ImportPreviewItem {
   );
 
   /// Human-readable label for the date source tier.
-  String get sourceLabel => sourceTier.sourceLabel;
+  String get sourceLabel => isArchive ? 'ZIP archive' : sourceTier.sourceLabel;
 }

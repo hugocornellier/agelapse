@@ -728,12 +728,11 @@ class MainNavigationState extends State<MainNavigation>
       return;
     }
 
-    // Filter to valid image extensions (or directories to scan)
+    // Filter to images, zip archives of images, or directories to scan
     final validPaths = paths.where((p) {
       // Directories are OK (will be scanned)
       if (Directory(p).existsSync()) return true;
-      // Use Utils.isImage for consistent validation with rest of app
-      return Utils.isImage(p);
+      return Utils.isImportableFile(p);
     }).toList();
 
     if (validPaths.isEmpty) {

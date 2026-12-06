@@ -196,6 +196,13 @@ class GalleryUtils {
     _batchDone = 0;
   }
 
+  /// Batch progress (0 to 100) while the current batch item is [fraction]
+  /// done. Outside a batch, the item's own progress.
+  static int _batchProgressWith(double fraction) {
+    if (_batchTotal <= 0) return (fraction * 100).toInt();
+    return (((_batchDone + fraction) / _batchTotal) * 100).toInt();
+  }
+
   static void _tickBatchProgress(Function(int) setProgressInMain) {
     if (_batchTotal <= 0) return;
     _batchDone++;
@@ -535,37 +542,101 @@ class GalleryUtils {
   ) async {
     increasePhotosImported(zipEntries.length);
     if (zipEntries.isEmpty) {
-      setProgressInMain(100);
+      setProgressInMain(_batchProgressWith(1));
       return;
     }
 
-    for (int i = 0; i < zipEntries.length; i++) {
-      final entry = zipEntries[i];
-      setProgressInMain(((i / zipEntries.length) * 100).toInt());
+    // One private folder per archive: several zips import in parallel, and
+    // their entries often share names (IMG_0001.jpg).
+    final Directory workDir = await Directory(
+      await zipTempRoot(),
+    ).createTemp('zip_import_');
+    try {
+      for (int i = 0; i < zipEntries.length; i++) {
+        final entry = zipEntries[i];
+        setProgressInMain(_batchProgressWith(i / zipEntries.length));
 
-      final String tempFilePath = path.join(
-        await DirUtils.getTemporaryDirPath(),
-        path.basename(entry.name).toLowerCase(),
-      );
-
-      try {
-        await entry.writeTempFile(tempFilePath);
-        await processPickedImage(
-          tempFilePath,
-          projectId,
-          activeProcessingDateNotifier,
-          onImagesLoaded: onImagesLoaded,
-          increaseSuccessfulImportCount: increaseSuccessfulImportCount,
-          sourceFilename: path.basename(entry.name),
+        final String tempFilePath = path.join(
+          workDir.path,
+          path.basename(entry.name).toLowerCase(),
         );
-      } catch (_) {
-      } finally {
-        final tempFile = File(tempFilePath);
-        if (await tempFile.exists()) {
-          await tempFile.delete();
+
+        try {
+          await entry.writeTempFile(tempFilePath);
+          await importZipImage(
+            tempFilePath,
+            path.basename(entry.name),
+            projectId,
+            activeProcessingDateNotifier,
+            onImagesLoaded,
+            increaseSuccessfulImportCount,
+          );
+        } catch (e) {
+          LogService.instance.log('Zip entry ${entry.name} failed: $e');
+        } finally {
+          final tempFile = File(tempFilePath);
+          if (await tempFile.exists()) {
+            await tempFile.delete();
+          }
         }
       }
+    } finally {
+      try {
+        await workDir.delete(recursive: true);
+      } catch (_) {}
     }
+  }
+
+  /// Root folder for the per-archive work folders. Replaced in tests.
+  @visibleForTesting
+  static Future<String> Function() zipTempRoot = DirUtils.getTemporaryDirPath;
+
+  /// Imports one image extracted from a zip. Replaced in tests.
+  @visibleForTesting
+  static Future<void> Function(
+    String tempFilePath,
+    String sourceFilename,
+    int projectId,
+    ValueNotifier<String> activeProcessingDateNotifier,
+    Function onImagesLoaded,
+    void Function() increaseSuccessfulImportCount,
+  )
+  importZipImage = _importZipImage;
+
+  static Future<void> _importZipImage(
+    String tempFilePath,
+    String sourceFilename,
+    int projectId,
+    ValueNotifier<String> activeProcessingDateNotifier,
+    Function onImagesLoaded,
+    void Function() increaseSuccessfulImportCount,
+  ) {
+    return processPickedImage(
+      tempFilePath,
+      projectId,
+      activeProcessingDateNotifier,
+      onImagesLoaded: onImagesLoaded,
+      increaseSuccessfulImportCount: increaseSuccessfulImportCount,
+      sourceFilename: sourceFilename,
+    );
+  }
+
+  /// Whether a zip entry is a photo to import. Same rules as a folder scan:
+  /// image extensions only, nothing hidden (`.DS_Store`, `._photo.jpg`, files
+  /// in dot folders), nothing under `__MACOSX/`, no folders, and at least
+  /// [minImageSizeBytes] so thumbnails and stubs are skipped. Entries in
+  /// nested folders are kept.
+  static bool isImportableZipEntry(String name, int size, bool isDir) {
+    if (isDir) return false;
+    final segments = name
+        .split(RegExp(r'[/\\]'))
+        .where((s) => s.isNotEmpty && s != '.' && s != '..')
+        .toList();
+    if (segments.isEmpty) return false;
+    if (segments.contains('__MACOSX')) return false;
+    if (segments.any((s) => s.startsWith('.'))) return false;
+    if (!ImageFormats.isAcceptedPath(segments.last)) return false;
+    return size >= minImageSizeBytes;
   }
 
   static Future<void> processPickedZipFileDesktop(
@@ -581,15 +652,11 @@ class GalleryUtils {
     try {
       final archive = ZipDecoder().decodeStream(input);
 
-      final entries = archive.files.where((f) {
-        if (!f.isFile) return false;
-        final lowerName = path.basename(f.name).toLowerCase();
-        if (lowerName == '.ds_store' || f.name.startsWith('__MACOSX/')) {
-          return false;
-        }
-        if (!ImageFormats.isAcceptedPath(lowerName)) return false;
-        return f.size >= 10000;
-      }).toList()..sort((a, b) => a.name.compareTo(b.name));
+      final entries =
+          archive.files
+              .where((f) => isImportableZipEntry(f.name, f.size, !f.isFile))
+              .toList()
+            ..sort((a, b) => a.name.compareTo(b.name));
 
       final zipEntries = entries
           .map(
@@ -598,7 +665,7 @@ class GalleryUtils {
               writeTempFile: (String tempFilePath) async {
                 final out = OutputFileStream(tempFilePath);
                 f.writeContent(out);
-                out.close();
+                out.closeSync();
               },
             ),
           )
@@ -628,28 +695,34 @@ class GalleryUtils {
     required void Function(int value) increasePhotosImported,
     int? overrideTimestamp,
   }) async {
-    if (path.extension(file.path).toLowerCase() == ".zip") {
-      if (isMobile) {
-        await processPickedZipFile(
-          file,
-          projectId,
-          activeProcessingDateNotifier,
-          onImagesLoaded,
-          setProgressInMain,
-          increaseSuccessfulImportCount,
-          increasePhotosImported,
-        );
-      } else {
-        await processPickedZipFileDesktop(
-          file,
-          projectId,
-          activeProcessingDateNotifier,
-          onImagesLoaded,
-          setProgressInMain,
-          increaseSuccessfulImportCount,
-          increasePhotosImported,
-        );
+    if (ImageFormats.isZipPath(file.path)) {
+      // A bad archive must not abort the rest of the batch.
+      try {
+        if (isMobile) {
+          await processPickedZipFile(
+            file,
+            projectId,
+            activeProcessingDateNotifier,
+            onImagesLoaded,
+            setProgressInMain,
+            increaseSuccessfulImportCount,
+            increasePhotosImported,
+          );
+        } else {
+          await processPickedZipFileDesktop(
+            file,
+            projectId,
+            activeProcessingDateNotifier,
+            onImagesLoaded,
+            setProgressInMain,
+            increaseSuccessfulImportCount,
+            increasePhotosImported,
+          );
+        }
+      } catch (e) {
+        LogService.instance.log('Zip import failed for ${file.path}: $e');
       }
+      _tickBatchProgress(setProgressInMain);
     } else if (ImageFormats.isAcceptedPath(file.path)) {
       increasePhotosImported(1);
 
@@ -679,14 +752,11 @@ class GalleryUtils {
     final reader = IsolateZipReader();
     try {
       await reader.open(File(file.path));
-      final List<ZipEntryInfo> rawEntries = (await reader.entries()).where((
-        entry,
-      ) {
-        final String basenameOnly = path.basename(entry.name);
-        return entry.size >= 10000 &&
-            ImageFormats.isAcceptedPath(basenameOnly) &&
-            !entry.isDir;
-      }).toList()..sort((a, b) => a.name.compareTo(b.name));
+      final List<ZipEntryInfo> rawEntries =
+          (await reader.entries())
+              .where((e) => isImportableZipEntry(e.name, e.size, e.isDir))
+              .toList()
+            ..sort((a, b) => a.name.compareTo(b.name));
 
       final zipEntries = rawEntries
           .map(
@@ -892,6 +962,9 @@ class GalleryUtils {
   static Future<ImportPreviewItem> extractDateForPreview(
     String filePath,
   ) async {
+    if (ImageFormats.isZipPath(filePath)) {
+      return _archivePreviewItem(filePath);
+    }
     final (int ts, int offset, DateSourceTier tier) = await _extractDateTier(
       filePath,
     );
@@ -901,6 +974,27 @@ class GalleryUtils {
       timestampMs: ts,
       captureOffsetMinutes: offset,
       sourceTier: tier,
+    );
+  }
+
+  /// Preview entry for a zip archive. The archive is never read here (it
+  /// can be large and is not an image); its photos are dated one by one when
+  /// they are extracted on import. The file's modified time only places the
+  /// archive in the preview list.
+  static Future<ImportPreviewItem> _archivePreviewItem(String filePath) async {
+    DateTime modified;
+    try {
+      modified = await File(filePath).lastModified();
+    } catch (_) {
+      modified = DateTime.now();
+    }
+    return ImportPreviewItem(
+      filePath: filePath,
+      filename: path.basename(filePath),
+      timestampMs: modified.toUtc().millisecondsSinceEpoch,
+      captureOffsetMinutes: modified.timeZoneOffset.inMinutes,
+      sourceTier: DateSourceTier.fileModified,
+      isArchive: true,
     );
   }
 

@@ -122,6 +122,12 @@ class Utils {
     return input[0].toUpperCase() + input.substring(1);
   }
 
+  /// True for a file the import flow accepts: an image, or a zip archive of
+  /// images.
+  static bool isImportableFile(String filepath) {
+    return isImage(filepath) || ImageFormats.isZipPath(filepath);
+  }
+
   static bool isImage(String filepath) {
     final String extension = path.extension(filepath).toLowerCase();
     if (extension == ".pdf") return false;
