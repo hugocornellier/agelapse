@@ -679,6 +679,13 @@ class VideoUtils {
     }
   }
 
+  /// Called before each desktop encode with its date stamp (null when off)
+  /// and its job, so a test can break or cancel that encode. Null in the
+  /// app.
+  @visibleForTesting
+  static Future<void> Function(DateStampOverlayInfo? overlay, CompileJob job)?
+  debugBeforeDesktopEncode;
+
   /// Whether each ffmpeg executable lists sendcmd, probed once.
   static final Map<String, bool> _sendcmdSupport = {};
 
@@ -1675,17 +1682,21 @@ class VideoUtils {
             }
           }
 
-          dateStampOverlay = await _generateDateStampOverlay(
-            projectId: projectId,
-            framesDir: framesDir,
-            orientation: projectOrientation,
-            videoWidth: videoWidth,
-            videoHeight: videoHeight,
-            fps: framerate,
-            videoInputLabel: needsBackgroundComposite ? 'base' : '0',
-            inputIndexOffset: idxOffset,
-            sendcmdAvailable: () => _ffmpegHasSendcmd(ffmpegExe),
-          );
+          Future<DateStampOverlayInfo?> dateStamp({required bool sendcmd}) =>
+              _generateDateStampOverlay(
+                projectId: projectId,
+                framesDir: framesDir,
+                orientation: projectOrientation,
+                videoWidth: videoWidth,
+                videoHeight: videoHeight,
+                fps: framerate,
+                videoInputLabel: needsBackgroundComposite ? 'base' : '0',
+                inputIndexOffset: idxOffset,
+                sendcmdAvailable: sendcmd
+                    ? () => _ffmpegHasSendcmd(ffmpegExe)
+                    : null,
+              );
+          dateStampOverlay = await dateStamp(sendcmd: true);
 
           // Load watermark settings
           final wmSettings = await _loadWatermarkSettings(projectId);
@@ -1705,34 +1716,68 @@ class VideoUtils {
             projectId.toString(),
           );
 
-          final encode = await _encodeDesktop(
-            job: job,
-            ffmpegExe: ffmpegExe,
-            isMacOS: Platform.isMacOS,
-            framesDir: framesDir,
-            outputPath: privateOutputPath,
-            fps: framerate,
-            projectId: projectId,
-            orientation: projectOrientation,
-            onLog: (line) => LogService.instance.log("[FFMPEG] $line"),
-            onProgress: setCurrentFrame,
-            dateStampOverlay: dateStampOverlay,
-            effectiveCodec: effectiveCodec,
-            videoHasAlpha: videoHasAlpha,
-            needsColorOverlay: needsColorOverlay,
-            needsBlurOverlay: needsBlurOverlay,
-            videoBg: videoBg,
-            videoWidth: videoWidth,
-            videoHeight: videoHeight,
-            watermarkFilterPart: wm.filterPart,
-            watermarkFilePath: wm.filePath,
-            watermarkInputIndex: wmInputIndex,
-            knownHighBitDepth: frameInfo.highBitDepth,
-          );
+          Future<EncodeResult> encodeWith(DateStampOverlayInfo? overlay) async {
+            await debugBeforeDesktopEncode?.call(overlay, job);
+            final result = await _encodeDesktop(
+              job: job,
+              ffmpegExe: ffmpegExe,
+              isMacOS: Platform.isMacOS,
+              framesDir: framesDir,
+              outputPath: privateOutputPath!,
+              fps: framerate,
+              projectId: projectId,
+              orientation: projectOrientation,
+              onLog: (line) => LogService.instance.log("[FFMPEG] $line"),
+              onProgress: setCurrentFrame,
+              dateStampOverlay: overlay,
+              effectiveCodec: effectiveCodec,
+              videoHasAlpha: videoHasAlpha,
+              needsColorOverlay: needsColorOverlay,
+              needsBlurOverlay: needsBlurOverlay,
+              videoBg: videoBg,
+              videoWidth: videoWidth,
+              videoHeight: videoHeight,
+              watermarkFilterPart: wm.filterPart,
+              watermarkFilePath: wm.filePath,
+              watermarkInputIndex: wmInputIndex,
+              knownHighBitDepth: frameInfo.highBitDepth,
+            );
+            LogService.instance.log(
+              "[VIDEO] _encodeDesktop exited with ${result.exitCode}",
+            );
+            return result;
+          }
 
-          LogService.instance.log(
-            "[VIDEO] _encodeDesktop exited with ${encode.exitCode}",
-          );
+          var encode = await encodeWith(dateStampOverlay);
+
+          // An encode that stamped through sendcmd and failed (not because
+          // it was cancelled) is run once more with the drawtext chain, the
+          // route every ffmpeg has. Whether sendcmd works is not remembered:
+          // a failure for another reason (a full disk, a frame deleted
+          // meanwhile) would otherwise move every later compile to the
+          // chain, which is far slower for large libraries, while a sendcmd
+          // that cannot work (a commands file it cannot open or parse)
+          // fails as ffmpeg starts, so the retry costs little.
+          if (dateStampOverlay?.commandsFilePath != null &&
+              !encode.cancelled &&
+              !job.isCancelled) {
+            final problem = await encode.problemWith(File(privateOutputPath));
+            if (problem != null) {
+              LogService.instance.log(
+                "[VIDEO] Date stamp through sendcmd failed ($problem); "
+                "encoding once more with the drawtext chain",
+              );
+              await _cleanupDateStampTemp(dateStampOverlay);
+              dateStampOverlay = null;
+              dateStampOverlay = await dateStamp(sendcmd: false);
+              // No stamp now (turned off meanwhile): keep the failure
+              // rather than publish a video without the stamp.
+              if (dateStampOverlay != null && !job.isCancelled) {
+                setCurrentFrame?.call(0);
+                encode = await encodeWith(dateStampOverlay);
+              }
+            }
+          }
           return await _finishEncode(
             job: job,
             encode: encode,

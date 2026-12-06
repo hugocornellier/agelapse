@@ -5,6 +5,7 @@ import 'package:agelapse/models/video_codec.dart';
 import 'package:agelapse/services/database_helper.dart';
 import 'package:agelapse/services/database_import_ffi.dart';
 import 'package:agelapse/services/log_service.dart';
+import 'package:agelapse/services/video_compile_coordinator.dart';
 import 'package:agelapse/utils/dir_utils.dart';
 import 'package:agelapse/utils/test_mode.dart' as test_config;
 import 'package:agelapse/utils/video_utils.dart';
@@ -36,6 +37,12 @@ import 'test_utils.dart';
 /// one drawtext driven by sendcmd whenever the ffmpeg in use has that
 /// filter. The test checks that this path is the one taken.
 ///
+/// The fallback tests break the sendcmd encode on purpose (its commands
+/// file is deleted before ffmpeg starts): the compile must log it, encode
+/// once more with the chain and publish, must not retry a cancelled
+/// encode, must report a failed retry as a failure without a third try,
+/// and must leave no temporary files behind in any case.
+///
 /// The frames are tiny so the compile takes seconds. The checks read the MP4
 /// sample table directly, because the bundled FFmpeg builds cannot decode
 /// H.264.
@@ -51,6 +58,9 @@ void main() {
   /// Dates in the scale test, and the time its compile may take.
   const int largeDateCount = 5000;
   const Duration largeDateBudget = Duration(seconds: 120);
+
+  /// Dates in the sendcmd fallback tests.
+  const int fallbackDateCount = 40;
   const String orientation = 'landscape';
   int? projectId;
 
@@ -62,6 +72,7 @@ void main() {
   });
 
   tearDown(() async {
+    VideoUtils.debugBeforeDesktopEncode = null;
     if (projectId == null) return;
     try {
       final projectDir = await DirUtils.getProjectDirPath(projectId!);
@@ -117,12 +128,9 @@ void main() {
     return lines.skip(at + 1).where((l) => l.contains('[VIDEO]')).toList();
   }
 
-  /// Compiles [count] dated photos with Date Stamp on and checks the video.
-  /// Returns how long the compile took and the video log lines it wrote.
-  Future<(Duration, List<String>)> compileDated(
-    WidgetTester tester,
-    int count,
-  ) async {
+  /// Creates a project of [count] dated, stabilized photos with Date Stamp
+  /// on, at 14 photos/s (one frame per photo).
+  Future<int> createDatedProject(WidgetTester tester, int count) async {
     await launchApp(tester);
     final id = await DB.instance.addProject(
       'Date stamp $count dates',
@@ -184,7 +192,21 @@ void main() {
         0.421875,
       );
     }
+    return id;
+  }
 
+  /// The project's compiled video.
+  Future<File> videoOf(int id) async => File(
+    await DirUtils.getVideoOutputPath(id, orientation, codec: VideoCodec.h264),
+  );
+
+  /// Compiles [count] dated photos with Date Stamp on and checks the video.
+  /// Returns how long the compile took and the video log lines it wrote.
+  Future<(Duration, List<String>)> compileDated(
+    WidgetTester tester,
+    int count,
+  ) async {
+    final id = await createDatedProject(tester, count);
     final graphFilesBefore = filterGraphFiles();
     final marker =
         'date stamp test compile ${DateTime.now().microsecondsSinceEpoch}';
@@ -202,13 +224,7 @@ void main() {
           'Last video log lines:\n${published ? '' : await videoLogTail()}',
     );
 
-    final videoFile = File(
-      await DirUtils.getVideoOutputPath(
-        id,
-        orientation,
-        codec: VideoCodec.h264,
-      ),
-    );
+    final videoFile = await videoOf(id);
     expect(
       await videoFile.exists(),
       isTrue,
@@ -260,6 +276,145 @@ void main() {
       );
     },
     timeout: const Timeout(Duration(minutes: 10)),
+  );
+
+  /// Runs a compile of [fallbackDateCount] dates whose encodes [hook] can
+  /// break or cancel. Returns whether it published, the video log lines it
+  /// wrote, and the date stamp of each encode (in order).
+  Future<(bool, List<String>, List<DateStampOverlayInfo?>)> compileWithHook(
+    WidgetTester tester,
+    Future<void> Function(
+      int attempt,
+      DateStampOverlayInfo? overlay,
+      CompileJob job,
+    )
+    hook,
+  ) async {
+    final id = await createDatedProject(tester, fallbackDateCount);
+    final graphFilesBefore = filterGraphFiles();
+    final overlays = <DateStampOverlayInfo?>[];
+    VideoUtils.debugBeforeDesktopEncode = (overlay, job) async {
+      overlays.add(overlay);
+      await hook(overlays.length, overlay, job);
+    };
+    final marker =
+        'date stamp fallback test ${DateTime.now().microsecondsSinceEpoch}';
+    LogService.instance.log('[TEST] $marker');
+    final published = await VideoUtils.createTimelapseFromProjectId(id, null);
+    VideoUtils.debugBeforeDesktopEncode = null;
+    final log = await videoLogAfter(marker);
+    final leftover = filterGraphFiles().difference(graphFilesBefore);
+    expect(
+      leftover,
+      isEmpty,
+      reason: 'the compile should delete its filter graph and commands files',
+    );
+    for (final o in overlays) {
+      if (o?.tempDir == null) continue;
+      expect(
+        await Directory(o!.tempDir!).exists(),
+        isFalse,
+        reason: 'the date stamp font folder should be deleted',
+      );
+    }
+    expect(
+      overlays.first?.commandsFilePath,
+      isNotNull,
+      reason: 'the first encode should stamp through sendcmd',
+    );
+    return (published, log, overlays);
+  }
+
+  int fallbackLines(List<String> log) =>
+      log.where((l) => l.contains('Date stamp through sendcmd failed')).length;
+
+  testWidgets(
+    'a failed sendcmd encode is retried once with the drawtext chain',
+    (tester) async {
+      final (published, log, overlays) = await compileWithHook(tester, (
+        attempt,
+        overlay,
+        job,
+      ) async {
+        // ffmpeg cannot open the commands file: the sendcmd encode fails.
+        if (attempt == 1) await File(overlay!.commandsFilePath!).delete();
+      });
+      expect(
+        published,
+        isTrue,
+        reason: 'the chain retry should publish. Log:\n${log.join('\n')}',
+      );
+      expect(fallbackLines(log), 1, reason: log.join('\n'));
+      expect(overlays, hasLength(2));
+      expect(overlays[1], isNotNull);
+      expect(overlays[1]!.commandsFilePath, isNull);
+      expect(
+        log.any((l) => l.contains('chained drawtext filters')),
+        isTrue,
+        reason: 'the retry should use the chain',
+      );
+      expect(
+        _mp4SampleCount(await (await videoOf(projectId!)).readAsBytes()),
+        fallbackDateCount,
+      );
+    },
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
+
+  testWidgets('a cancelled sendcmd encode is not retried', (tester) async {
+    final (published, log, overlays) = await compileWithHook(tester, (
+      attempt,
+      overlay,
+      job,
+    ) async {
+      await File(overlay!.commandsFilePath!).delete();
+      job.token.cancel();
+    });
+    expect(published, isFalse);
+    expect(fallbackLines(log), 0, reason: log.join('\n'));
+    expect(overlays, hasLength(1));
+    expect(
+      log.any((l) => l.contains('was cancelled')),
+      isTrue,
+      reason: log.join('\n'),
+    );
+  }, timeout: const Timeout(Duration(minutes: 5)));
+
+  testWidgets(
+    'a failed chain retry is reported as failed and not retried again',
+    (tester) async {
+      String? blocked;
+      final (published, log, overlays) = await compileWithHook(tester, (
+        attempt,
+        overlay,
+        job,
+      ) async {
+        if (attempt == 1) {
+          await File(overlay!.commandsFilePath!).delete();
+        } else {
+          // The chain encode cannot write its output: a folder is in the
+          // way. (A missing font is not enough: drawtext can fall back to a
+          // default font through fontconfig.)
+          blocked = VideoUtils.privateOutputPathFor(
+            (await videoOf(projectId!)).path,
+            job.id,
+          );
+          final partial = File(blocked!);
+          if (await partial.exists()) await partial.delete();
+          await Directory(blocked!).create();
+        }
+      });
+      if (blocked != null) await Directory(blocked!).delete();
+      expect(published, isFalse);
+      expect(fallbackLines(log), 1, reason: log.join('\n'));
+      expect(overlays, hasLength(2));
+      expect(
+        log.any((l) => l.contains('rejected')),
+        isTrue,
+        reason: log.join('\n'),
+      );
+    },
+    timeout: const Timeout(Duration(minutes: 5)),
   );
 }
 
