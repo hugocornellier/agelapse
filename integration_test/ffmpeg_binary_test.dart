@@ -284,35 +284,50 @@ void main() {
       expect(await checker.tellsApart('12:30', '1230'), isTrue);
       expect(await checker.tellsApart('x ', 'x'), isTrue);
 
+      // The app stamps through sendcmd when this ffmpeg has it (the bundled
+      // builds always do), so each text is checked that way too.
+      final filters = await Process.run(ffmpeg, ['-hide_banner', '-filters']);
+      final hasSendcmd = VideoUtils.ffmpegFiltersListSendcmd(
+        filters.exitCode == 0 ? '${filters.stdout}' : null,
+      );
+      if (!Platform.isLinux) {
+        expect(hasSendcmd, isTrue, reason: 'the bundled ffmpeg has sendcmd');
+      }
+
       final results = <DrawtextRenderResult>[];
-      for (final route in DrawtextRoute.values) {
-        for (final text in drawtextRenderTexts) {
-          results.add(
-            await checker.check(
-              text: text,
-              chain: VideoUtils.dateStampDrawtextChain,
-              route: route,
-            ),
-          );
-        }
-        for (final fontDir in drawtextRenderFontDirs(
-          isWindows: Platform.isWindows,
-        )) {
-          results.add(
-            await checker.check(
-              text: 'Jan 15, 2024',
-              fontDir: fontDir,
-              chain: VideoUtils.dateStampDrawtextChain,
-              route: route,
-            ),
-          );
+      for (final sendcmd in [false, if (hasSendcmd) true]) {
+        for (final route in DrawtextRoute.values) {
+          for (final text in drawtextRenderTexts) {
+            results.add(
+              await checker.check(
+                text: text,
+                chain: VideoUtils.dateStampDrawtextChain,
+                route: route,
+                sendcmd: sendcmd,
+              ),
+            );
+          }
+          for (final fontDir in drawtextRenderFontDirs(
+            isWindows: Platform.isWindows,
+          )) {
+            results.add(
+              await checker.check(
+                text: 'Jan 15, 2024',
+                fontDir: fontDir,
+                chain: VideoUtils.dateStampDrawtextChain,
+                route: route,
+                sendcmd: sendcmd,
+              ),
+            );
+          }
         }
       }
       final bad = results.where((r) => r.outcome != DrawtextOutcome.ok);
       // ignore: avoid_print
       print(
         '${checker.versionLine}: ${results.length - bad.length}/'
-        '${results.length} date stamp texts drawn exactly',
+        '${results.length} date stamp texts drawn exactly'
+        '${hasSendcmd ? ' (chain and sendcmd)' : ' (chain only)'}',
       );
       for (final r in bad) {
         // ignore: avoid_print
