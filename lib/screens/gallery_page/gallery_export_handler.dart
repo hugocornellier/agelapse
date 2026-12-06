@@ -7,6 +7,7 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../services/database_helper.dart';
 import '../../services/log_service.dart';
+import '../../services/user_data_jobs.dart';
 import '../../styles/styles.dart';
 import '../../utils/capture_timezone.dart';
 import '../../utils/date_stamp_utils.dart';
@@ -281,6 +282,22 @@ class GalleryExportHandler {
   /// Applies date stamps to stabilized files (if enabled), then exports to ZIP.
   /// Returns true on success.
   static Future<bool> _dateStampAndExport({
+    required int projectId,
+    required String projectName,
+    required String projectIdStr,
+    required Map<String, List<String>> filesToExport,
+    required void Function(double) setExportProgress,
+  }) => UserDataJobs.instance.track(
+    () => _dateStampAndExportNow(
+      projectId: projectId,
+      projectName: projectName,
+      projectIdStr: projectIdStr,
+      filesToExport: filesToExport,
+      setExportProgress: setExportProgress,
+    ),
+  );
+
+  static Future<bool> _dateStampAndExportNow({
     required int projectId,
     required String projectName,
     required String projectIdStr,

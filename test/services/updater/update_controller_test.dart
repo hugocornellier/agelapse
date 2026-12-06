@@ -408,11 +408,26 @@ void main() {
       await h.controller.startUpdate();
       expect(h.downloads, 0);
       expect(h.controller.phase, UpdatePhase.failed);
-      expect(h.controller.error, contains('stabilization or video export'));
+      expect(h.controller.error, kBusyMessage);
       expect(h.controller.errorOffersReleasePage, isFalse);
       h.controller.clearError();
       expect(h.controller.phase, UpdatePhase.idle);
       expect(h.controller.bannerVisible, isTrue);
+    });
+
+    test('refuses if a job starts while the update downloads', () async {
+      final h = _Harness()..fetchResult = release('2.9.0');
+      h.onDownload = (asset, dir, onProgress, cancel) async {
+        h.busy = true; // say, an import was started meanwhile
+        return File('${dir.path}/${asset.name}')..writeAsStringSync('x');
+      };
+      await h.controller.start();
+      await h.controller.startUpdate();
+      expect(h.installs, isEmpty);
+      expect(h.quits, 0);
+      expect(h.controller.error, kBusyMessage);
+      expect(h.controller.errorOffersReleasePage, isFalse);
+      expect(h.work.existsSync(), isFalse, reason: 'the download is removed');
     });
 
     test('refuses when the disk is too full', () async {

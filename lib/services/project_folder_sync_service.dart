@@ -42,6 +42,9 @@ class ProjectFolderSyncService {
   Timer? _debounceTimer;
   Timer? _fallbackPollingTimer;
   Future<SyncResult>? _activeSync;
+
+  /// Whether a scan of a linked folder is running.
+  bool get isSyncing => _activeSync != null;
   bool _rescanRequested = false;
   int? _watchedProjectId;
   String? _watchedFolderPath;

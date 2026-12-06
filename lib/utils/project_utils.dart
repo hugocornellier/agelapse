@@ -13,6 +13,7 @@ import '../services/log_service.dart';
 import '../services/reminder_scheduler.dart';
 import '../services/stabilization_service.dart';
 import '../services/thumbnail_service.dart';
+import '../services/user_data_jobs.dart';
 import 'dir_utils.dart';
 import 'linked_source_utils.dart';
 import 'capture_timezone.dart';
@@ -53,7 +54,10 @@ class ProjectUtils {
   /// Deletes a project and all associated data.
   /// This includes: database records (Photos, Videos, Settings, Project),
   /// notifications, and all project files.
-  static Future<void> deleteProject(int projectId) async {
+  static Future<void> deleteProject(int projectId) =>
+      UserDataJobs.instance.track(() => _deleteProject(projectId));
+
+  static Future<void> _deleteProject(int projectId) async {
     // 1. Cancel any active stabilization FIRST (prevents race condition/crash)
     await StabilizationService.instance.cancelAndWait();
 

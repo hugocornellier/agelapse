@@ -23,6 +23,7 @@ import '../services/stabilization_progress.dart';
 import '../utils/project_utils.dart';
 import '../services/stabilization_state.dart';
 import '../services/stab_update_event.dart';
+import '../services/user_data_jobs.dart';
 import '../services/theme_provider.dart';
 import '../services/video_compile_coordinator.dart';
 import '../utils/gallery_utils.dart';
@@ -129,10 +130,14 @@ class MainNavigationState extends State<MainNavigation>
   int get _unstabilizedPhotoCount => _stabProgress.totalPhotos;
   int get _currentFrame => _stabProgress.currentFrame ?? 0;
 
+  /// An import or a linked-folder scan is writing this project's data.
+  bool _isWritingUserData() => _isImporting || _isSyncingProjectFolder;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    UserDataJobs.instance.addCheck(_isWritingUserData);
     projectIdStr = widget.projectId.toString();
     _selectedIndex = widget.index ?? 0;
     _selectedIndexNotifier.value = _selectedIndex;
@@ -244,6 +249,7 @@ class MainNavigationState extends State<MainNavigation>
 
   @override
   void dispose() {
+    UserDataJobs.instance.removeCheck(_isWritingUserData);
     WidgetsBinding.instance.removeObserver(this);
     _stabSubscription?.cancel();
     _syncSubscription?.cancel();

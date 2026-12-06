@@ -8,8 +8,11 @@ import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../database_helper.dart';
+import '../global_drop_service.dart';
 import '../log_service.dart';
+import '../project_folder_sync_service.dart';
 import '../stabilization_service.dart';
+import '../user_data_jobs.dart';
 import '../video_compile_coordinator.dart';
 import 'install_kind.dart';
 import 'safe_folder.dart';
@@ -60,6 +63,12 @@ typedef AssetDownloader =
       CancelToken cancel,
     );
 
+/// Shown when an update is asked for while the app is writing the user's
+/// data; quitting then could leave a project half imported or exported.
+const String kBusyMessage =
+    'Finish or stop the current import, export, folder scan, stabilization '
+    'or video export first, then update.';
+
 /// The desktop updater: one background check after the first frame, a
 /// banner, and an in-place update only when the user clicks for it.
 class UpdateController extends ChangeNotifier {
@@ -83,7 +92,7 @@ class UpdateController extends ChangeNotifier {
            detectKind ?? (() => detectInstallKind(InstallProbes.system())),
        _currentVersion = currentVersion ?? _packageVersion,
        _store = store ?? _DbSettingsStore(),
-       _isAppBusy = isAppBusy ?? _appBusy,
+       _isAppBusy = isAppBusy ?? appBusy,
        _openUrl = openUrl ?? _launch,
        _quit = quit ?? _quitApp,
        _freeBytes = freeBytes ?? freeBytesAt,
@@ -289,10 +298,7 @@ class UpdateController extends ChangeNotifier {
       return;
     }
     if (_isAppBusy()) {
-      _fail(
-        'Finish or stop the current stabilization or video export first.',
-        offerPage: false,
-      );
+      _fail(kBusyMessage, offerPage: false);
       return;
     }
 
@@ -324,10 +330,7 @@ class UpdateController extends ChangeNotifier {
       }, cancel);
       cancel.throwIfCancelled();
       if (_isAppBusy()) {
-        throw const UpdateFailure(
-          'Finish or stop the current stabilization or video export first.',
-          offerReleasePage: false,
-        );
+        throw const UpdateFailure(kBusyMessage, offerReleasePage: false);
       }
       _phase = UpdatePhase.installing;
       _progress = null;
@@ -481,9 +484,16 @@ class UpdateController extends ChangeNotifier {
   static Future<String> _packageVersion() async =>
       (await PackageInfo.fromPlatform()).version;
 
-  static bool _appBusy() =>
+  /// Whether a long job the app must not be quit in the middle of is
+  /// running: stabilization, a video export, a linked-folder scan, an
+  /// import (running or queued), a photo export or a project delete.
+  @visibleForTesting
+  static bool appBusy() =>
       StabilizationService.instance.isActive ||
-      VideoCompileCoordinator.instance.isBusy;
+      VideoCompileCoordinator.instance.isBusy ||
+      ProjectFolderSyncService.instance.isSyncing ||
+      GlobalDropService.instance.hasQueuedFiles ||
+      UserDataJobs.instance.isBusy;
 
   static Future<bool> _launch(Uri url) =>
       launchUrl(url, mode: LaunchMode.externalApplication);
