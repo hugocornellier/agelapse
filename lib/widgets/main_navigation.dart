@@ -85,6 +85,8 @@ class MainNavigationState extends State<MainNavigation>
   bool _compileStoppedForBackground = false;
   bool _wasInBackground = false;
   bool _hasUnseenVideo = false;
+  String? _lastCompileError;
+  DateTime? _lastCompileErrorAt;
 
   // Global drag-and-drop state (UI only; GlobalDropService is source of truth)
   bool _globalDragActive = false;
@@ -197,6 +199,7 @@ class MainNavigationState extends State<MainNavigation>
           break;
         case StabilizationState.error:
           _stabUpdateController.add(StabUpdateEvent.error());
+          _showVideoCompileError(progress.errorMessage);
           break;
         default:
           break;
@@ -774,6 +777,33 @@ class MainNavigationState extends State<MainNavigation>
   void _showErrorSnackbar(String message) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message), backgroundColor: AppColors.danger),
+    );
+  }
+
+  /// Shows a failed video compile, which otherwise only looks like the
+  /// progress going back to 0%. A failing compile can be retried right away,
+  /// so the same message is shown at most once every 30 seconds.
+  void _showVideoCompileError(String? message) {
+    if (message == null ||
+        !message.startsWith(StabilizationService.videoCompileFailedMessage)) {
+      return;
+    }
+    final now = DateTime.now();
+    final lastAt = _lastCompileErrorAt;
+    if (message == _lastCompileError &&
+        lastAt != null &&
+        now.difference(lastAt) < const Duration(seconds: 30)) {
+      return;
+    }
+    _lastCompileError = message;
+    _lastCompileErrorAt = now;
+    // An exception's text can be very long (a ProcessException repeats the
+    // whole command). The full text is in the logs.
+    final shown = message.length > 200
+        ? '${message.substring(0, 200)}...'
+        : message;
+    _showErrorSnackbar(
+      '$shown. Please send us your logs (Info > Export Logs).',
     );
   }
 

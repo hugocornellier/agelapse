@@ -56,6 +56,9 @@ class StabilizationService {
   /// The singleton instance.
   static StabilizationService get instance => _instance;
 
+  /// Starts the error message of a run whose video compile failed.
+  static const String videoCompileFailedMessage = 'Video compilation failed';
+
   // State management
   final _progressController =
       StreamController<StabilizationProgress>.broadcast();
@@ -229,7 +232,7 @@ class StabilizationService {
             _emitIfCurrent(
               myGen,
               StabilizationProgress.error(
-                'Video compilation failed: ${videoResult.errorMessage}',
+                '$videoCompileFailedMessage: ${videoResult.errorMessage}',
                 projectId: projectId,
               ),
             );
@@ -324,7 +327,7 @@ class StabilizationService {
         _emitIfCurrent(
           myGen,
           StabilizationProgress.error(
-            'Video compilation failed: ${videoResult.errorMessage}',
+            '$videoCompileFailedMessage: ${videoResult.errorMessage}',
             projectId: projectId,
           ),
         );
