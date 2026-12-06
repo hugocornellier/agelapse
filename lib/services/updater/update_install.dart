@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'safe_folder.dart';
 import 'update_download.dart';
 
 /// Starts a process. Injectable so the installers can be tested without
@@ -198,6 +199,15 @@ Future<void> stageLinuxBundle(
       p.dirname(bundleDir),
     ).createTemp('.agelapse-update-');
   } catch (_) {
+    throw const UpdateFailure('The update could not be prepared.');
+  }
+  // createTemp gives a random name, but on Linux the usual mode (0755),
+  // so close it before anything goes in.
+  try {
+    final r = await Process.run('chmod', ['700', staging.path]);
+    if (r.exitCode != 0) throw StateError('chmod ${r.exitCode}');
+  } catch (_) {
+    await deleteWithoutFollowing(staging.path).catchError((_) {});
     throw const UpdateFailure('The update could not be prepared.');
   }
   try {
