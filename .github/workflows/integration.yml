@@ -266,7 +266,13 @@ jobs:
           target: android
 
       - name: Prewarm Android build
-        run: flutter build apk --debug
+        run: |
+          for attempt in 1 2 3; do
+            flutter build apk --debug && exit 0
+            echo "flutter build apk attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
 
       - name: Enable KVM
         run: |
