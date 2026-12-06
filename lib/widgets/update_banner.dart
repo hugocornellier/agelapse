@@ -95,19 +95,33 @@ class UpdateBanner extends StatelessWidget {
           actions: const [],
         );
       case UpdatePhase.failed:
-        return _row(
-          icon: Icons.error_outline,
-          iconColor: AppColors.danger,
-          text: controller.error ?? 'The update failed.',
-          actions: [
-            if (controller.errorOffersReleasePage)
-              _textButton(
+        // Shown in full, never cut off: it says what to do next.
+        final openPage = controller.errorOffersReleasePage
+            ? _textButton(
                 'Open release page',
                 controller.openReleasePage,
                 key: 'update-open-page',
-              ),
-            _closeButton(controller.clearError, 'Close message'),
-          ],
+              )
+            : null;
+        final close = _closeButton(controller.clearError, 'Close message');
+        return LayoutBuilder(
+          builder: (context, box) {
+            // In a narrow window the button goes under the message.
+            final narrow = openPage != null && box.maxWidth < 640;
+            final row = _row(
+              icon: Icons.error_outline,
+              iconColor: AppColors.danger,
+              text: controller.error ?? 'The update failed.',
+              fullText: true,
+              actions: [if (openPage != null && !narrow) openPage, close],
+            );
+            if (!narrow) return row;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [row, openPage],
+            );
+          },
         );
       case UpdatePhase.idle:
         return _row(
@@ -130,6 +144,7 @@ class UpdateBanner extends StatelessWidget {
     required List<Widget> actions,
     Widget? below,
     Color? iconColor,
+    bool fullText = false,
   }) {
     final row = Row(
       children: [
@@ -139,8 +154,8 @@ class UpdateBanner extends StatelessWidget {
           child: Text(
             text,
             key: const ValueKey('update-banner-text'),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
+            maxLines: fullText ? null : 2,
+            overflow: fullText ? null : TextOverflow.ellipsis,
             style: TextStyle(
               color: AppColors.textPrimary,
               fontSize: AppTypography.md,

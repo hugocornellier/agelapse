@@ -9,6 +9,7 @@ import 'package:agelapse/services/updater/update_version.dart';
 import 'package:agelapse/widgets/check_for_updates_setting.dart';
 import 'package:agelapse/widgets/update_banner.dart';
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoSwitch;
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -48,6 +49,7 @@ class _Fixture {
   final opened = <Uri>[];
   Completer<File>? download;
   bool busy = false;
+  Object? installError;
   int quits = 0;
 
   late final UpdateController controller = UpdateController(
@@ -72,7 +74,9 @@ class _Fixture {
       });
       return download!.future;
     },
-    install: (kind, file, asset, dir) async {},
+    install: (kind, file, asset, dir) async {
+      if (installError != null) throw installError!;
+    },
     quit: () async => quits++,
     freeBytes: (_) async => null,
     workDir: () async => Directory(
@@ -206,7 +210,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('update-primary')));
     await tester.pumpAndSettle();
-    expect(_text('stabilization or video export'), findsOneWidget);
+    expect(find.text(kBusyMessage), findsOneWidget);
     expect(find.byKey(const ValueKey('update-open-page')), findsNothing);
     await tester.tap(find.byKey(const ValueKey('update-dismiss')));
     await tester.pumpAndSettle();
@@ -253,6 +257,40 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(find.text('Update and relaunch'), findsOneWidget);
+  });
+
+  testWidgets('a failure message is shown in full in a narrow window', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(420, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final f = _Fixture();
+    f.installError = const UpdateFailure(
+      'The AgeLapse folder also holds notes.txt, which is not part of '
+      'AgeLapse. To keep it safe, AgeLapse did not update itself. Download '
+      'the update from the release page instead.',
+    );
+    unawaited(f.controller.start());
+    f.fetch.complete(_release('2.9.0'));
+    await tester.pumpWidget(_app(f.controller));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('update-primary')));
+    await _until(tester, () => f.download != null);
+    f.download!.complete(File('${Directory.systemTemp.path}/x.exe'));
+    await _until(tester, () => f.controller.phase == UpdatePhase.failed);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final text = find.byKey(const ValueKey('update-banner-text'));
+    final paragraph = tester.renderObject<RenderParagraph>(text);
+    expect(paragraph.didExceedMaxLines, isFalse);
+    expect(paragraph.text.toPlainText(), endsWith('release page instead.'));
+    // The button sits under the message, inside the window.
+    final button = tester.getRect(
+      find.byKey(const ValueKey('update-open-page')),
+    );
+    expect(button.top, greaterThan(tester.getRect(text).bottom - 1));
+    expect(button.right, lessThanOrEqualTo(420));
   });
 
   group('Check for updates setting', () {
