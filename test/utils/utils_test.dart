@@ -205,5 +205,36 @@ void main() {
         expect(Utils.isImage('photo.rw2'), isTrue);
       });
     });
+
+    group('isImportableFile', () {
+      test('accepts images and zip archives', () {
+        expect(Utils.isImportableFile('photo.jpg'), isTrue);
+        expect(Utils.isImportableFile('photo.HEIC'), isTrue);
+        expect(Utils.isImportableFile('photos.zip'), isTrue);
+        expect(Utils.isImportableFile('C:\\Users\\me\\Photos.ZIP'), isTrue);
+      });
+
+      test('rejects other files', () {
+        expect(Utils.isImportableFile('notes.txt'), isFalse);
+        expect(Utils.isImportableFile('scan.pdf'), isFalse);
+        expect(Utils.isImportableFile('archive.rar'), isFalse);
+        expect(Utils.isImportableFile('archive.tar.gz'), isFalse);
+      });
+
+      test('keeps images and zips from a mixed drop', () {
+        final dropped = [
+          '/drop/a.jpg',
+          '/drop/photos.zip',
+          '/drop/readme.txt',
+          '/drop/b.png',
+          '/drop/movie.mp4',
+        ];
+        expect(dropped.where(Utils.isImportableFile).toList(), [
+          '/drop/a.jpg',
+          '/drop/photos.zip',
+          '/drop/b.png',
+        ]);
+      });
+    });
   });
 }

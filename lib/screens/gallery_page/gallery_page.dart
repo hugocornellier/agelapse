@@ -1237,9 +1237,9 @@ class GalleryPageState extends State<GalleryPage>
   /// All user-initiated import paths should route through this.
   Future<void> _showImportPreview(List<String> filePaths) async {
     if (!mounted) return;
-    // Filter for valid image files
+    // Keep images and zip archives (zips are extracted on import)
     final validPaths = filePaths
-        .where((p) => ImageFormats.isAcceptedPath(p))
+        .where((p) => ImageFormats.isImportablePath(p))
         .toList();
 
     if (validPaths.isEmpty) {

@@ -530,14 +530,28 @@ class _ImportPreviewDialogState extends State<ImportPreviewDialog> {
                                   vertical: 10,
                                   horizontal: 8,
                                 ),
-                                child: Text(
-                                  item.filename,
-                                  overflow: TextOverflow.ellipsis,
-                                  maxLines: 1,
-                                  style: TextStyle(
-                                    fontSize: AppTypography.sm,
-                                    color: AppColors.textPrimary,
-                                  ),
+                                child: Row(
+                                  children: [
+                                    if (item.isArchive) ...[
+                                      Icon(
+                                        Icons.folder_zip_outlined,
+                                        size: 16,
+                                        color: AppColors.textSecondary,
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    Expanded(
+                                      child: Text(
+                                        item.filename,
+                                        overflow: TextOverflow.ellipsis,
+                                        maxLines: 1,
+                                        style: TextStyle(
+                                          fontSize: AppTypography.sm,
+                                          color: AppColors.textPrimary,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),
@@ -548,29 +562,37 @@ class _ImportPreviewDialogState extends State<ImportPreviewDialog> {
                                   vertical: 10,
                                   horizontal: 8,
                                 ),
-                                child: Text.rich(
-                                  TextSpan(
-                                    children: [
-                                      TextSpan(
-                                        text: DateFormat(
-                                          'yyyy-MM-dd HH:mm',
-                                        ).format(item.displayDate),
-                                      ),
-                                      TextSpan(
-                                        text:
-                                            '\n${CaptureTimezone.formatOffsetLabel(item.captureOffsetMinutes)}',
+                                child: item.isArchive
+                                    ? Text(
+                                        'Dated per photo',
                                         style: TextStyle(
-                                          fontSize: AppTypography.xs,
-                                          color: AppColors.textTertiary,
+                                          fontSize: AppTypography.sm,
+                                          color: AppColors.textSecondary,
+                                        ),
+                                      )
+                                    : Text.rich(
+                                        TextSpan(
+                                          children: [
+                                            TextSpan(
+                                              text: DateFormat(
+                                                'yyyy-MM-dd HH:mm',
+                                              ).format(item.displayDate),
+                                            ),
+                                            TextSpan(
+                                              text:
+                                                  '\n${CaptureTimezone.formatOffsetLabel(item.captureOffsetMinutes)}',
+                                              style: TextStyle(
+                                                fontSize: AppTypography.xs,
+                                                color: AppColors.textTertiary,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        style: TextStyle(
+                                          fontSize: AppTypography.sm,
+                                          color: AppColors.textPrimary,
                                         ),
                                       ),
-                                    ],
-                                  ),
-                                  style: TextStyle(
-                                    fontSize: AppTypography.sm,
-                                    color: AppColors.textPrimary,
-                                  ),
-                                ),
                               ),
                             ),
                             Expanded(
