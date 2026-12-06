@@ -15,6 +15,12 @@
 /// flags, lossless or intra-only codecs), so equal input frames give equal
 /// files and any difference in the drawn text (a missing or extra
 /// character, trimmed spaces that change the box) gives different files.
+///
+/// With `sendcmd: true` the text goes the way of the sendcmd date stamp
+/// ([VideoUtils.dateStampSendcmdGraph]): the graph's drawtext starts with
+/// another text, and sendcmd sets the checked one from a commands file
+/// written next to the font, so the file's path has the folder's
+/// characters too.
 library;
 
 import 'dart:async';
@@ -192,10 +198,13 @@ class DrawtextRenderChecker {
     String? fontDir,
     required DrawtextChainBuilder chain,
     required DrawtextRoute route,
+    bool sendcmd = false,
   }) async {
-    final label = fontDir == null
-        ? 'text ${drawtextShow(text)}'
-        : 'font dir ${drawtextShow(fontDir)}';
+    final label =
+        (fontDir == null
+            ? 'text ${drawtextShow(text)}'
+            : 'font dir ${drawtextShow(fontDir)}') +
+        (sendcmd ? ' (sendcmd)' : '');
     final reference = await _reference(text);
     final dir = p.join(workDir, 'c${_n++}', fontDir ?? 'plain');
     await Directory(dir).create(recursive: true);
@@ -206,16 +215,36 @@ class DrawtextRenderChecker {
       fontPath,
       isWindows: Platform.isWindows,
     );
-    final (graph, outLabel) = chain(
-      dateRanges: [(date: text, startFrame: 0, endFrame: 0)],
-      fontFilePath: font.fontFileArg,
-      fontSize: 40,
-      xExpr: '10',
-      yExpr: '(H-th)/2',
-      fps: 1,
-      inputLabel: '0',
-    );
-    if (outLabel != 'dt0') throw StateError('label $outLabel');
+    final dateRanges = [(date: text, startFrame: 0, endFrame: 0)];
+    final String graph;
+    final String outLabel;
+    if (sendcmd) {
+      final commandsFile = await VideoUtils.writeDateStampCommandsFile(
+        VideoUtils.dateStampSendcmdCommands(dateRanges: dateRanges, fps: 1),
+        p.absolute(dir),
+      );
+      if (commandsFile == null) throw StateError('commands file');
+      (graph, outLabel) = VideoUtils.dateStampSendcmdGraph(
+        firstDate: text == _sendcmdStartText ? '$text.' : _sendcmdStartText,
+        commandsFilePath: commandsFile,
+        fontFilePath: font.fontFileArg,
+        fontSize: 40,
+        xExpr: '10',
+        yExpr: '(H-th)/2',
+        inputLabel: '0',
+      );
+    } else {
+      (graph, outLabel) = chain(
+        dateRanges: dateRanges,
+        fontFilePath: font.fontFileArg,
+        fontSize: 40,
+        xExpr: '10',
+        yExpr: '(H-th)/2',
+        fps: 1,
+        inputLabel: '0',
+      );
+      if (outLabel != 'dt0') throw StateError('label $outLabel');
+    }
     final List<String> graphArgs;
     if (route == DrawtextRoute.inline) {
       graphArgs = ['-filter_complex', graph];
@@ -227,7 +256,11 @@ class DrawtextRenderChecker {
       if (file == null) throw StateError('could not write the graph file');
       graphArgs = VideoUtils.filterGraphArgs(graph, graphOption, file);
     }
-    final out = await _render(graphArgs, font.workingDirectory);
+    final out = await _render(
+      graphArgs,
+      font.workingDirectory,
+      outLabel: outLabel,
+    );
     if (out.bytes == null) {
       return DrawtextRenderResult(
         label,
@@ -282,22 +315,30 @@ class DrawtextRenderChecker {
     return _references[text] = out.bytes!;
   }
 
+  /// The text the sendcmd graph's drawtext starts with, replaced by the
+  /// checked text through sendcmd.
+  static const _sendcmdStartText = 'AGELAPSESTART';
+
   Future<({Uint8List? bytes, String error})> _render(
     List<String> graphArgs,
-    String? workingDirectory,
-  ) async {
+    String? workingDirectory, {
+    String outLabel = 'dt0',
+  }) async {
     final outPath = p.join(workDir, 'out${_n++}.$_outExt');
     final result = await _run([
       '-hide_banner', '-nostdin', '-loglevel', 'error', '-y', //
       '-f', 'lavfi', '-i', 'color=c=0x204060:s=480x160:r=1:d=1',
       ...graphArgs,
-      '-map', '[dt0]', '-frames:v', '1', '-an',
+      '-map', '[$outLabel]', '-frames:v', '1', '-an',
       '-fflags', '+bitexact', '-flags', '+bitexact', '-map_metadata', '-1',
       ..._encodeArgs,
       outPath,
     ], workingDirectory: workingDirectory);
     final file = File(outPath);
-    if (result.exitCode != 0 || !await file.exists()) {
+    // drawtext logs this (and keeps its old text) when it rejects a command.
+    if (result.exitCode != 0 ||
+        !await file.exists() ||
+        result.stderr.contains('Failed to process command')) {
       return (bytes: null, error: _shortError(result));
     }
     final bytes = await file.readAsBytes();
@@ -335,7 +376,7 @@ class DrawtextRenderChecker {
         .toList();
     final key = RegExp(
       r'no option|stray|error|invalid|unable|cannot|could not|not found|'
-      r'no such',
+      r'no such|failed',
       caseSensitive: false,
     );
     final picked = lines.where(key.hasMatch).take(2).toList();

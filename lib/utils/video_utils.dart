@@ -36,12 +36,18 @@ class DateStampOverlayInfo {
   /// only; see [VideoUtils.drawtextFontLocation]. Null otherwise.
   final String? workingDirectory;
 
+  /// The sendcmd commands file the graph reads (see
+  /// [VideoUtils.dateStampSendcmdGraph]); null for the drawtext chain.
+  /// Deleted with [tempDir] once the encode ends.
+  final String? commandsFilePath;
+
   DateStampOverlayInfo({
     required this.filterComplex,
     this.pngInputPaths = const [],
     this.tempDir,
     required this.outputMapLabel,
     this.workingDirectory,
+    this.commandsFilePath,
   });
 }
 
@@ -110,6 +116,9 @@ class _EncodeMonitor {
     'Non-monotonic DTS',
     // A frame disappeared while the concat demuxer was reading it.
     'Impossible to open',
+    // drawtext rejected a date stamp command from sendcmd and kept drawing
+    // the previous date.
+    'Failed to process command',
   ];
 
   void onLine(String line) {
@@ -505,6 +514,205 @@ class VideoUtils {
     return (filterParts.join(';'), currentLabel);
   }
 
+  // The sendcmd route: one drawtext whose text the sendcmd filter changes at
+  // each date, read from a commands file. The chain above adds one drawtext
+  // per date and every frame passes through all of them, so its cost grows
+  // with dates times frames, and past a few thousand dates ffmpeg runs for
+  // many minutes or crashes. The sendcmd graph has two filters whatever the
+  // number of dates. Used only where ffmpeg lists sendcmd; see
+  // [ffmpegFiltersListSendcmd].
+  //
+  // How the commands file is read (libavfilter/f_sendcmd.c, the same in
+  // ffmpeg 6.1 and 8.0):
+  //   S. each interval is "START-END [flags] target command arg, ...;".
+  //      START and END go through av_parse_time as durations; target,
+  //      command and arg are each read with av_get_token, ending at
+  //      whitespace , or ;. Commands with [enter] run on the first frame
+  //      inside [START, END) and [leave] on the first frame after it;
+  //      intervals are visited in START order, so one interval's [leave]
+  //      runs before the next one's [enter] on the same frame.
+  //   1. drawtext's "reinit" command reads its arg with
+  //      av_set_options_string: av_get_token with the separator : reads
+  //      each option value, as for options in the graph.
+  //   0. reinit runs drawtext's init again with the new text (text
+  //      expansion and, where ffmpeg has it, bidi shaping), exactly as the
+  //      chain's drawtext does at start-up, then config_input.
+  // So the text is escaped for levels 0 and 1 as in the chain and quoted
+  // for level S with [filterGraphQuote], since av_get_token reads level S
+  // as it reads level 2.
+
+  /// Instance name of the one drawtext in the sendcmd graph, the target of
+  /// every command.
+  static const String dateStampDrawtextTarget = 'drawtext@ds';
+
+  /// True if [filtersOutput] (the output of `ffmpeg -filters`) lists the
+  /// sendcmd filter. Null (the probe failed) means false.
+  @visibleForTesting
+  static bool ffmpegFiltersListSendcmd(String? filtersOutput) {
+    if (filtersOutput == null) return false;
+    for (final line in const LineSplitter().convert(filtersOutput)) {
+      final parts = line.trim().split(RegExp(r'\s+'));
+      if (parts.length > 2 && parts[1] == 'sendcmd') return true;
+    }
+    return false;
+  }
+
+  /// Start of photo [photoIndex]'s window in the sendcmd intervals, in
+  /// microseconds: half an output frame before the photo's first frame
+  /// (0 for the first photo).
+  ///
+  /// drawtext sees each photo at exactly photoIndex/fps, or, with a solid
+  /// background, at every output frame (outputFps(fps) per second). The
+  /// nearest frame of another photo is a whole output frame away, so a
+  /// frame time rounded to the microsecond (sendcmd compares
+  /// av_rescale_q(pts) against these) never crosses a boundary.
+  @visibleForTesting
+  static int dateStampBoundaryMicros(int photoIndex, int fps) {
+    if (photoIndex <= 0) return 0;
+    final int outFps = outputFps(fps);
+    final int framesPerPhoto = outFps ~/ fps;
+    return (1000000 * (2 * framesPerPhoto * photoIndex - 1)) ~/ (2 * outFps);
+  }
+
+  static String _sendcmdSeconds(int micros) =>
+      '${micros ~/ 1000000}.${(micros % 1000000).toString().padLeft(6, '0')}';
+
+  /// The drawtext reinit argument that sets the text to [text], quoted for
+  /// the commands file.
+  @visibleForTesting
+  static String dateStampReinitArg(String text) => filterGraphQuote(
+    'text=${filterOptionEscape(drawtextExpansionEscape(text.replaceAll('\u0000', '')))}',
+  );
+
+  /// The sendcmd commands file for [dateRanges]: one interval per range,
+  /// which sets the drawtext's text and enables it, and disables it after
+  /// the range. Frames outside every range (photos without a date) are
+  /// drawn without a stamp, as in the chain.
+  @visibleForTesting
+  static String dateStampSendcmdCommands({
+    required List<({String date, int startFrame, int endFrame})> dateRanges,
+    required int fps,
+  }) {
+    const t = dateStampDrawtextTarget;
+    final sb = StringBuffer();
+    for (final range in dateRanges) {
+      final start = _sendcmdSeconds(
+        dateStampBoundaryMicros(range.startFrame, fps),
+      );
+      final end = _sendcmdSeconds(
+        dateStampBoundaryMicros(range.endFrame + 1, fps),
+      );
+      sb.write(
+        '$start-$end '
+        '[enter] $t reinit ${dateStampReinitArg(range.date)}, '
+        '[enter] $t enable 1, '
+        '[leave] $t enable 0;\n',
+      );
+    }
+    return sb.toString();
+  }
+
+  /// The date stamp graph for the sendcmd route, starting from
+  /// [inputLabel]: sendcmd reads [commandsFilePath] and drives one
+  /// drawtext, which starts disabled with [firstDate]'s text and the same
+  /// options as each drawtext of [dateStampDrawtextChain]. Returns the graph
+  /// and its output label.
+  ///
+  /// The drawtext is written first so it is created first: when several
+  /// frames are waiting (ffmpeg can queue them behind an overlay), ffmpeg
+  /// runs the filter created first among those ready, so drawtext draws
+  /// each frame before sendcmd sends the next frame's commands.
+  @visibleForTesting
+  static (String, String) dateStampSendcmdGraph({
+    required String firstDate,
+    required String commandsFilePath,
+    required String fontFilePath,
+    required int fontSize,
+    required String xExpr,
+    required String yExpr,
+    required String inputLabel,
+  }) {
+    const outLabel = 'ds';
+    final graph =
+        '[dsc]$dateStampDrawtextTarget='
+        'fontfile=${drawtextFontFileValue(fontFilePath)}'
+        ':text=${drawtextTextValue(firstDate)}'
+        ':fontsize=$fontSize'
+        ':fontcolor=white'
+        ':shadowcolor=black@0.54'
+        ':shadowx=1'
+        ':shadowy=1'
+        ':box=1'
+        ':boxcolor=black@0.5'
+        ':boxborderw=4'
+        ':x=$xExpr'
+        ':y=$yExpr'
+        ':enable=0'
+        '[$outLabel];'
+        '[$inputLabel]sendcmd='
+        'f=${filterGraphQuote(filterOptionEscape(commandsFilePath))}'
+        '[dsc]';
+    return (graph, outLabel);
+  }
+
+  /// Writes [commands] to a new file in [dir] named like the filter graph
+  /// files, so the same leftover checks cover it, and returns its path, or
+  /// null if it could not be written.
+  @visibleForTesting
+  static Future<String?> writeDateStampCommandsFile(
+    String commands,
+    String dir,
+  ) async {
+    final file = File(
+      path.join(
+        dir,
+        'agelapse_filtergraph_${DateTime.now().microsecondsSinceEpoch}_dates.txt',
+      ),
+    );
+    try {
+      await file.writeAsString(commands, flush: true);
+      return file.path;
+    } catch (e) {
+      LogService.instance.log("[VIDEO] Could not write date commands file: $e");
+      await _deleteQuietly(file.path);
+      return null;
+    }
+  }
+
+  /// Whether each ffmpeg executable lists sendcmd, probed once.
+  static final Map<String, bool> _sendcmdSupport = {};
+
+  /// Whether [ffmpegExe] has the sendcmd filter. Runs `ffmpeg -filters` the
+  /// first time; if that fails the date stamp uses the chain, and the probe
+  /// runs again next compile.
+  static Future<bool> _ffmpegHasSendcmd(String ffmpegExe) async {
+    final cached = _sendcmdSupport[ffmpegExe];
+    if (cached != null) return cached;
+    String? output;
+    try {
+      final proc = await Process.start(ffmpegExe, ['-hide_banner', '-filters']);
+      final stdoutText = proc.stdout.transform(utf8.decoder).join();
+      unawaited(proc.stderr.drain<void>());
+      final code = await proc.exitCode.timeout(
+        const Duration(seconds: 15),
+        onTimeout: () {
+          proc.kill();
+          return -1;
+        },
+      );
+      if (code == 0) output = await stdoutText;
+    } catch (e) {
+      LogService.instance.log("[VIDEO] ffmpeg filters probe failed: $e");
+    }
+    final has = ffmpegFiltersListSendcmd(output);
+    LogService.instance.log(
+      "[VIDEO] ffmpeg filters probe: "
+      "${output == null ? 'failed' : (has ? 'sendcmd found' : 'no sendcmd')}",
+    );
+    if (output != null) _sendcmdSupport[ffmpegExe] = has;
+    return has;
+  }
+
   /// Calculates Gaussian blur sigma based on video height and optional
   /// [strength] multiplier.  Produces ~20 at 1080p, ~40 at 4K with the
   /// default strength of 1.0.  Clamped to [1, 100].
@@ -711,6 +919,7 @@ class VideoUtils {
     required int fps,
     String videoInputLabel = '0',
     int inputIndexOffset = 0,
+    Future<bool> Function()? sendcmdAvailable,
   }) async {
     if (fps <= 0) {
       LogService.instance.log("[VIDEO] ERROR: fps must be > 0, got $fps");
@@ -922,20 +1131,48 @@ class VideoUtils {
       );
     }
 
-    final (filterComplex, currentLabel) = dateStampDrawtextChain(
-      dateRanges: dateRanges,
-      fontFilePath: font.fontFileArg,
-      fontSize: fontSize,
-      xExpr: xExpr,
-      yExpr: yExpr,
-      fps: fps,
-      inputLabel: videoInputLabel,
-    );
+    // One drawtext driven by sendcmd where this ffmpeg has it; otherwise
+    // (or if its commands file cannot be written) the chain.
+    String? commandsFilePath;
+    if (sendcmdAvailable != null && await sendcmdAvailable()) {
+      commandsFilePath = await writeDateStampCommandsFile(
+        dateStampSendcmdCommands(dateRanges: dateRanges, fps: fps),
+        Directory.systemTemp.path,
+      );
+    }
 
-    LogService.instance.log(
-      "[VIDEO] Date stamp using ${dateRanges.length} chained drawtext filters "
-      "(font=$resolvedFont, size=$fontSize)",
-    );
+    final String filterComplex;
+    final String currentLabel;
+    if (commandsFilePath != null) {
+      (filterComplex, currentLabel) = dateStampSendcmdGraph(
+        firstDate: dateRanges.first.date,
+        commandsFilePath: commandsFilePath,
+        fontFilePath: font.fontFileArg,
+        fontSize: fontSize,
+        xExpr: xExpr,
+        yExpr: yExpr,
+        inputLabel: videoInputLabel,
+      );
+      LogService.instance.log(
+        "[VIDEO] Date stamp using one drawtext driven by sendcmd for "
+        "${dateRanges.length} dates (font=$resolvedFont, size=$fontSize, "
+        "commands in $commandsFilePath)",
+      );
+    } else {
+      (filterComplex, currentLabel) = dateStampDrawtextChain(
+        dateRanges: dateRanges,
+        fontFilePath: font.fontFileArg,
+        fontSize: fontSize,
+        xExpr: xExpr,
+        yExpr: yExpr,
+        fps: fps,
+        inputLabel: videoInputLabel,
+      );
+      LogService.instance.log(
+        "[VIDEO] Date stamp using ${dateRanges.length} chained drawtext filters "
+        "(font=$resolvedFont, size=$fontSize)",
+      );
+    }
     LogService.instance.log(
       "[VIDEO] _generateDateStampOverlay complete. Filter length: ${filterComplex.length} chars",
     );
@@ -946,6 +1183,7 @@ class VideoUtils {
       tempDir: fontTempDir,
       outputMapLabel: currentLabel,
       workingDirectory: font.workingDirectory,
+      commandsFilePath: commandsFilePath,
     );
   }
 
@@ -1056,11 +1294,16 @@ class VideoUtils {
     );
   }
 
-  /// Deletes the temporary directory used for date stamp assets (font or PNGs).
+  /// Deletes the date stamp's temporary files: the sendcmd commands file and
+  /// the directory used for date stamp assets (font or PNGs).
   static Future<void> _cleanupDateStampTemp(
     DateStampOverlayInfo? overlay,
   ) async {
-    if (overlay == null || overlay.tempDir == null) return;
+    if (overlay == null) return;
+    if (overlay.commandsFilePath != null) {
+      await _deleteQuietly(overlay.commandsFilePath!);
+    }
+    if (overlay.tempDir == null) return;
     try {
       final tempDir = Directory(overlay.tempDir!);
       if (await tempDir.exists()) {
@@ -1393,6 +1636,7 @@ class VideoUtils {
             ? 'macOS'
             : 'Windows/Linux';
         LogService.instance.log("[VIDEO] Using $platformName encoding path");
+        DateStampOverlayInfo? dateStampOverlay;
         try {
           final String framesDir = path.join(
             stabilizedDirPath,
@@ -1412,29 +1656,6 @@ class VideoUtils {
           // Input index offset: 0 normally, 1 when color overlay is present
           final int idxOffset = needsColorOverlay ? 1 : 0;
 
-          final dateStampOverlay = await _generateDateStampOverlay(
-            projectId: projectId,
-            framesDir: framesDir,
-            orientation: projectOrientation,
-            videoWidth: videoWidth,
-            videoHeight: videoHeight,
-            fps: framerate,
-            videoInputLabel: needsBackgroundComposite ? 'base' : '0',
-            inputIndexOffset: idxOffset,
-          );
-
-          // Load watermark settings
-          final wmSettings = await _loadWatermarkSettings(projectId);
-          int wmInputIndex =
-              1 + idxOffset + (dateStampOverlay?.pngInputPaths.length ?? 0);
-          final wm = wmSettings.enabled
-              ? await _resolveWatermark(
-                  projectId,
-                  wmSettings.pos,
-                  wmSettings.filePath,
-                )
-              : (filterPart: null, filePath: null);
-
           // Platform-specific ffmpeg path resolution
           final String ffmpegExe;
           if (Platform.isMacOS) {
@@ -1453,6 +1674,30 @@ class VideoUtils {
               );
             }
           }
+
+          dateStampOverlay = await _generateDateStampOverlay(
+            projectId: projectId,
+            framesDir: framesDir,
+            orientation: projectOrientation,
+            videoWidth: videoWidth,
+            videoHeight: videoHeight,
+            fps: framerate,
+            videoInputLabel: needsBackgroundComposite ? 'base' : '0',
+            inputIndexOffset: idxOffset,
+            sendcmdAvailable: () => _ffmpegHasSendcmd(ffmpegExe),
+          );
+
+          // Load watermark settings
+          final wmSettings = await _loadWatermarkSettings(projectId);
+          int wmInputIndex =
+              1 + idxOffset + (dateStampOverlay?.pngInputPaths.length ?? 0);
+          final wm = wmSettings.enabled
+              ? await _resolveWatermark(
+                  projectId,
+                  wmSettings.pos,
+                  wmSettings.filePath,
+                )
+              : (filterPart: null, filePath: null);
 
           // Captured before encoding so the video record describes what was
           // actually encoded, even if settings change meanwhile.
@@ -1485,7 +1730,6 @@ class VideoUtils {
             knownHighBitDepth: frameInfo.highBitDepth,
           );
 
-          await _cleanupDateStampTemp(dateStampOverlay);
           LogService.instance.log(
             "[VIDEO] _encodeDesktop exited with ${encode.exitCode}",
           );
@@ -1510,6 +1754,9 @@ class VideoUtils {
           );
           LogService.instance.log("[VIDEO] Stack trace: $stackTrace");
           return CompileOutcome.failed;
+        } finally {
+          // Every way out: encoded, failed, cancelled or thrown.
+          await _cleanupDateStampTemp(dateStampOverlay);
         }
       }
 
