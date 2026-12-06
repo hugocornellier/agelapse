@@ -246,11 +246,25 @@ void main() {
   });
 
   group('Windows registry', () {
-    test('the key is the one Inno writes for our AppId', () {
-      expect(
-        kInnoUninstallKey,
+    test('the keys are the ones Inno writes for our AppId', () {
+      // Inno keeps the "}}" of AppId={{GUID}} as written: the shipped
+      // installers register the double-brace key, which must come first.
+      expect(kInnoUninstallKeys, [
         r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\'
-        '{8D6A1D50-8A21-4E3C-9BB9-3CBB0A1C2F3C}_is1',
+            '{8D6A1D50-8A21-4E3C-9BB9-3CBB0A1C2F3C}}_is1',
+        r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\'
+            '{8D6A1D50-8A21-4E3C-9BB9-3CBB0A1C2F3C}_is1',
+      ]);
+      final iss = File('packaging/installer.iss').readAsStringSync();
+      expect(
+        iss,
+        matches(
+          RegExp(
+            r'^AppId=\{\{8D6A1D50-8A21-4E3C-9BB9-3CBB0A1C2F3C\}\}\r?$',
+            multiLine: true,
+          ),
+        ),
+        reason: 'changing the AppId orphans every existing install',
       );
     });
 
@@ -289,7 +303,11 @@ void main() {
           isNull,
         );
         expect(
-          readRegistryString(kHkeyLocalMachine, kInnoUninstallKey, 'Nope'),
+          readRegistryString(
+            kHkeyLocalMachine,
+            kInnoUninstallKeys.first,
+            'Nope',
+          ),
           isNull,
         );
       },
