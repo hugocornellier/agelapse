@@ -19,8 +19,10 @@
 /// With `sendcmd: true` the text goes the way of the sendcmd date stamp
 /// ([VideoUtils.dateStampSendcmdGraph]): the graph's drawtext starts with
 /// another text, and sendcmd sets the checked one from a commands file
-/// written next to the font, so the file's path has the folder's
-/// characters too.
+/// written next to the font (so the file's path has the folder's
+/// characters too) or in a folder of its own. If ffmpeg cannot open that
+/// file the sendcmd filter fails to start and the check fails; if it reads
+/// it wrongly, the frame shows the start text instead.
 library;
 
 import 'dart:async';
@@ -79,6 +81,43 @@ List<String> drawtextRenderFontDirs({required bool isWindows}) => [
   'Zoë',
   if (!isWindows) 'a:b',
   if (!isWindows) 'q"q',
+];
+
+/// Folder names the sendcmd commands file is put in, one per check. The
+/// app writes that file to the system temp folder, which on Windows is in
+/// the user's folder (and TMPDIR can name any folder elsewhere), so its
+/// path can hold a user name with accents, another script, quotes, spaces
+/// and the characters the filter graph syntax uses. Windows does not
+/// allow `:`, `"` or `\` in a file name.
+List<String> drawtextRenderCommandsDirs({required bool isWindows}) => [
+  'Jürgen',
+  '山田',
+  "O'Brien",
+  'John Smith',
+  'a,b',
+  'x;y',
+  '[test]',
+  '100%',
+  'a&b',
+  'q=1',
+  '#1',
+  if (!isWindows) 'a:b',
+  if (!isWindows) 'q"q',
+  if (!isWindows) r'a\b',
+];
+
+/// The (font folder, commands folder) pairs checked through sendcmd: each
+/// commands folder with the font in a plain folder, and the non-ASCII ones
+/// with the font in a non-ASCII folder too, as on Windows when the user
+/// name is not ASCII (the app's font and its commands file are then both
+/// under it, and ffmpeg runs in the font's folder).
+List<({String? fontDir, String commandsDir})> drawtextRenderCommandsCases({
+  required bool isWindows,
+}) => [
+  for (final d in drawtextRenderCommandsDirs(isWindows: isWindows))
+    (fontDir: null, commandsDir: d),
+  (fontDir: 'Zoë', commandsDir: 'Jürgen'),
+  (fontDir: 'Zoë', commandsDir: '山田'),
 ];
 
 /// The signature of [VideoUtils.dateStampDrawtextChain], so a check can
@@ -192,18 +231,27 @@ class DrawtextRenderChecker {
 
   /// Checks one [text] drawn with the font in a folder named [fontDir]
   /// (or a plain folder when null), the graph built by [chain] and passed
-  /// by [route].
+  /// by [route]. With [sendcmd], the commands file is written next to the
+  /// font, or in a folder named [commandsDir] inside the font's folder.
   Future<DrawtextRenderResult> check({
     required String text,
     String? fontDir,
+    String? commandsDir,
     required DrawtextChainBuilder chain,
     required DrawtextRoute route,
     bool sendcmd = false,
   }) async {
+    if (commandsDir != null && !sendcmd) {
+      throw ArgumentError('commandsDir needs sendcmd');
+    }
     final label =
         (fontDir == null
-            ? 'text ${drawtextShow(text)}'
+            ? (commandsDir == null ? 'text ${drawtextShow(text)}' : '')
             : 'font dir ${drawtextShow(fontDir)}') +
+        (commandsDir == null
+            ? ''
+            : '${fontDir == null ? '' : ', '}'
+                  'commands dir ${drawtextShow(commandsDir)}') +
         (sendcmd ? ' (sendcmd)' : '');
     final reference = await _reference(text);
     final dir = p.join(workDir, 'c${_n++}', fontDir ?? 'plain');
@@ -219,11 +267,22 @@ class DrawtextRenderChecker {
     final String graph;
     final String outLabel;
     if (sendcmd) {
+      final commandsFolder = p.absolute(
+        commandsDir == null ? dir : p.join(dir, commandsDir),
+      );
+      await Directory(commandsFolder).create(recursive: true);
       final commandsFile = await VideoUtils.writeDateStampCommandsFile(
         VideoUtils.dateStampSendcmdCommands(dateRanges: dateRanges, fps: 1),
-        p.absolute(dir),
+        commandsFolder,
       );
       if (commandsFile == null) throw StateError('commands file');
+      // The file must really be in a folder with that name (no other
+      // spelling of it), so ffmpeg has to open exactly this path.
+      if (commandsDir != null &&
+          (p.basename(p.dirname(commandsFile)) != commandsDir ||
+              !await File(commandsFile).exists())) {
+        throw StateError('commands file not in ${drawtextShow(commandsDir)}');
+      }
       (graph, outLabel) = VideoUtils.dateStampSendcmdGraph(
         firstDate: text == _sendcmdStartText ? '$text.' : _sendcmdStartText,
         commandsFilePath: commandsFile,
@@ -276,6 +335,29 @@ class DrawtextRenderChecker {
       same ? DrawtextOutcome.ok : DrawtextOutcome.wrong,
       '',
     );
+  }
+
+  /// Runs every [drawtextRenderCommandsCases] case through sendcmd on
+  /// every route.
+  Future<List<DrawtextRenderResult>> checkCommandsDirs() async {
+    final results = <DrawtextRenderResult>[];
+    for (final route in DrawtextRoute.values) {
+      for (final c in drawtextRenderCommandsCases(
+        isWindows: Platform.isWindows,
+      )) {
+        results.add(
+          await check(
+            text: 'Jan 15, 2024',
+            fontDir: c.fontDir,
+            commandsDir: c.commandsDir,
+            chain: VideoUtils.dateStampDrawtextChain,
+            route: route,
+            sendcmd: true,
+          ),
+        );
+      }
+    }
+    return results;
   }
 
   /// True when a render of [a] and of [b] gives different frames, and a

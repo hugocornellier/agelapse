@@ -116,6 +116,28 @@ void main() {
     expect(bad, isEmpty);
   }, skip: sendcmdSkip);
 
+  test(
+    'the sendcmd commands file is read from folders with any name',
+    () async {
+      final results = await checker.checkCommandsDirs();
+      final bad = results.where((r) => r.outcome != DrawtextOutcome.ok);
+      final cases = drawtextRenderCommandsCases(isWindows: Platform.isWindows);
+      // ignore: avoid_print
+      print(
+        'commands dirs on ${Platform.operatingSystem}: ${cases.length} '
+        'folders x ${DrawtextRoute.values.length} routes, '
+        '${results.length - bad.length}/${results.length} ok',
+      );
+      for (final r in bad) {
+        // ignore: avoid_print
+        print('  $r');
+      }
+      expect(results, hasLength(DrawtextRoute.values.length * cases.length));
+      expect(bad, isEmpty);
+    },
+    skip: sendcmdSkip,
+  );
+
   test('the escaping before the fix broke a time format', () async {
     final results = await runAll(_oldDateStampDrawtextChain);
     final bad = results.where((r) => r.outcome != DrawtextOutcome.ok).toList();

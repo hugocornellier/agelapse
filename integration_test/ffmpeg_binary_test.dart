@@ -322,6 +322,21 @@ void main() {
           }
         }
       }
+      // The commands file in folders with any name (user names with
+      // accents or another script, quotes, spaces, graph syntax).
+      if (hasSendcmd) {
+        final dirs = await checker.checkCommandsDirs();
+        expect(
+          dirs,
+          hasLength(
+            DrawtextRoute.values.length *
+                drawtextRenderCommandsCases(
+                  isWindows: Platform.isWindows,
+                ).length,
+          ),
+        );
+        results.addAll(dirs);
+      }
       final bad = results.where((r) => r.outcome != DrawtextOutcome.ok);
       // ignore: avoid_print
       print(

@@ -186,8 +186,11 @@ void main() {
     required int fps,
     required _Layout layout,
     required List<({String date, int startFrame, int endFrame})> ranges,
+    String? commandsDir,
   }) async {
-    final where = '$count photos at $fps/s, ${layout.name} layout';
+    final where =
+        '$count photos at $fps/s, ${layout.name} layout'
+        '${commandsDir == null ? '' : ', commands in ${jsonEncode(commandsDir)}'}';
     final inputLabel = layout == _Layout.plain ? '0' : 'base';
     const fontSize = 14;
     const xExpr = 'W-tw-4';
@@ -205,11 +208,19 @@ void main() {
       fps: fps,
       inputLabel: inputLabel,
     );
+    final commandsFolder = commandsDir == null
+        ? dir.path
+        : p.join(dir.path, 'cmd', commandsDir);
+    await Directory(commandsFolder).create(recursive: true);
     final commandsFile = await VideoUtils.writeDateStampCommandsFile(
       VideoUtils.dateStampSendcmdCommands(dateRanges: ranges, fps: fps),
-      dir.path,
+      commandsFolder,
     );
     if (commandsFile == null) throw StateError('commands file');
+    if (commandsDir != null) {
+      // ffmpeg must open exactly this path: the folder has that name.
+      expect(p.basename(p.dirname(commandsFile)), commandsDir, reason: where);
+    }
     try {
       final (sendcmdGraph, sendcmdLabel) = VideoUtils.dateStampSendcmdGraph(
         firstDate: ranges.first.date,
@@ -317,6 +328,40 @@ void main() {
     },
     skip: skip,
     timeout: const Timeout(Duration(minutes: 5)),
+  );
+
+  test(
+    'sendcmd reads its commands file from folders with any name',
+    () async {
+      // A failure to open the file stops ffmpeg (sendcmd cannot start), and
+      // a file read wrongly gives frames unlike the chain's.
+      final dirs = drawtextRenderCommandsDirs(isWindows: Platform.isWindows);
+      expect(dirs.where((d) => d.runes.any((c) => c > 127)), hasLength(2));
+      const count = 9;
+      final ranges = _ranges(count, firstDated: true, lastDated: true);
+      var cases = 0;
+      for (final commandsDir in dirs) {
+        for (final fps in [3, 30]) {
+          for (final layout in _Layout.values) {
+            await compare(
+              count: count,
+              fps: fps,
+              layout: layout,
+              ranges: ranges,
+              commandsDir: commandsDir,
+            );
+            cases++;
+          }
+        }
+      }
+      // ignore: avoid_print
+      print(
+        'commands dirs on ${Platform.operatingSystem}: ${dirs.length} '
+        'folders, $cases identical encodes',
+      );
+    },
+    skip: skip,
+    timeout: const Timeout(Duration(minutes: 10)),
   );
 
   test(
