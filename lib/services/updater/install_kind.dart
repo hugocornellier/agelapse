@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'safe_folder.dart';
 import 'windows_registry.dart';
 
 /// How this copy of AgeLapse was installed, which decides what the updater
@@ -54,6 +55,10 @@ class InstallProbes {
     required this.fileExists,
     required this.directoryExists,
     required this.isWritableDirectory,
+    required this.isLink,
+    required this.resolvePath,
+    required this.listNames,
+    required this.isOwnedByUser,
     required this.innoInstallLocation,
     required this.dpkgPackageOwning,
   });
@@ -65,6 +70,20 @@ class InstallProbes {
   final bool Function(String path) fileExists;
   final bool Function(String path) directoryExists;
   final Future<bool> Function(String path) isWritableDirectory;
+
+  /// Whether [path] itself is a symbolic link.
+  final bool Function(String path) isLink;
+
+  /// [path] with every symbolic link resolved.
+  final String Function(String path) resolvePath;
+
+  /// The names of the entries directly inside the folder [path], hidden ones
+  /// included.
+  final List<String> Function(String path) listNames;
+
+  /// Whether the folder [path] is owned by this user and not writable by
+  /// everyone. False when it cannot be told.
+  final Future<bool> Function(String path) isOwnedByUser;
 
   /// The InstallLocation recorded by our Inno installer, or null.
   final Future<String?> Function() innoInstallLocation;
@@ -81,6 +100,14 @@ class InstallProbes {
     fileExists: (path) => File(path).existsSync(),
     directoryExists: (path) => Directory(path).existsSync(),
     isWritableDirectory: _isWritableDirectory,
+    isLink: (path) =>
+        FileSystemEntity.typeSync(path, followLinks: false) ==
+        FileSystemEntityType.link,
+    resolvePath: (path) => Directory(path).resolveSymbolicLinksSync(),
+    listNames: (path) => Directory(
+      path,
+    ).listSync(followLinks: false).map((e) => p.basename(e.path)).toList(),
+    isOwnedByUser: isFolderOwnedByUser,
     innoInstallLocation: _readInnoInstallLocation,
     dpkgPackageOwning: _dpkgPackageOwning,
   );
@@ -165,12 +192,36 @@ Future<InstallKind> _detectLinux(InstallProbes probes) async {
   // writable by this user. System folders never are.
   final parent = p.posix.dirname(dir);
   if (dir == '/' || parent == '/') return InstallKind.releasePage;
+  // Never the home folder itself, or a folder that holds it.
+  final home = env['HOME'] ?? '';
+  if (home.isNotEmpty) {
+    final h = p.posix.normalize(home);
+    if (h == dir || p.posix.isWithin(dir, h)) return InstallKind.releasePage;
+  }
+  // A folder reached through a link may not be the one the swap renames.
+  if (probes.isLink(dir) || probes.resolvePath(dir) != dir) {
+    return InstallKind.releasePage;
+  }
+  // The swap replaces the whole folder, so it may only hold what our bundle
+  // ships. Anything else (the user's own files, other apps) means the
+  // release page instead, so an update can never remove it.
+  final names = probes.listNames(dir);
+  if (names.any((n) => !kLinuxBundleEntries.contains(n))) {
+    return InstallKind.releasePage;
+  }
+  if (!await probes.isOwnedByUser(dir) || !await probes.isOwnedByUser(parent)) {
+    return InstallKind.releasePage;
+  }
   if (await probes.isWritableDirectory(dir) &&
       await probes.isWritableDirectory(parent)) {
     return InstallKind.linuxBundle;
   }
   return InstallKind.releasePage;
 }
+
+/// The top-level entries of our Linux .tar.gz bundle. An unpacked bundle is
+/// updated in place only when its folder holds nothing else.
+const Set<String> kLinuxBundleEntries = {'agelapse', 'data', 'lib'};
 
 InstallKind _detectMacos(InstallProbes probes) {
   // .../AgeLapse.app/Contents/MacOS/AgeLapse
