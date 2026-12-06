@@ -29,6 +29,13 @@ import 'test_utils.dart';
 /// about 1.3 times the Linux one. (macOS allows about 1 MB of arguments in
 /// total, so the old inline code still compiled this many dates there.)
 ///
+/// The second test is the scale check: [largeDateCount] dates must compile
+/// within [largeDateBudget]. The chain of one drawtext per date grew slower
+/// than linearly and used more memory with every date (3,000 dates took 67
+/// to 202 seconds, and macOS crashed from about 3,700), so the stamp is now
+/// one drawtext driven by sendcmd whenever the ffmpeg in use has that
+/// filter. The test checks that this path is the one taken.
+///
 /// The frames are tiny so the compile takes seconds. The checks read the MP4
 /// sample table directly, because the bundled FFmpeg builds cannot decode
 /// H.264.
@@ -40,6 +47,10 @@ void main() {
 
   /// Distinct dates in the project, one photo each.
   const int dateCount = 600;
+
+  /// Dates in the scale test, and the time its compile may take.
+  const int largeDateCount = 5000;
+  const Duration largeDateBudget = Duration(seconds: 120);
   const String orientation = 'landscape';
   int? projectId;
 
@@ -98,12 +109,23 @@ void main() {
     }
   }
 
-  testWidgets('compiles $dateCount dated photos with Date Stamp on', (
-    tester,
+  /// The video log lines after the line holding [marker].
+  Future<List<String>> videoLogAfter(String marker) async {
+    await LogService.instance.flush();
+    final lines = (await LogService.instance.getLogContent()).split('\n');
+    final at = lines.lastIndexWhere((l) => l.contains(marker));
+    return lines.skip(at + 1).where((l) => l.contains('[VIDEO]')).toList();
+  }
+
+  /// Compiles [count] dated photos with Date Stamp on and checks the video.
+  /// Returns how long the compile took and the video log lines it wrote.
+  Future<(Duration, List<String>)> compileDated(
+    WidgetTester tester,
+    int count,
   ) async {
     await launchApp(tester);
     final id = await DB.instance.addProject(
-      'Date stamp $dateCount dates',
+      'Date stamp $count dates',
       'face',
       DateTime.now().millisecondsSinceEpoch,
     );
@@ -141,7 +163,7 @@ void main() {
     // for every photo in any time zone.
     const int firstTs = 1577880000000;
     const int dayMs = 86400000;
-    for (int i = 0; i < dateCount; i++) {
+    for (int i = 0; i < count; i++) {
       final ts = (firstTs + i * dayMs).toString();
       await File(p.join(dir.path, '$ts.png')).writeAsBytes(bytes);
       await DB.instance.addPhoto(
@@ -164,12 +186,19 @@ void main() {
     }
 
     final graphFilesBefore = filterGraphFiles();
+    final marker =
+        'date stamp test compile ${DateTime.now().microsecondsSinceEpoch}';
+    LogService.instance.log('[TEST] $marker');
+    final stopwatch = Stopwatch()..start();
     final published = await VideoUtils.createTimelapseFromProjectId(id, null);
+    stopwatch.stop();
+    final elapsed = stopwatch.elapsed;
+    final log = await videoLogAfter(marker);
     expect(
       published,
       isTrue,
       reason:
-          'compile with $dateCount date stamps should publish a video. '
+          'compile with $count date stamps should publish a video. '
           'Last video log lines:\n${published ? '' : await videoLogTail()}',
     );
 
@@ -187,17 +216,51 @@ void main() {
     );
     expect(
       _mp4SampleCount(await videoFile.readAsBytes()),
-      dateCount,
-      reason: '$dateCount photos at 14 photos/s should be $dateCount frames',
+      count,
+      reason: '$count photos at 14 photos/s should be $count frames',
     );
 
     final leftover = filterGraphFiles().difference(graphFilesBefore);
     expect(
       leftover,
       isEmpty,
-      reason: 'the compile should delete its filter graph file',
+      reason: 'the compile should delete its filter graph and commands files',
     );
+    return (elapsed, log);
+  }
+
+  testWidgets('compiles $dateCount dated photos with Date Stamp on', (
+    tester,
+  ) async {
+    await compileDated(tester, dateCount);
   }, timeout: const Timeout(Duration(minutes: 5)));
+
+  testWidgets(
+    'compiles $largeDateCount dated photos with Date Stamp on in time',
+    (tester) async {
+      final (elapsed, log) = await compileDated(tester, largeDateCount);
+      final route = log.where((l) => l.contains('Date stamp using')).toList();
+      // ignore: avoid_print
+      print(
+        '[date stamp scale] $largeDateCount dates compiled in '
+        '${elapsed.inMilliseconds} ms; ${route.join(' | ')}',
+      );
+      expect(
+        route.any((l) => l.contains('one drawtext driven by sendcmd')),
+        isTrue,
+        reason:
+            'the bundled ffmpeg has sendcmd, so the stamp should be one '
+            'drawtext driven by it. Route logged: $route',
+      );
+      expect(
+        elapsed,
+        lessThan(largeDateBudget),
+        reason:
+            '$largeDateCount dates should compile in under $largeDateBudget',
+      );
+    },
+    timeout: const Timeout(Duration(minutes: 10)),
+  );
 }
 
 /// The number of samples (frames) in the first video track of an MP4, from
