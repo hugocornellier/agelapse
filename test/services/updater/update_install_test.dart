@@ -357,18 +357,31 @@ void main() {
       final target = makeBundle('${tmp.path}/apps/AgeLapse', '1.0.0', marker);
       final staging = Directory('${tmp.path}/apps/.agelapse-update-1-1')
         ..createSync();
+      makeBundle('${staging.path}/bundle', '2.0.0', marker);
       final script = File('${staging.path}/agelapse-swap.sh')
         ..writeAsStringSync(linuxBundleSwapScript);
+      // An mv that cannot move the new version in.
+      final bin = Directory('${tmp.path}/bin')..createSync();
+      final mv = File('${bin.path}/mv')
+        ..writeAsStringSync(
+          '#!/bin/sh\nfor a; do case "\$a" in */bundle) exit 1;; esac; done\n'
+          'exec /bin/mv "\$@"\n',
+        );
+      Process.runSync('chmod', ['+x', mv.path]);
       final log = '${tmp.path}/helper.log';
-      final r = await Process.run('/bin/sh', [
-        script.path,
-        '999999',
-        target.path,
-        '${staging.path}/bundle-missing',
-        '${target.path}.agelapse-old-1',
-        staging.path,
-        log,
-      ]);
+      final r = await Process.run(
+        '/bin/sh',
+        [
+          script.path,
+          '999999',
+          target.path,
+          '${staging.path}/bundle',
+          '${target.path}.agelapse-old-1',
+          staging.path,
+          log,
+        ],
+        environment: {'PATH': '${bin.path}:${Platform.environment['PATH']}'},
+      );
       expect(r.exitCode, 1);
       await _waitFor(() => File(marker).existsSync());
       expect(File(marker).readAsStringSync().trim(), '1.0.0');
@@ -408,6 +421,149 @@ void main() {
       },
       skip: posix ? false : 'the bundle updater is Linux only',
     );
+
+    group('only ever removes what the app shipped', () {
+      Future<void> expectRefused(Directory target, String what) async {
+        final marker = '${tmp.path}/relaunched';
+        final tarball = await makeTarball('2.0.0', marker);
+        final started = <_Call>[];
+        await expectLater(
+          stageLinuxBundle(
+            tarball,
+            bundleDir: target.path,
+            appPid: pid,
+            helperLog: '${tmp.path}/helper.log',
+            start: (exe, args, {mode = ProcessStartMode.normal}) async {
+              started.add(_Call(exe, args, mode));
+              return _FakeProcess(Future.value(0));
+            },
+          ),
+          throwsA(
+            isA<UpdateFailure>()
+                .having((f) => f.message, 'message', contains(what))
+                .having((f) => f.openReleasePageNow, 'opens the page', true),
+          ),
+        );
+        expect(started, isEmpty, reason: 'no helper was started');
+        expect(File('${target.path}/VERSION').readAsStringSync(), '1.0.0');
+      }
+
+      test('a file of the user\'s in the app folder', () async {
+        final target = makeBundle(
+          '${tmp.path}/apps/AgeLapse',
+          '1.0.0',
+          '${tmp.path}/m',
+        );
+        File('${target.path}/notes.txt').writeAsStringSync('mine');
+        await expectRefused(target, 'notes.txt');
+        expect(File('${target.path}/notes.txt').readAsStringSync(), 'mine');
+        expect(parentListing(), ['AgeLapse']);
+      }, skip: posix ? false : 'the bundle updater is Linux only');
+
+      test('a folder of the user\'s in the app folder', () async {
+        final target = makeBundle(
+          '${tmp.path}/apps/AgeLapse',
+          '1.0.0',
+          '${tmp.path}/m',
+        );
+        File('${target.path}/My Photos/a.jpg').createSync(recursive: true);
+        await expectRefused(target, 'My Photos');
+        expect(File('${target.path}/My Photos/a.jpg').existsSync(), isTrue);
+        expect(parentListing(), ['AgeLapse']);
+      }, skip: posix ? false : 'the bundle updater is Linux only');
+
+      test('a hidden file in the app folder', () async {
+        final target = makeBundle(
+          '${tmp.path}/apps/AgeLapse',
+          '1.0.0',
+          '${tmp.path}/m',
+        );
+        File('${target.path}/.settings').writeAsStringSync('mine');
+        await expectRefused(target, '.settings');
+        expect(File('${target.path}/.settings').readAsStringSync(), 'mine');
+        expect(parentListing(), ['AgeLapse']);
+      }, skip: posix ? false : 'the bundle updater is Linux only');
+
+      test('an app folder that is a link', () async {
+        final real = makeBundle(
+          '${tmp.path}/real/AgeLapse',
+          '1.0.0',
+          '${tmp.path}/m',
+        );
+        Directory('${tmp.path}/apps').createSync();
+        final link = Link('${tmp.path}/apps/AgeLapse')..createSync(real.path);
+        await expectRefused(Directory(link.path), 'release page');
+        expect(link.targetSync(), real.path);
+        expect(parentListing(), ['AgeLapse']);
+      }, skip: posix ? false : 'the bundle updater is Linux only');
+
+      Future<ProcessResult> runSwap({
+        required String target,
+        required Directory staging,
+        required String log,
+      }) => Process.run('/bin/sh', [
+        '${staging.path}/agelapse-swap.sh',
+        '999999',
+        target,
+        '${staging.path}/bundle',
+        '$target.agelapse-old-1',
+        staging.path,
+        log,
+      ]);
+
+      Directory stageByHand(String marker) {
+        final staging = Directory('${tmp.path}/apps/.agelapse-update-1-1')
+          ..createSync(recursive: true);
+        makeBundle('${staging.path}/bundle', '2.0.0', marker);
+        File(
+          '${staging.path}/agelapse-swap.sh',
+        ).writeAsStringSync(linuxBundleSwapScript);
+        return staging;
+      }
+
+      test(
+        'the helper checks again after the app exits and changes nothing',
+        () async {
+          final marker = '${tmp.path}/relaunched';
+          final target = makeBundle(
+            '${tmp.path}/apps/AgeLapse',
+            '1.0.0',
+            marker,
+          );
+          final staging = stageByHand(marker);
+          // Saved into the folder after the app checked it.
+          File('${target.path}/.late-note').writeAsStringSync('mine');
+          final log = '${tmp.path}/helper.log';
+          final r = await runSwap(
+            target: target.path,
+            staging: staging,
+            log: log,
+          );
+          expect(r.exitCode, 1);
+          await _waitFor(() => File(marker).existsSync());
+          expect(File(marker).readAsStringSync().trim(), '1.0.0');
+          expect(File('${target.path}/VERSION').readAsStringSync(), '1.0.0');
+          expect(File('${target.path}/.late-note').readAsStringSync(), 'mine');
+          expect(parentListing(), ['AgeLapse']);
+          expect(File(log).readAsStringSync(), contains('does not ship'));
+        },
+        skip: posix ? false : 'the bundle updater is Linux only',
+      );
+
+      test('the helper refuses an app folder that became a link', () async {
+        final marker = '${tmp.path}/relaunched';
+        final real = makeBundle('${tmp.path}/real/AgeLapse', '1.0.0', marker);
+        final staging = stageByHand(marker);
+        final link = Link('${tmp.path}/apps/AgeLapse')..createSync(real.path);
+        final log = '${tmp.path}/helper.log';
+        final r = await runSwap(target: link.path, staging: staging, log: log);
+        expect(r.exitCode, 1);
+        expect(link.targetSync(), real.path);
+        expect(File('${real.path}/VERSION').readAsStringSync(), '1.0.0');
+        expect(parentListing(), ['AgeLapse']);
+        expect(File(log).readAsStringSync(), contains('not a plain folder'));
+      }, skip: posix ? false : 'the bundle updater is Linux only');
+    });
 
     test('a corrupt package is refused and leaves nothing behind', () async {
       final target = makeBundle(

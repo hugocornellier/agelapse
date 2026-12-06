@@ -133,6 +133,24 @@ while kill -0 "$pid" 2>/dev/null; do
   fi
   sleep 0.1
 done
+# Checked again now that the app has exited: the swap may only ever remove
+# what the app shipped. Anything else in the folder stops the update.
+if [ -L "$target" ] || [ ! -d "$target" ]; then
+  say "the app folder is not a plain folder, update abandoned"
+  rm -rf "$staging"
+  exit 1
+fi
+for f in "$target"/* "$target"/.[!.]* "$target"/..?*; do
+  if [ -e "$f" ] || [ -L "$f" ]; then
+    name=${f##*/}
+    if [ ! -e "$staged/$name" ] && [ ! -L "$staged/$name" ]; then
+      say "the app folder holds $name, which the update does not ship; update abandoned, nothing changed"
+      rm -rf "$staging"
+      launch "$target"
+      exit 1
+    fi
+  fi
+done
 if ! mv "$target" "$backup"; then
   say "could not move the old version aside, update abandoned"
   rm -rf "$staging"
@@ -192,6 +210,26 @@ Future<void> stageLinuxBundle(
     if (!exe.existsSync() || !assets.existsSync() || !appLib.existsSync()) {
       throw const UpdateFailure('The update package is incomplete.');
     }
+    // The swap replaces the whole folder. Refuse if it holds anything the
+    // new version does not ship (the user's own files, other apps), so an
+    // update can only ever remove what AgeLapse put there.
+    if (FileSystemEntity.typeSync(bundleDir, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      throw const UpdateFailure(
+        'AgeLapse could not update its folder here. '
+        'Download the update from the release page instead.',
+        openReleasePageNow: true,
+      );
+    }
+    final foreign = await bundleEntriesNotIn(bundleDir, staged);
+    if (foreign.isNotEmpty) {
+      throw UpdateFailure(
+        'The AgeLapse folder also holds ${foreign.first}, which is not part '
+        'of AgeLapse. To keep it safe, AgeLapse did not update itself. '
+        'Download the update from the release page instead.',
+        openReleasePageNow: true,
+      );
+    }
     final script = File(p.join(staging.path, 'agelapse-swap.sh'));
     await script.writeAsString(linuxBundleSwapScript, flush: true);
     final backup = '$bundleDir.agelapse-old-$appPid';
@@ -211,6 +249,22 @@ Future<void> stageLinuxBundle(
     if (e is UpdateFailure) rethrow;
     throw const UpdateFailure('The update could not be prepared.');
   }
+}
+
+/// The names of the entries directly inside [current] that [staged] does
+/// not have. Hidden entries count; links are not followed.
+Future<List<String>> bundleEntriesNotIn(String current, String staged) async {
+  final names = <String>[];
+  await for (final e in Directory(current).list(followLinks: false)) {
+    final name = p.basename(e.path);
+    final there = FileSystemEntity.typeSync(
+      p.join(staged, name),
+      followLinks: false,
+    );
+    if (there == FileSystemEntityType.notFound) names.add(name);
+  }
+  names.sort();
+  return names;
 }
 
 // ---------------------------------------------------------------------------

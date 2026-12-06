@@ -13,6 +13,10 @@ InstallProbes probes({
   Set<String> files = const {},
   Set<String> dirs = const {},
   Set<String> writable = const {},
+  Set<String> links = const {},
+  Map<String, String> resolved = const {},
+  Map<String, List<String>> listing = _bundleListing,
+  Set<String>? owned,
   String? innoLocation,
   String? dpkgOwner,
   bool throwInProbe = false,
@@ -28,6 +32,14 @@ InstallProbes probes({
     },
     directoryExists: dirs.contains,
     isWritableDirectory: (path) async => writable.contains(path),
+    isLink: links.contains,
+    resolvePath: (path) => resolved[path] ?? path,
+    listNames: (path) {
+      final names = listing[path];
+      if (names == null) throw FileSystemException('cannot list', path);
+      return names;
+    },
+    isOwnedByUser: (path) async => owned == null || owned.contains(path),
     innoInstallLocation: () async => innoLocation,
     dpkgPackageOwning: (path) async => dpkgOwner,
   );
@@ -35,6 +47,10 @@ InstallProbes probes({
 
 const _bundleFiles = {'/home/u/apps/agelapse/lib/libapp.so'};
 const _bundleDirs = {'/home/u/apps/agelapse/data/flutter_assets'};
+const _bundleListing = {
+  '/home/u/apps/agelapse': ['agelapse', 'data', 'lib'],
+};
+const _bundleWritable = {'/home/u/apps/agelapse', '/home/u/apps'};
 
 void main() {
   group('Windows', () {
@@ -165,6 +181,147 @@ void main() {
         }
       },
     );
+
+    group('an in-place update only ever removes what the app shipped', () {
+      Future<InstallKind> bundleWith(List<String> names) => detectInstallKind(
+        probes(
+          files: _bundleFiles,
+          dirs: _bundleDirs,
+          writable: _bundleWritable,
+          listing: {'/home/u/apps/agelapse': names},
+        ),
+      );
+
+      test(
+        'a file of the user\'s beside the app gets the release page',
+        () async {
+          expect(
+            await bundleWith(['agelapse', 'data', 'lib', 'notes.txt']),
+            InstallKind.releasePage,
+          );
+        },
+      );
+
+      test(
+        'a folder of the user\'s beside the app gets the release page',
+        () async {
+          expect(
+            await bundleWith(['My Photos', 'agelapse', 'data', 'lib']),
+            InstallKind.releasePage,
+          );
+        },
+      );
+
+      test('a hidden file beside the app gets the release page', () async {
+        expect(
+          await bundleWith(['.config', 'agelapse', 'data', 'lib']),
+          InstallKind.releasePage,
+        );
+      });
+
+      test('a folder that cannot be listed gets the release page', () async {
+        final kind = await detectInstallKind(
+          probes(
+            files: _bundleFiles,
+            dirs: _bundleDirs,
+            writable: _bundleWritable,
+            listing: const {},
+          ),
+        );
+        expect(kind, InstallKind.releasePage);
+      });
+
+      test(
+        'the bundle unpacked into the home folder gets the release page',
+        () async {
+          for (final home in ['/home/u', '/home/u/']) {
+            final kind = await detectInstallKind(
+              probes(
+                exe: '/home/u/agelapse',
+                env: {'HOME': home},
+                files: {'/home/u/lib/libapp.so'},
+                dirs: {'/home/u/data/flutter_assets'},
+                writable: {'/home/u', '/home'},
+                listing: {
+                  '/home/u': ['agelapse', 'data', 'lib'],
+                },
+              ),
+            );
+            expect(kind, InstallKind.releasePage, reason: home);
+          }
+        },
+      );
+
+      test(
+        'a folder that holds the home folder gets the release page',
+        () async {
+          final kind = await detectInstallKind(
+            probes(
+              env: {'HOME': '/home/u/apps/agelapse/data/home'},
+              files: _bundleFiles,
+              dirs: _bundleDirs,
+              writable: _bundleWritable,
+            ),
+          );
+          expect(kind, InstallKind.releasePage);
+        },
+      );
+
+      test('a folder reached through a link gets the release page', () async {
+        for (final p in [
+          probes(
+            files: _bundleFiles,
+            dirs: _bundleDirs,
+            writable: _bundleWritable,
+            links: {'/home/u/apps/agelapse'},
+          ),
+          probes(
+            files: _bundleFiles,
+            dirs: _bundleDirs,
+            writable: _bundleWritable,
+            resolved: {'/home/u/apps/agelapse': '/mnt/disk/agelapse'},
+          ),
+        ]) {
+          expect(await detectInstallKind(p), InstallKind.releasePage);
+        }
+      });
+
+      test(
+        'a folder or parent owned by someone else gets the release page',
+        () async {
+          for (final owned in [
+            {'/home/u/apps/agelapse'},
+            {'/home/u/apps'},
+          ]) {
+            final kind = await detectInstallKind(
+              probes(
+                files: _bundleFiles,
+                dirs: _bundleDirs,
+                writable: _bundleWritable,
+                owned: owned,
+              ),
+            );
+            expect(kind, InstallKind.releasePage, reason: '$owned');
+          }
+        },
+      );
+
+      test(
+        'the plain bundle, with HOME elsewhere, still updates in place',
+        () async {
+          final kind = await detectInstallKind(
+            probes(
+              env: {'HOME': '/home/u'},
+              files: _bundleFiles,
+              dirs: _bundleDirs,
+              writable: _bundleWritable,
+              owned: _bundleWritable,
+            ),
+          );
+          expect(kind, InstallKind.linuxBundle);
+        },
+      );
+    });
 
     test('an unknown layout gets the release page', () async {
       final kind = await detectInstallKind(
