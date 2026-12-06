@@ -12,6 +12,7 @@ import 'package:device_info_plus/device_info_plus.dart';
 import '../../services/database_helper.dart';
 import '../../services/global_drop_service.dart';
 import '../../services/log_service.dart';
+import '../../services/user_data_jobs.dart';
 import '../../services/face_stabilizer.dart';
 import '../../services/settings_cache.dart';
 import '../../services/stab_update_event.dart';
@@ -330,10 +331,14 @@ class GalleryPageState extends State<GalleryPage>
     _isAutoScrolling = false;
   }
 
+  /// An import or a photo delete is writing this project's data.
+  bool _isWritingUserData() => isImporting;
+
   @override
   void initState() {
     super.initState();
     _isMounted = true;
+    UserDataJobs.instance.addCheck(_isWritingUserData);
     projectId = widget.projectId;
     projectIdStr = widget.projectId.toString();
 
@@ -664,6 +669,7 @@ class GalleryPageState extends State<GalleryPage>
 
   @override
   void dispose() {
+    UserDataJobs.instance.removeCheck(_isWritingUserData);
     // Invalidate callbacks from any database/filesystem load still in flight.
     _loadImagesRequestId++;
     _loadImagesDebounce?.cancel();

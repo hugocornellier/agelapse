@@ -16,6 +16,7 @@ import '../services/face_stabilizer.dart';
 import '../services/image_processor.dart';
 import '../services/log_service.dart';
 import '../services/thumbnail_service.dart';
+import '../services/user_data_jobs.dart';
 import '../models/import_preview_item.dart';
 import 'camera_utils.dart';
 import 'dir_utils.dart';
@@ -1416,6 +1417,20 @@ class GalleryUtils {
   }
 
   static Future<String> exportZipFile(
+    int projectId,
+    String projectName,
+    Map<String, List<String>> filesToExport,
+    void Function(double exportProgressIn) setExportProgress,
+  ) => UserDataJobs.instance.track(
+    () => _exportZipFile(
+      projectId,
+      projectName,
+      filesToExport,
+      setExportProgress,
+    ),
+  );
+
+  static Future<String> _exportZipFile(
     int projectId,
     String projectName,
     Map<String, List<String>> filesToExport,
