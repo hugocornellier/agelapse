@@ -465,10 +465,16 @@ void main() {
     test('a second click while downloading does nothing', () async {
       final h = _Harness()..fetchResult = release('2.9.0');
       final gate = Completer<File>();
-      h.onDownload = (a, d, p, c) => gate.future;
+      final reached = Completer<void>();
+      h.onDownload = (a, d, p, c) {
+        reached.complete();
+        return gate.future;
+      };
       await h.controller.start();
       final first = h.controller.startUpdate();
-      await pumpEventQueue();
+      // The work folder is created on the real file system first, which can
+      // take longer than a few event-loop turns (slow Windows runners).
+      await reached.future;
       await h.controller.startUpdate();
       expect(h.downloads, 1);
       gate.completeError(const UpdateCancelled());
