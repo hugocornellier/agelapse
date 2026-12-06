@@ -61,6 +61,7 @@ List<String> windowsInstallerArgs({
 Future<void> startWindowsInstaller(
   File installer, {
   required Directory workDir,
+  required String sha256,
   required int appPid,
   ProcessStarter start = _defaultStart,
   Duration poll = const Duration(milliseconds: 250),
@@ -71,6 +72,7 @@ Future<void> startWindowsInstaller(
   try {
     if (ready.existsSync()) ready.deleteSync();
   } catch (_) {}
+  await verifyFileSha256(installer, sha256);
 
   final Process process;
   try {
@@ -160,14 +162,16 @@ fi
 if ! mv "$staged" "$target"; then
   say "could not move the new version in, restoring the old one"
   rm -rf "$target" 2>/dev/null
-  mv "$backup" "$target"
-  rm -rf "$staging"
-  launch "$target"
+  if mv "$backup" "$target"; then
+    rm -rf "$staging"
+    launch "$target"
+  else
+    say "could not restore the old version; it is kept in $backup"
+  fi
   exit 1
 fi
-rm -rf "$staging"
 launch "$target"
-rm -rf "$backup"
+rm -rf "$staging"
 say "updated and relaunched"
 exit 0
 ''';
@@ -179,20 +183,24 @@ exit 0
 Future<void> stageLinuxBundle(
   File tarball, {
   required String bundleDir,
+  required String sha256,
   required int appPid,
   required String helperLog,
   ProcessStarter start = _defaultStart,
   ProcessRunner run = _defaultRun,
 }) async {
-  final parent = p.dirname(bundleDir);
-  final staging = Directory(
-    p.join(
-      parent,
-      '.agelapse-update-$appPid-${DateTime.now().millisecondsSinceEpoch}',
-    ),
-  );
+  await verifyFileSha256(tarball, sha256);
+  // A new folder with a name nobody can guess, only this user can open,
+  // beside the bundle (the swap is a rename, so it must be on the same disk).
+  final Directory staging;
   try {
-    await staging.create();
+    staging = await Directory(
+      p.dirname(bundleDir),
+    ).createTemp('.agelapse-update-');
+  } catch (_) {
+    throw const UpdateFailure('The update could not be prepared.');
+  }
+  try {
     final tar = await run('tar', [
       '-xzf',
       tarball.path,
@@ -232,7 +240,9 @@ Future<void> stageLinuxBundle(
     }
     final script = File(p.join(staging.path, 'agelapse-swap.sh'));
     await script.writeAsString(linuxBundleSwapScript, flush: true);
-    final backup = '$bundleDir.agelapse-old-$appPid';
+    // The old version is kept inside the staging folder until the swap is
+    // done, so no other name beside the bundle is ever used.
+    final backup = p.join(staging.path, 'old');
     await start('/bin/sh', [
       script.path,
       '$appPid',

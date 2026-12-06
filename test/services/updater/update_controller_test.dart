@@ -81,6 +81,8 @@ class _Harness {
   final installs = <File>[];
   Object? installError;
   int quits = 0;
+  int workDirCalls = 0;
+  Completer<void>? firstWorkDirGate;
   final logs = <String>[];
   late final Directory work = Directory(
     '${Directory.systemTemp.path}/agelapse-ctl-test-${DateTime.now().microsecondsSinceEpoch}',
@@ -120,7 +122,12 @@ class _Harness {
     },
     quit: () async => quits++,
     freeBytes: (_) async => free,
-    workDir: () => work,
+    workDir: () async {
+      workDirCalls++;
+      if (workDirCalls == 1) await firstWorkDirGate?.future;
+      await work.create(recursive: true);
+      return work;
+    },
     log: logs.add,
   );
 }
@@ -296,6 +303,60 @@ void main() {
     await h.controller.setChecksEnabled(true);
     expect(h.fetches.length, 1);
     expect(h.controller.bannerVisible, isTrue);
+  });
+
+  group('leftovers of an earlier update', () {
+    test('are removed at start, and an update waits for that', () async {
+      final h = _Harness()..fetchResult = release('2.9.0');
+      await h.work.create(recursive: true);
+      File('${h.work.path}/old.part').writeAsStringSync('x');
+      final gate = Completer<void>();
+      h.firstWorkDirGate = gate;
+      await h.controller.start();
+      final update = h.controller.startUpdate();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(h.downloads, 0, reason: 'the update waits for the cleanup');
+      gate.complete();
+      await update;
+      expect(h.workDirCalls, 2);
+      expect(h.installs, hasLength(1));
+      expect(h.installs.single.existsSync(), isTrue);
+      expect(File('${h.work.path}/old.part').existsSync(), isFalse);
+    });
+
+    test('a copy that cannot update itself never touches the disk', () async {
+      final h = _Harness(kind: InstallKind.releasePage)
+        ..fetchResult = release('2.9.0');
+      await h.controller.start();
+      expect(h.workDirCalls, 0);
+    });
+
+    test('a work folder that cannot be made safe is a plain failure', () async {
+      final h = _Harness()..fetchResult = release('2.9.0');
+      final c = UpdateController(
+        isDesktop: () => true,
+        detectKind: () async => InstallKind.windowsInstaller,
+        currentVersion: () async => '2.8.0',
+        store: h.store,
+        endpoint: _github,
+        fetch: (_) async => release('2.9.0'),
+        isAppBusy: () => false,
+        openUrl: (_) async => true,
+        download: (a, d, p, c) async => throw StateError('not reached'),
+        install: (k, f, a, d) async => throw StateError('not reached'),
+        quit: () async => fail('must not quit'),
+        freeBytes: (_) async => null,
+        workDir: () async => throw const UpdateFailure(
+          'AgeLapse could not set up a private folder for the update.',
+        ),
+        log: (_) {},
+      );
+      await c.start();
+      await c.startUpdate();
+      expect(c.phase, UpdatePhase.failed);
+      expect(c.error, contains('private folder'));
+      expect(c.errorOffersReleasePage, isTrue);
+    });
   });
 
   group('Update and relaunch', () {

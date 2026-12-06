@@ -12,6 +12,7 @@ import '../log_service.dart';
 import '../stabilization_service.dart';
 import '../video_compile_coordinator.dart';
 import 'install_kind.dart';
+import 'safe_folder.dart';
 import 'update_check.dart';
 import 'update_download.dart';
 import 'update_e2e.dart';
@@ -73,7 +74,7 @@ class UpdateController extends ChangeNotifier {
     UpdateInstaller? install,
     Future<void> Function()? quit,
     Future<int?> Function(String path)? freeBytes,
-    Directory Function()? workDir,
+    Future<Directory> Function()? workDir,
     UpdateEndpoint? endpoint,
     void Function(String message)? log,
     bool Function()? isDesktop,
@@ -110,7 +111,7 @@ class UpdateController extends ChangeNotifier {
   late final UpdateInstaller _install;
   final Future<void> Function() _quit;
   final Future<int?> Function(String path) _freeBytes;
-  final Directory Function() _workDir;
+  final Future<Directory> Function() _workDir;
   final void Function(String message) _log;
   final bool Function() _isDesktop;
 
@@ -123,6 +124,7 @@ class UpdateController extends ChangeNotifier {
   bool _errorOffersPage = false;
   CancelToken? _cancel;
   Future<void>? _started;
+  Future<void>? _cleanup;
   int _checkGeneration = 0;
   final UpdateE2e? _e2e = UpdateE2e.create();
 
@@ -155,7 +157,7 @@ class UpdateController extends ChangeNotifier {
       if (!_kind!.checks) return;
       _current = AppVersion.tryParse(await _currentVersion());
       notifyListeners();
-      if (_e2e == null) _cleanupWorkDir();
+      if (_e2e == null && _kind!.updatesInPlace) _cleanupWorkDir();
       await _e2e?.started(this);
       if (!await checksEnabled()) return;
       await _loadCached();
@@ -300,10 +302,12 @@ class UpdateController extends ChangeNotifier {
     _phase = UpdatePhase.downloading;
     _progress = 0;
     notifyListeners();
-    final dir = _workDir();
+    Directory? dir;
     File? file;
     try {
-      await dir.create(recursive: true);
+      // A private folder in the app's cache, never a shared temp folder.
+      await _cleanup;
+      dir = await _workDir();
       await _requireSpace(dir.path, asset.size + 64 * 1024 * 1024);
       if (kind == InstallKind.linuxBundle) {
         // Unpacked beside the current folder, then swapped.
@@ -338,17 +342,17 @@ class UpdateController extends ChangeNotifier {
       _phase = UpdatePhase.idle;
       _progress = null;
       notifyListeners();
-      await _deleteQuietly(dir);
+      if (dir != null) await _deleteQuietly(dir);
       await _e2e?.failed(this, 'cancelled');
     } on UpdateFailure catch (e) {
       _cancel = null;
-      await _deleteQuietly(dir);
+      if (dir != null) await _deleteQuietly(dir);
       _fail(e.message, offerPage: e.offerReleasePage);
       if (e.openReleasePageNow) await openReleasePage();
       await _e2e?.failed(this, e.message);
     } catch (e) {
       _cancel = null;
-      await _deleteQuietly(dir);
+      if (dir != null) await _deleteQuietly(dir);
       _log('Updater: update failed: ${_short(e)}');
       _fail('The update failed. AgeLapse was not changed.', offerPage: true);
       await _e2e?.failed(this, _short(e));
@@ -412,13 +416,20 @@ class UpdateController extends ChangeNotifier {
   ) async {
     switch (kind) {
       case InstallKind.windowsInstaller:
-        await startWindowsInstaller(verified, workDir: workDir, appPid: pid);
+        await startWindowsInstaller(
+          verified,
+          workDir: workDir,
+          sha256: asset.sha256,
+          appPid: pid,
+        );
       case InstallKind.linuxBundle:
         await stageLinuxBundle(
           verified,
           bundleDir: p.dirname(Platform.resolvedExecutable),
+          sha256: asset.sha256,
           appPid: pid,
-          helperLog: p.join(Directory.systemTemp.path, 'agelapse-update.log'),
+          // Beside the work folder, in the updater's private folder.
+          helperLog: p.join(workDir.parent.path, 'helper.log'),
         );
         await _deleteQuietly(workDir);
       case InstallKind.linuxDeb:
@@ -442,7 +453,14 @@ class UpdateController extends ChangeNotifier {
 
   void _cleanupWorkDir() {
     // Leftovers of an earlier update (Setup may still hold its own file).
-    unawaited(_deleteQuietly(_workDir()));
+    // An update started meanwhile waits for this first.
+    _cleanup = () async {
+      try {
+        await _deleteQuietly(await _workDir());
+      } catch (e) {
+        _log('Updater: ${_short(e)}');
+      }
+    }();
   }
 
   Future<void> _safeWrite(String key, String value) async {
@@ -457,8 +475,8 @@ class UpdateController extends ChangeNotifier {
     } catch (_) {}
   }
 
-  static Directory _defaultWorkDir() =>
-      Directory(p.join(Directory.systemTemp.path, 'agelapse-update'));
+  static Future<Directory> _defaultWorkDir() async =>
+      prepareWorkFolder(await updaterRootPath());
 
   static Future<String> _packageVersion() async =>
       (await PackageInfo.fromPlatform()).version;

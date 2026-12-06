@@ -273,3 +273,18 @@ Future<void> ensureFreeSpace(String path, int needed) async {
     throw UpdateFailure('Not enough free disk space. The update needs $mb MB.');
   }
 }
+
+/// Checks [file]'s SHA-256 again, from what is on disk now, right before it
+/// is used. Throws an [UpdateFailure] when it no longer matches.
+Future<void> verifyFileSha256(File file, String expected) async {
+  String? actual;
+  try {
+    actual = (await sha256.bind(file.openRead()).first).toString();
+  } catch (_) {}
+  if (actual == null || actual != expected.toLowerCase()) {
+    throw const UpdateFailure(
+      'The downloaded update changed on disk before it could be used. '
+      'AgeLapse was not changed.',
+    );
+  }
+}

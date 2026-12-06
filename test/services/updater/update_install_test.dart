@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:agelapse/services/updater/update_download.dart';
 import 'package:agelapse/services/updater/update_install.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -30,6 +31,12 @@ class _Call {
   final List<String> arguments;
   final ProcessStartMode mode;
 }
+
+/// SHA-256 of the one-byte file 'x' the fake installers hold.
+const _shaOfX =
+    '2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881';
+
+String _sha(File f) => sha256.convert(f.readAsBytesSync()).toString();
 
 Future<void> _waitFor(bool Function() done, {int seconds = 20}) async {
   final end = DateTime.now().add(Duration(seconds: seconds));
@@ -78,6 +85,7 @@ void main() {
       await startWindowsInstaller(
         installer,
         workDir: tmp,
+        sha256: _shaOfX,
         appPid: 99,
         poll: const Duration(milliseconds: 20),
         start: (exe, args, {mode = ProcessStartMode.normal}) async {
@@ -99,6 +107,7 @@ void main() {
         startWindowsInstaller(
           installer,
           workDir: tmp,
+          sha256: _shaOfX,
           appPid: 99,
           poll: const Duration(milliseconds: 20),
           start: (exe, args, {mode = ProcessStartMode.normal}) async =>
@@ -123,6 +132,7 @@ void main() {
         startWindowsInstaller(
           installer,
           workDir: tmp,
+          sha256: _shaOfX,
           appPid: 99,
           poll: const Duration(milliseconds: 20),
           start: (exe, args, {mode = ProcessStartMode.normal}) async =>
@@ -138,6 +148,7 @@ void main() {
         startWindowsInstaller(
           installer,
           workDir: tmp,
+          sha256: _shaOfX,
           appPid: 99,
           start: (exe, args, {mode = ProcessStartMode.normal}) async =>
               throw const ProcessException('setup.exe', [], 'denied', 5),
@@ -146,12 +157,41 @@ void main() {
       );
     });
 
+    test(
+      'an installer changed on disk after the download is refused',
+      () async {
+        final installer = File('${tmp.path}/setup.exe')..writeAsStringSync('y');
+        var started = 0;
+        await expectLater(
+          startWindowsInstaller(
+            installer,
+            workDir: tmp,
+            sha256: _shaOfX,
+            appPid: 99,
+            start: (exe, args, {mode = ProcessStartMode.normal}) async {
+              started++;
+              return _FakeProcess(Future.value(0));
+            },
+          ),
+          throwsA(
+            isA<UpdateFailure>().having(
+              (f) => f.message,
+              'message',
+              contains('changed on disk'),
+            ),
+          ),
+        );
+        expect(started, 0);
+      },
+    );
+
     test('waiting has a limit', () async {
       final installer = File('${tmp.path}/setup.exe')..writeAsStringSync('x');
       await expectLater(
         startWindowsInstaller(
           installer,
           workDir: tmp,
+          sha256: _shaOfX,
           appPid: 99,
           poll: const Duration(milliseconds: 20),
           maxWait: const Duration(milliseconds: 200),
@@ -331,6 +371,7 @@ void main() {
         await stageLinuxBundle(
           tarball,
           bundleDir: target.path,
+          sha256: _sha(tarball),
           appPid: app.pid,
           helperLog: log,
         );
@@ -401,6 +442,7 @@ void main() {
           stageLinuxBundle(
             tarball,
             bundleDir: target.path,
+            sha256: _sha(tarball),
             appPid: pid,
             helperLog: '${tmp.path}/helper.log',
             start: (exe, args, {mode = ProcessStartMode.normal}) async {
@@ -431,6 +473,7 @@ void main() {
           stageLinuxBundle(
             tarball,
             bundleDir: target.path,
+            sha256: _sha(tarball),
             appPid: pid,
             helperLog: '${tmp.path}/helper.log',
             start: (exe, args, {mode = ProcessStartMode.normal}) async {
@@ -565,6 +608,126 @@ void main() {
       }, skip: posix ? false : 'the bundle updater is Linux only');
     });
 
+    test('a package changed on disk is refused before unpacking', () async {
+      final marker = '${tmp.path}/relaunched';
+      final target = makeBundle('${tmp.path}/apps/AgeLapse', '1.0.0', marker);
+      final tarball = await makeTarball('2.0.0', marker);
+      final verified = _sha(tarball);
+      tarball.writeAsBytesSync([...tarball.readAsBytesSync(), 0]);
+      final started = <_Call>[];
+      await expectLater(
+        stageLinuxBundle(
+          tarball,
+          bundleDir: target.path,
+          sha256: verified,
+          appPid: pid,
+          helperLog: '${tmp.path}/helper.log',
+          start: (exe, args, {mode = ProcessStartMode.normal}) async {
+            started.add(_Call(exe, args, mode));
+            return _FakeProcess(Future.value(0));
+          },
+        ),
+        throwsA(
+          isA<UpdateFailure>().having(
+            (f) => f.message,
+            'message',
+            contains('changed on disk'),
+          ),
+        ),
+      );
+      expect(started, isEmpty);
+      expect(parentListing(), ['AgeLapse']);
+    }, skip: posix ? false : 'the bundle updater is Linux only');
+
+    test(
+      'stages in a private folder nobody can guess, old version inside it',
+      () async {
+        final marker = '${tmp.path}/relaunched';
+        final target = makeBundle('${tmp.path}/apps/AgeLapse', '1.0.0', marker);
+        final tarball = await makeTarball('2.0.0', marker);
+        final started = <_Call>[];
+        Future<Process> start(
+          String exe,
+          List<String> args, {
+          ProcessStartMode mode = ProcessStartMode.normal,
+        }) async {
+          started.add(_Call(exe, args, mode));
+          return _FakeProcess(Future.value(0));
+        }
+
+        for (var i = 0; i < 2; i++) {
+          await stageLinuxBundle(
+            tarball,
+            bundleDir: target.path,
+            sha256: _sha(tarball),
+            appPid: 4242,
+            helperLog: '${tmp.path}/helper.log',
+            start: start,
+          );
+        }
+        final stagings = started.map((c) => c.arguments[5]).toList();
+        expect(stagings[0], isNot(stagings[1]));
+        for (final c in started) {
+          final [script, _, tgt, staged, backup, staging, _] = c.arguments;
+          expect(c.mode, ProcessStartMode.detached);
+          expect(tgt, target.path);
+          expect(Directory(staging).parent.path, '${tmp.path}/apps');
+          final name = staging.split('/').last;
+          expect(name, startsWith('.agelapse-update-'));
+          expect(name, isNot(contains('4242')), reason: 'not from the pid');
+          expect(script, '$staging/agelapse-swap.sh');
+          expect(staged, '$staging/bundle');
+          expect(backup, '$staging/old');
+          final mode = Process.runSync('ls', ['-ld', staging]).stdout as String;
+          expect(mode, startsWith('drwx------'));
+        }
+      },
+      skip: posix ? false : 'the bundle updater is Linux only',
+    );
+
+    test(
+      'a failed restore keeps the old version in the staging folder',
+      () async {
+        final marker = '${tmp.path}/relaunched';
+        final target = makeBundle('${tmp.path}/apps/AgeLapse', '1.0.0', marker);
+        final staging = Directory('${tmp.path}/apps/.agelapse-update-x')
+          ..createSync();
+        makeBundle('${staging.path}/bundle', '2.0.0', marker);
+        final script = File('${staging.path}/agelapse-swap.sh')
+          ..writeAsStringSync(linuxBundleSwapScript);
+        // An mv that can move the old version aside, but not back.
+        final bin = Directory('${tmp.path}/bin')..createSync();
+        final mv = File('${bin.path}/mv')
+          ..writeAsStringSync(
+            '#!/bin/sh\nfor a; do case "\$a" in */bundle|*/old) [ "\$a" = "\$1" ] && exit 1;; esac; done\n'
+            'exec /bin/mv "\$@"\n',
+          );
+        Process.runSync('chmod', ['+x', mv.path]);
+        final log = '${tmp.path}/helper.log';
+        final r = await Process.run(
+          '/bin/sh',
+          [
+            script.path,
+            '999999',
+            target.path,
+            '${staging.path}/bundle',
+            '${staging.path}/old',
+            staging.path,
+            log,
+          ],
+          environment: {'PATH': '${bin.path}:${Platform.environment['PATH']}'},
+        );
+        expect(r.exitCode, 1);
+        expect(
+          File('${staging.path}/old/VERSION').readAsStringSync(),
+          '1.0.0',
+          reason: 'the only copy of the old version is never deleted',
+        );
+        expect(File(log).readAsStringSync(), contains('it is kept in'));
+      },
+      skip: posix ? false : 'the bundle updater is Linux only',
+    );
+
     test('a corrupt package is refused and leaves nothing behind', () async {
       final target = makeBundle(
         '${tmp.path}/apps/AgeLapse',
@@ -577,6 +740,7 @@ void main() {
         stageLinuxBundle(
           junk,
           bundleDir: target.path,
+          sha256: _sha(junk),
           appPid: pid,
           helperLog: '${tmp.path}/helper.log',
         ),

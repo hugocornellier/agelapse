@@ -1,6 +1,11 @@
 import 'dart:ffi';
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import 'update_download.dart';
+
 /// The owner and mode of a path, read without following a final symbolic
 /// link (like lstat).
 class PathInfo {
@@ -84,4 +89,153 @@ Future<bool> isFolderOwnedByUser(
   } catch (_) {
     return false;
   }
+}
+
+/// Thrown when the updater cannot get a folder only this user can use.
+const UpdateFailure _unsafeFolder = UpdateFailure(
+  'AgeLapse could not set up a private folder for the update. '
+  'Download the update from the release page instead.',
+);
+
+/// Makes [path] a folder that only this user can read or write, and returns
+/// it. A missing folder is created (with its missing parents). An existing
+/// one owned by this user but open to others is closed (chmod 700) and
+/// emptied, since anything in it may have been put there by someone else.
+///
+/// Throws an [UpdateFailure] that offers the release page, without touching
+/// anything, when [path] is a link, is not a folder, belongs to someone
+/// else, or lies inside a folder that others could change (owned by someone
+/// other than this user or root, writable by everyone without the sticky
+/// bit, or writable by a group but not ours), the same rules OpenSSH applies
+/// to a home folder.
+///
+/// On Windows the folder lives in the user's own profile, whose access list
+/// already keeps other users out, so only links are refused there.
+Future<Directory> ensurePrivateFolder(
+  String path, {
+  PathInfoReader read = readPathInfo,
+  int Function() uid = currentUid,
+  bool? windows,
+}) async {
+  if (windows ?? Platform.isWindows) return _ensureWindowsFolder(path);
+  final Directory dir;
+  try {
+    final parent = Directory(p.dirname(path));
+    await parent.create(recursive: true);
+    final realParent = await parent.resolveSymbolicLinks();
+    final me = uid();
+    for (var a = realParent; ; a = p.dirname(a)) {
+      final info = await read(a);
+      if (info == null || !_trustedAncestor(info, me)) throw _unsafeFolder;
+      if (p.dirname(a) == a) break;
+    }
+    dir = Directory(p.join(realParent, p.basename(path)));
+    var info = await read(dir.path);
+    if (info == null) {
+      await dir.create();
+      await _chmod700(dir.path);
+    } else if (info.isLink || !info.isDirectory || info.uid != me) {
+      throw _unsafeFolder;
+    } else if (info.openToOthers) {
+      await _chmod700(dir.path);
+      // Closed now; empty it, since others could write to it before.
+      await for (final e in dir.list(followLinks: false)) {
+        await deleteWithoutFollowing(e.path);
+      }
+    }
+    info = await read(dir.path);
+    if (info == null ||
+        info.isLink ||
+        !info.isDirectory ||
+        info.uid != me ||
+        info.openToOthers) {
+      throw _unsafeFolder;
+    }
+  } on UpdateFailure {
+    rethrow;
+  } catch (_) {
+    throw _unsafeFolder;
+  }
+  return dir;
+}
+
+bool _trustedAncestor(PathInfo info, int me) {
+  if (info.isLink || !info.isDirectory) return false;
+  if (info.uid != me && info.uid != 0) return false;
+  if (info.worldWritable && !info.sticky) return false;
+  if (info.groupWritable && info.uid != me && !info.sticky) return false;
+  return true;
+}
+
+Future<void> _chmod700(String path) async {
+  final r = await Process.run('chmod', ['700', path]);
+  if (r.exitCode != 0) throw _unsafeFolder;
+}
+
+Future<Directory> _ensureWindowsFolder(String path) async {
+  try {
+    final dir = Directory(path);
+    await dir.create(recursive: true);
+    // The folder and the app's cache folder holding it: never a link
+    // (or junction) that could lead somewhere else.
+    for (final a in [path, p.dirname(path)]) {
+      if (FileSystemEntity.typeSync(a, followLinks: false) ==
+          FileSystemEntityType.link) {
+        throw _unsafeFolder;
+      }
+    }
+    if (FileSystemEntity.typeSync(path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      throw _unsafeFolder;
+    }
+    return dir;
+  } on UpdateFailure {
+    rethrow;
+  } catch (_) {
+    throw _unsafeFolder;
+  }
+}
+
+/// Deletes [path] if it exists. A link is removed itself; what it points to
+/// is never touched.
+Future<void> deleteWithoutFollowing(String path) async {
+  switch (FileSystemEntity.typeSync(path, followLinks: false)) {
+    case FileSystemEntityType.notFound:
+      return;
+    case FileSystemEntityType.link:
+      await Link(path).delete();
+    case FileSystemEntityType.directory:
+      await Directory(path).delete(recursive: true);
+    default:
+      await File(path).delete();
+  }
+}
+
+/// The updater's own folder, inside the app's cache folder:
+/// `~/.cache/<app id>/updater` on Linux (XDG_CACHE_HOME when set) and
+/// `%LOCALAPPDATA%\<company>\<product>\updater` on Windows.
+Future<String> updaterRootPath() async =>
+    p.join((await getApplicationCacheDirectory()).path, 'updater');
+
+/// A fresh, empty, private folder for one update attempt, `work` inside
+/// [root]. Leftovers of an earlier attempt are deleted first.
+Future<Directory> prepareWorkFolder(
+  String root, {
+  PathInfoReader read = readPathInfo,
+  int Function() uid = currentUid,
+  bool? windows,
+}) async {
+  final r = await ensurePrivateFolder(
+    root,
+    read: read,
+    uid: uid,
+    windows: windows,
+  );
+  final work = p.join(r.path, 'work');
+  try {
+    await deleteWithoutFollowing(work);
+  } catch (_) {
+    // Windows: Setup from an earlier attempt may still hold its file.
+  }
+  return ensurePrivateFolder(work, read: read, uid: uid, windows: windows);
 }
