@@ -196,13 +196,27 @@ Future<bool> _isWritableDirectory(String path) async {
   }
 }
 
-/// The Uninstall key our Inno installer writes (64-bit view, AppId + "_is1").
-const String kInnoUninstallKey =
-    r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\'
-    '${kInnoAppId}_is1';
+/// The Uninstall keys our Inno installer may write (64-bit view).
+///
+/// installer.iss says `AppId={{GUID}}`. Inno turns `{{` into `{` but keeps
+/// `}}` as it is, so every installer shipped so far (2.6.0 on) registers
+/// `{GUID}}_is1`, with two closing braces. The .iss must keep that AppId or
+/// an update would no longer find the existing install. The single-brace
+/// form is read second, in case the AppId is ever written as `{{GUID}`.
+const List<String> kInnoUninstallKeys = [
+  r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\'
+      '$kInnoAppId}_is1',
+  r'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\'
+      '${kInnoAppId}_is1',
+];
 
-Future<String?> _readInnoInstallLocation() async =>
-    readRegistryString(kHkeyLocalMachine, kInnoUninstallKey, 'InstallLocation');
+Future<String?> _readInnoInstallLocation() async {
+  for (final key in kInnoUninstallKeys) {
+    final value = readRegistryString(kHkeyLocalMachine, key, 'InstallLocation');
+    if (value != null && value.trim().isNotEmpty) return value;
+  }
+  return null;
+}
 
 Future<String?> _dpkgPackageOwning(String path) async {
   try {
