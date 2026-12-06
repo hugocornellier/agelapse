@@ -604,6 +604,11 @@ class DB {
     'linked_source_managed_by_app': 'false',
     'linked_source_last_scan_started_at': '0',
     'linked_source_last_scan_completed_at': '0',
+    // Desktop updater (global): whether to check, the last newer release
+    // found ("none" or JSON), and the version whose banner was dismissed.
+    'check_for_updates': 'true',
+    'update_found': 'none',
+    'update_dismissed_version': '',
   };
 
   Future<Map<String, dynamic>?> getSettingByTitle(

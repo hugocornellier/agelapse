@@ -22,7 +22,9 @@ import '../services/log_service.dart';
 import '../services/raw_photo_extension_repair.dart';
 import '../services/reminder_scheduler.dart';
 import '../services/video_compile_coordinator.dart';
+import '../services/updater/update_controller.dart';
 import '../widgets/main_navigation.dart';
+import '../widgets/update_banner.dart';
 import '../theme/theme.dart';
 import '../services/database_import_ffi.dart';
 import '../utils/dir_utils.dart';
@@ -153,6 +155,9 @@ Future<void> _main() async {
   widgetsBinding.addPostFrameCallback((_) {
     ReminderScheduler.instance.start();
     unawaited(ReminderScheduler.instance.reconcile());
+    // Desktop only, never awaited: one background request at most, and a
+    // machine with no network just never shows a banner.
+    if (!test_config.isTestMode) unawaited(UpdateController.instance.start());
   });
 }
 
@@ -264,7 +269,12 @@ class AgeLapse extends StatelessWidget {
             // Chewie, the assets picker, the window frame and others still
             // read the theme and localizations of package:flutter/material.dart.
             // ignore: deprecated_member_use
-            final bridged = MaterialUiCompatibilityBridge(child: child!);
+            final bridged = MaterialUiCompatibilityBridge(
+              child: UpdateBannerLayout(
+                enabled: isDesktop && !test_config.isTestMode,
+                child: child!,
+              ),
+            );
 
             if ((Platform.isLinux || Platform.isWindows) &&
                 !test_config.isTestMode) {
