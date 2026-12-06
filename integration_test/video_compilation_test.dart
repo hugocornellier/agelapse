@@ -406,6 +406,71 @@ void main() {
       );
     });
 
+    testWidgets('compiles video with a time format date stamp', (tester) async {
+      // A time format puts ':' in the text, and quoted literals can add
+      // any character. Each of these broke the encode or drew the wrong
+      // text before the drawtext values were escaped per ffmpeg's levels.
+      app.main();
+      await tester.pumpAndSettle(const Duration(seconds: 2));
+
+      final timestamp = DateTime.now().millisecondsSinceEpoch;
+      testProjectId = await DB.instance.addProject(
+        'Video Test TimeStamp',
+        'face',
+        timestamp,
+      );
+
+      final pid = testProjectId.toString();
+      await DB.instance.setSettingByTitle('video_resolution', '1080p', pid);
+      await DB.instance.setSettingByTitle(
+        'project_orientation',
+        'landscape',
+        pid,
+      );
+      await DB.instance.setSettingByTitle(
+        'export_date_stamp_enabled',
+        'true',
+        pid,
+      );
+      // Draws for example: 12:30 it's 100% a\b '24
+      await DB.instance.setSettingByTitle(
+        'export_date_stamp_format',
+        r"HH:mm 'it''s 100% a\b' ''yy",
+        pid,
+      );
+
+      final timestamps = [
+        DateTime(2024, 1, 15, 12, 30, 0).millisecondsSinceEpoch,
+        DateTime(2024, 6, 15, 18, 45, 0).millisecondsSinceEpoch,
+      ];
+      await setupTestFrames(
+        testProjectId!,
+        'landscape',
+        1920,
+        1080,
+        timestamps.length,
+        timestamps: timestamps,
+      );
+
+      final success = await VideoUtils.createTimelapseFromProjectId(
+        testProjectId!,
+        null,
+      );
+      expect(
+        success,
+        isTrue,
+        reason: 'Video compilation with a time format date stamp should work',
+      );
+
+      final videoPath = await DirUtils.getVideoOutputPath(
+        testProjectId!,
+        'landscape',
+      );
+      final videoFile = File(videoPath);
+      expect(await videoFile.exists(), isTrue);
+      expect(await videoFile.length(), greaterThan(1000));
+    });
+
     testWidgets('handles empty project gracefully', (tester) async {
       app.main();
       await tester.pumpAndSettle(const Duration(seconds: 2));

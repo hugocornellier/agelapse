@@ -366,6 +366,93 @@ class VideoUtils {
     return (fontFileArg: fontFilePath, workingDirectory: null);
   }
 
+  // Escaping for the drawtext values in the date stamp graph.
+  //
+  // A text reaches the screen through three parsers, each with its own
+  // escaping (ffmpeg-filters, "Notes on filtergraph escaping", and the
+  // drawtext "Text expansion" section). They undo the escaping in this
+  // order, so it is applied in the reverse one:
+  //   2. the filter graph: av_get_token with the separators [],; reads
+  //      the whole option string of a filter;
+  //   1. the filter options: av_get_token with the separator : reads each
+  //      option value;
+  //   0. drawtext's text expansion (expansion=normal, the default).
+  // av_get_token (ffmpeg-utils, "Quoting and escaping") keeps anything
+  // between '' literally, takes the character after a \ literally, and
+  // trims unescaped leading and trailing whitespace. The graph reaches
+  // the parser byte for byte whether it is passed inline, in a
+  // -/filter_complex file or in a -filter_complex_script file. On mobile
+  // it goes through FFmpegKit's command tokenizer first; see
+  // [filterGraphQuote].
+
+  static bool _isFfmpegWhitespace(int c) =>
+      c == 0x20 || c == 0x0A || c == 0x09 || c == 0x0D;
+
+  /// Level 0: escapes [text] for drawtext's text expansion, where a `\`
+  /// makes the next character literal and a `%` starts a `%{...}` sequence
+  /// (a lone `%` fails the encode with "Stray %"). Both are written with
+  /// a `\` in front, so the text is drawn verbatim.
+  @visibleForTesting
+  static String drawtextExpansionEscape(String text) =>
+      text.replaceAllMapped(RegExp(r'[\\%]'), (m) => '\\${m[0]}');
+
+  /// Level 1: escapes [value] as one filter option value. `\`, `'` and `:`
+  /// (the option separator) get a `\` in front, and so does leading and
+  /// trailing whitespace, which would otherwise be trimmed.
+  @visibleForTesting
+  static String filterOptionEscape(String value) {
+    var start = 0;
+    var end = value.length;
+    while (start < end && _isFfmpegWhitespace(value.codeUnitAt(start))) {
+      start++;
+    }
+    while (end > start && _isFfmpegWhitespace(value.codeUnitAt(end - 1))) {
+      end--;
+    }
+    final out = StringBuffer();
+    for (var i = 0; i < value.length; i++) {
+      final c = value.codeUnitAt(i);
+      if (i < start ||
+          i >= end ||
+          c == 0x5C /* \ */ ||
+          c == 0x27 /* ' */ ||
+          c == 0x3A /* : */ ) {
+        out.write(r'\');
+      }
+      out.writeCharCode(c);
+    }
+    return out.toString();
+  }
+
+  /// Level 2: quotes [value] for the filter graph. Inside `'...'` every
+  /// character is literal, `[],;` and `\` included. A `'` cannot be quoted,
+  /// so it closes the quote, is written as `\'` and the quote reopens.
+  ///
+  /// A `"` is written the same way, as `'\"'`. The graph means the same
+  /// to ffmpeg, and on mobile, where the whole command is one string that
+  /// FFmpegKit's tokenizer splits, the graph sits inside `"..."`: that
+  /// tokenizer drops a `"` unless a `\` precedes it, and changes nothing
+  /// else inside double quotes. So no character of the graph is lost there.
+  @visibleForTesting
+  static String filterGraphQuote(String value) {
+    final quoted = value.replaceAll("'", r"'\''").replaceAll('"', r"""'\"'""");
+    return "'$quoted'";
+  }
+
+  /// The drawtext `text` value that draws [text] exactly as given.
+  /// NUL characters are dropped: ffmpeg reads the graph as a C string.
+  @visibleForTesting
+  static String drawtextTextValue(String text) => filterGraphQuote(
+    filterOptionEscape(drawtextExpansionEscape(text.replaceAll('\u0000', ''))),
+  );
+
+  /// The drawtext `fontfile` value for [fontPath]. Windows backslashes
+  /// become `/`, which Windows accepts as well. The font path is not
+  /// subject to text expansion.
+  @visibleForTesting
+  static String drawtextFontFileValue(String fontPath) =>
+      filterGraphQuote(filterOptionEscape(fontPath.replaceAll(r'\', '/')));
+
   /// Builds the date stamp's chained drawtext filters, one per date range,
   /// starting from [inputLabel]. Returns the graph and its output label.
   @visibleForTesting
@@ -378,14 +465,7 @@ class VideoUtils {
     required int fps,
     required String inputLabel,
   }) {
-    // Escape font path for FFmpeg filter option parsing:
-    // 1. Convert Windows backslashes to forward slashes
-    // 2. Escape colons with \: (colon is FFmpeg's filter option separator)
-    // 3. Escape single quotes
-    // In Dart: '\\:' produces the string \: which FFmpeg interprets as literal colon.
-    final escapedFontPath = fontFilePath
-        .replaceAll('\\', '/')
-        .replaceAll(':', '\\:');
+    final fontOption = drawtextFontFileValue(fontFilePath);
 
     // Build chained drawtext filters: one per date range with enable expressions.
     // Each drawtext renders text for its time window. This uses zero extra inputs
@@ -401,19 +481,11 @@ class VideoUtils {
         fps: fps,
       );
 
-      // Escape the date text for FFmpeg filter option parsing.
-      // Colons, single quotes, backslashes, and semicolons must be escaped.
-      final escapedText = range.date
-          .replaceAll('\\', '\\\\\\\\')
-          .replaceAll("'", "'\\\\\\''")
-          .replaceAll(':', '\\\\:')
-          .replaceAll(';', '\\\\;');
-
       final nextLabel = 'dt$i';
       filterParts.add(
         '[$currentLabel]drawtext='
-        "fontfile='$escapedFontPath'"
-        ":text='$escapedText'"
+        'fontfile=$fontOption'
+        ':text=${drawtextTextValue(range.date)}'
         ':fontsize=$fontSize'
         ':fontcolor=white'
         ':shadowcolor=black@0.54'
