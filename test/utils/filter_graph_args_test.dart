@@ -227,7 +227,7 @@ void main() {
         ":text='Jan 01, 2024'$common"
         ":enable='gte(t\\,0.000000)*lt(t\\,0.999999)'[dt0];"
         "[dt0]drawtext=fontfile='C\\:/Users/Zoë/Temp/font.ttf'"
-        ":text='It'\\\\\\''s 12\\\\:30\\\\; a\\\\\\\\b'$common"
+        ":text='It\\'\\''s 12\\:30; a\\\\\\\\b'$common"
         ":enable='gte(t\\,0.999999)*lt(t\\,1.499999)'[dt1]",
       );
     });
