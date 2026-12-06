@@ -60,6 +60,7 @@ class _Fixture {
     endpoint: UpdateEndpoint.fromOverride(''),
     fetch: (_) => fetch.future,
     isAppBusy: () => busy,
+    otherCopyRunning: () async => false,
     openUrl: (u) async {
       opened.add(u);
       return true;
