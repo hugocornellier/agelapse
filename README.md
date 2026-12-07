@@ -38,35 +38,31 @@ AgeLapse takes a raw photo, detects a set of landmarks on the person (eyes for f
 
 ## What's New / Changelog
 
-### v2.8.0 (unreleased)
+### v2.8.0 (December 2026)
 
 #### New Features
-- In-app updates on desktop. When a newer release exists, a slim bar at the bottom of the window says so.
-  - "Update and relaunch" downloads the release, checks its SHA-256, installs it and reopens the app (Windows installer, Linux .deb and Linux .tar.gz bundle). On macOS and other kinds of install, "Download" opens the release page instead.
-  - The bar can be dismissed, which hides that version for good, and Settings > Advanced > "Check for updates" turns the check off.
-  - The check is one request to GitHub after the window is up. Nothing about you or your computer is sent, and a computer with no connection starts exactly as before, with no message. The Mac App Store, Flathub, iOS and Android builds never check.
-- Daily reminders now skip days you've already taken your photo. Once a photo dated today is in, taken in the app or imported, today's reminder is skipped and the next one comes tomorrow. Deleting that photo before the reminder time brings today's reminder back.
+- **In-app updates on desktop.** When a new version is out, a small bar at the bottom of the window lets you know. On Windows and Linux (.deb and .tar.gz) one click updates and reopens the app; other installs get a download link. You can dismiss the bar or turn the check off in Settings > Advanced. Nothing about you is sent, and the app works the same with no internet.
+- **Smarter daily reminders.** No reminder on days you've already taken your photo.
 
 #### Improvements
-- Detection engine update: face, pose, hand, cat and dog detection now share flutter_litert 3.9.0 (one runtime for every detector) with the animal_detection 4.1.0 species classifier behind cat and dog.
-  - Cat and dog stabilization only keeps detections the species classifier agrees are a cat or a dog. Other animals the body detector finds are skipped instead of being stabilized as if they were the pet.
-- Date Stamp no longer slows down as a project grows. A video with thousands of dated photos used to take minutes to compile, or crash; 5,000 dates now compile in seconds on Windows, macOS and Linux, with the same picture as before.
-- Builds with Xcode 27 (iOS 15.5 and macOS 12 deployment targets) on Flutter 3.47.5.
+- Date Stamp is fast on big projects. Videos with thousands of photos now compile in seconds instead of minutes.
+- Cat and dog stabilization ignores other animals in the photo.
+- Updated detection engine for faces, poses, hands, cats and dogs.
 
 #### Bug Fixes
-- Fix the video compile failing with Date Stamp on once a project had more than about 100 dated photos on Windows, or about 450 on Linux (#76). Progress went back to 0% with no message. A failed compile now also shows an error instead of failing silently.
-- Fix Date Stamp failing on Windows when the user folder name has an accent or non-Latin letters.
-- Fix a custom Date Stamp format with a time (such as `HH:mm`) breaking the video compile or drawing the wrong text.
-- Fix zip files being rejected on import ("No supported image files found") since 2.5.0. A picked or dropped `.zip` is extracted and its photos imported again.
-- Daily reminders stopped working after the first launch: changing the reminder time or turning reminders back on silently failed in every launch after the one that created the project, and reminders never worked at all on devices reporting a legacy time zone name such as `Asia/Calcutta`. Reminders are now checked and rescheduled on every launch (so a reminder that was lost comes back after updating, without touching settings), turning reminders on restores them for every project, the Notifications settings show when the next reminder is due or why none can be shown, and a device that refuses exact alarms gets an inexact reminder instead of none.
-- Fix reminders on iOS being dropped when they arrived while AgeLapse was open. They now show like any other notification.
-- Fix HEIC photos (and any photo whose file name ends in an upper-case extension such as `.HEIC` or `.JPG`) importing with a thumbnail but then showing a black preview, failing to stabilize and reporting "Could not load photo file" on Linux (#41). The raw file was saved with the picked file's extension case while its record used lower case, which only a case-sensitive file system tells apart (Linux, Android and iOS; macOS and Windows were never affected). Photos an earlier version left in that state are renamed on the next launch and stabilized.
-- Fix date stamps showing the previous photo's date on some frames (at the default 14 FPS, 8 photos out of every 20 were affected).
-- Fix photos being repeated or skipped in videos compiled above 25 FPS, and uneven pacing below 10 FPS. Every photo now gets the same number of frames and the video is exactly photos / FPS long.
-- Fix the automatic framerate locking itself in after the first compile (often at 3 FPS from a two-photo project) instead of adjusting as photos are added.
-- The Framerate setting's help text now says what the setting does: photos shown per second, so higher is faster and shorter, not smoother and larger.
-- Fix the app crashing on every launch when a photo or a video compile crashed it. AgeLapse resumes unfinished stabilization and compiles on launch, so a crash used to repeat each time it was opened. Now, if the app closes twice while stabilizing the same photo, that photo is marked as failed (manual stabilization still works) and the rest carry on. If it closes during two compiles in a row, auto-compile pauses for that project until a compile finishes or the app is updated, and the video page explains why and still offers Compile Video.
-- Fix importing a few hundred photos at once on Android getting the app killed part way through stabilization, left showing "stabilizing" with little progress (#15). Two Android-only faults lined up: the face embedding saved for the project was read back with a few extra values, so matching the right face in any photo with more than one face failed every time (stabilization quietly fell back to a face picked without matching), and each of those failures threw away a face detector without shutting it down, leaking its isolate and models (about 150 MB) until the system killed the app after one to two hundred photos. Embeddings are now read back exactly, face matching works on Android, and a detector that fails is shut down before a new one starts, so memory stays flat through a large import.
+- Videos failing to compile with Date Stamp on in larger projects (#76). A failed compile now shows an error instead of quietly starting over.
+- Date Stamp failing on Windows when your user folder name has accents or non-Latin letters.
+- Date Stamp formats that include a time (like `HH:mm`) breaking the video.
+- Date stamps showing the previous photo's date on some frames.
+- Zip files being rejected on import.
+- Compiled videos playing black until the last few seconds.
+- Daily reminders that stopped working after the first launch (#36), and iOS reminders not showing while the app was open.
+- Hand-picked faces and manual edits being lost when photos were stabilized again (#35).
+- HEIC photos showing a black preview and failing to stabilize on Linux (#41).
+- Photos repeated or skipped in fast videos, uneven pacing in slow ones, and the automatic framerate getting stuck.
+- The app crashing on every launch after one photo or video crashed it.
+- Large imports on Android closing the app partway through (#15).
+- Export file names changing with the system language (#68).
 
 ### v2.7.0 (August 2026)
 
