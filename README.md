@@ -38,7 +38,7 @@ AgeLapse takes a raw photo, detects a set of landmarks on the person (eyes for f
 
 ## What's New / Changelog
 
-### v2.8.0 (unreleased)
+### v2.8.0 (December 2026)
 
 #### New Features
 - **In-app updates on desktop.** When a new version is out, a small bar at the bottom of the window lets you know. On Windows and Linux (.deb and .tar.gz) one click updates and reopens the app; other installs get a download link. You can dismiss the bar or turn the check off in Settings > Advanced. Nothing about you is sent, and the app works the same with no internet.
