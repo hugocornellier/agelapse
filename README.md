@@ -41,14 +41,23 @@ AgeLapse takes a raw photo, detects a set of landmarks on the person (eyes for f
 ### v2.8.0 (unreleased)
 
 #### New Features
+- In-app updates on desktop. When a newer release exists, a slim bar at the bottom of the window says so.
+  - "Update and relaunch" downloads the release, checks its SHA-256, installs it and reopens the app (Windows installer, Linux .deb and Linux .tar.gz bundle). On macOS and other kinds of install, "Download" opens the release page instead.
+  - The bar can be dismissed, which hides that version for good, and Settings > Advanced > "Check for updates" turns the check off.
+  - The check is one request to GitHub after the window is up. Nothing about you or your computer is sent, and a computer with no connection starts exactly as before, with no message. The Mac App Store, Flathub, iOS and Android builds never check.
 - Daily reminders now skip days you've already taken your photo. Once a photo dated today is in, taken in the app or imported, today's reminder is skipped and the next one comes tomorrow. Deleting that photo before the reminder time brings today's reminder back.
 
 #### Improvements
 - Detection engine update: face, pose, hand, cat and dog detection now share flutter_litert 3.9.0 (one runtime for every detector) with the animal_detection 4.1.0 species classifier behind cat and dog.
   - Cat and dog stabilization only keeps detections the species classifier agrees are a cat or a dog. Other animals the body detector finds are skipped instead of being stabilized as if they were the pet.
+- Date Stamp no longer slows down as a project grows. A video with thousands of dated photos used to take minutes to compile, or crash; 5,000 dates now compile in seconds on Windows, macOS and Linux, with the same picture as before.
 - Builds with Xcode 27 (iOS 15.5 and macOS 12 deployment targets) on Flutter 3.47.5.
 
 #### Bug Fixes
+- Fix the video compile failing with Date Stamp on once a project had more than about 100 dated photos on Windows, or about 450 on Linux (#76). Progress went back to 0% with no message. A failed compile now also shows an error instead of failing silently.
+- Fix Date Stamp failing on Windows when the user folder name has an accent or non-Latin letters.
+- Fix a custom Date Stamp format with a time (such as `HH:mm`) breaking the video compile or drawing the wrong text.
+- Fix zip files being rejected on import ("No supported image files found") since 2.5.0. A picked or dropped `.zip` is extracted and its photos imported again.
 - Daily reminders stopped working after the first launch: changing the reminder time or turning reminders back on silently failed in every launch after the one that created the project, and reminders never worked at all on devices reporting a legacy time zone name such as `Asia/Calcutta`. Reminders are now checked and rescheduled on every launch (so a reminder that was lost comes back after updating, without touching settings), turning reminders on restores them for every project, the Notifications settings show when the next reminder is due or why none can be shown, and a device that refuses exact alarms gets an inexact reminder instead of none.
 - Fix reminders on iOS being dropped when they arrived while AgeLapse was open. They now show like any other notification.
 - Fix HEIC photos (and any photo whose file name ends in an upper-case extension such as `.HEIC` or `.JPG`) importing with a thumbnail but then showing a black preview, failing to stabilize and reporting "Could not load photo file" on Linux (#41). The raw file was saved with the picked file's extension case while its record used lower case, which only a case-sensitive file system tells apart (Linux, Android and iOS; macOS and Windows were never affected). Photos an earlier version left in that state are renamed on the next launch and stabilized.
