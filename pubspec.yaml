@@ -2,7 +2,7 @@ name: agelapse
 description: A powerful tool for creating stabilized aging timelapses.
 publish_to: 'none'
 
-version: 2.8.0+48
+version: 2.8.0+50
 
 environment:
   sdk: ">=3.12.0 <4.0.0"
@@ -110,14 +110,17 @@ dev_dependencies:
 
 # dartcv4 builds OpenCV from a CMake hook and only honours these user-defines
 # from the root package (a dependency cannot supply them). Xcode 27 rejects
-# Apple deployment targets below iOS 15 / macOS 12, so they must match the
-# Runner projects (ios/Runner: 15.5, macos/Runner: 12.0). Quoted on purpose:
-# YAML would parse a bare 12.0 as a number and dartcv4 re-renders it anyway.
+# Apple deployment targets below iOS 15 / macOS 12. iOS must equal the
+# MinimumOSVersion Flutter writes into native-asset framework Info.plists
+# (targetIOSVersion, 15.0 in Flutter 3.47), not the Runner's 15.5: a binary
+# built for a newer iOS than its Info.plist claims fails App Store processing
+# with ITMS-90208. macOS matches macos/Runner (12.0). Quoted on purpose: YAML
+# would parse a bare 12.0 as a number and dartcv4 re-renders it anyway.
 hooks:
   user_defines:
     dartcv4:
       ios:
-        deployment_target: '15.5'
+        deployment_target: '15.0'
       macos:
         deployment_target: '12.0'
 
