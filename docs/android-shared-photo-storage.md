@@ -140,6 +140,10 @@ minSdk is 28.
   `MediaScannerConnection.scanFile`. Shared mode on API 29 needs that grant:
   turning it on (or a new project with the default on, or the C prompt) asks for
   it. If it is refused, the project stays internal and the user is told why.
+  `camera_android_camerax` declares `WRITE_EXTERNAL_STORAGE` with
+  `maxSdkVersion=28`, which the merger kept, so Android 10 never granted it and
+  every write failed. The app manifest overrides it to 29 with
+  `tools:replace="android:maxSdkVersion"` (API 28 and 30+ unchanged).
   `RecoverableSecurityException` is not used: with legacy storage there is
   nothing to recover from, and without it Dart could not read the files by path.
 - **API 30+ (Android 11+)**: `requestLegacyExternalStorage` is ignored. Writes go
@@ -221,6 +225,9 @@ prefers the target location).
 When every photo is processed the mode is set to the target and the journal is
 deleted. Photos that failed stay where they were and are still found; the
 result dialog lists them with a Retry (the migration is idempotent).
+If every photo failed and none was moved (counting photos an earlier, resumed
+run already moved), the mode is NOT changed: the journal is deleted and the
+dialog "Photos not moved" says nothing changed and the photos still work.
 
 Journal:
 
@@ -569,7 +576,8 @@ already handles a missing or unreadable file.
   If the user keeps the missing entry, the new name is a fingerprint duplicate
   of it and is skipped, then ignored.
 - "Keep" in the missing-photos dialog also adds the names to
-  `photo_storage_ignored`, so the same photos are not reported again.
+  `photo_storage_ignored`, so the same photos are not reported again (the
+  scan skips a missing name that is in that list; checked on API 29).
 - The scan is skipped while an import or other `UserDataJobs` job runs (the
   consent screen of an import resumes the app mid-import).
 
