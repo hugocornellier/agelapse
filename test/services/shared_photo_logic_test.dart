@@ -751,4 +751,26 @@ void main() {
       },
     );
   });
+
+  group('TrashQueue', () {
+    test('each queued photo keeps its own project', () {
+      final q = TrashQueue()
+        ..add('/p/A/1.jpg', projectId: 1, internal: '/i/1/1.jpg')
+        ..add('/p/B/2.jpg', projectId: 2, internal: '/i/2/2.jpg');
+      final drained = q.drain();
+      expect(
+        [for (final e in drained) (e.path, e.projectId, e.internal)],
+        [('/p/A/1.jpg', 1, '/i/1/1.jpg'), ('/p/B/2.jpg', 2, '/i/2/2.jpg')],
+      );
+      expect(q.isEmpty, isTrue);
+      expect(q.drain(), isEmpty);
+    });
+
+    test('the same path queued twice is flushed once', () {
+      final q = TrashQueue()
+        ..add('/p/A/1.jpg', projectId: 1, internal: '/i/1/1.jpg')
+        ..add('/p/A/1.jpg', projectId: 1, internal: '/i/1/1.jpg');
+      expect(q.drain(), hasLength(1));
+    });
+  });
 }

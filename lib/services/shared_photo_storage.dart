@@ -991,8 +991,9 @@ class SharedPhotoStorage {
 
   // ------------------------------------------------------------ delete
 
-  final List<String> _pendingTrashDeletes = [];
-  final Map<String, String> _pendingTrashInternal = {};
+  /// Trashed photos waiting for the consent dialog, by shared path. Each
+  /// keeps its own project: deletes in two projects can share one dialog.
+  final TrashQueue _trashQueue = TrashQueue();
 
   /// Called when a photo goes to Recently Deleted: its source leaves the
   /// gallery and is kept in app storage while in the trash. Files AgeLapse
@@ -1021,13 +1022,12 @@ class SharedPhotoStorage {
     if (r.deleted.contains(rawPath)) {
       _noteInternal(projectId, name);
     } else {
-      _pendingTrashDeletes.add(rawPath);
-      _pendingTrashInternal[rawPath] = internal;
+      _trashQueue.add(rawPath, projectId: projectId, internal: internal);
       // Several deletes in a row share one consent dialog.
       _trashFlushTimer?.cancel();
       _trashFlushTimer = Timer(
         const Duration(milliseconds: 800),
-        () => flushTrashMoves(projectId),
+        flushTrashMoves,
       );
     }
   }
@@ -1043,14 +1043,17 @@ class SharedPhotoStorage {
   /// then the system deletes the file anyway. So each shared file is checked
   /// after the dialog, and the internal copy is dropped only while the
   /// shared file is still there.
-  Future<void> flushTrashMoves(int projectId) async {
+  Future<void> flushTrashMoves() async {
     _trashFlushTimer?.cancel();
-    if (_pendingTrashDeletes.isEmpty) return;
-    final paths = List.of(_pendingTrashDeletes);
-    _pendingTrashDeletes.clear();
-    final r = await deleteShared(paths, consent: true);
-    for (final path in paths) {
-      final internal = _pendingTrashInternal.remove(path);
+    final pending = _trashQueue.drain();
+    if (pending.isEmpty) return;
+    final r = await deleteShared([
+      for (final e in pending) e.path,
+    ], consent: true);
+    for (final e in pending) {
+      final path = e.path;
+      final projectId = e.projectId;
+      final internal = e.internal;
       final stillThere = await File(path).exists();
       if (!stillThere != r.deleted.contains(path)) {
         LogService.instance.log(
@@ -1064,11 +1067,9 @@ class SharedPhotoStorage {
           _noteInternal(projectId, p.basename(path));
           break;
         case TrashFlushDecision.dropInternal:
-          if (internal != null) {
-            try {
-              await File(internal).delete();
-            } catch (_) {}
-          }
+          try {
+            await File(internal).delete();
+          } catch (_) {}
           break;
       }
     }

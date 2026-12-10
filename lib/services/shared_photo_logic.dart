@@ -719,3 +719,33 @@ enum TrashFlushDecision { keepInternal, dropInternal }
 TrashFlushDecision decideTrashFlush({required bool stillThere}) => stillThere
     ? TrashFlushDecision.dropInternal
     : TrashFlushDecision.keepInternal;
+
+/// A trashed photo whose gallery file waits for the consent dialog.
+class PendingTrash {
+  final String path;
+  final int projectId;
+
+  /// Its copy in app storage.
+  final String internal;
+
+  const PendingTrash(this.path, this.projectId, this.internal);
+}
+
+/// Trashed photos collected for one consent dialog. Each entry keeps the
+/// project it came from, so a dialog that covers deletes in two projects
+/// updates each one's own state.
+class TrashQueue {
+  final Map<String, PendingTrash> _byPath = {};
+
+  void add(String path, {required int projectId, required String internal}) =>
+      _byPath[path] = PendingTrash(path, projectId, internal);
+
+  bool get isEmpty => _byPath.isEmpty;
+
+  /// Everything queued, in order, and an empty queue.
+  List<PendingTrash> drain() {
+    final out = _byPath.values.toList();
+    _byPath.clear();
+    return out;
+  }
+}
