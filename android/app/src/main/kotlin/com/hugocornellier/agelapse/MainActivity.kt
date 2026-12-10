@@ -7,6 +7,7 @@ import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
+import android.media.ExifInterface
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -24,6 +25,9 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileInputStream
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -261,6 +265,60 @@ class MainActivity : FlutterActivity() {
             scan(listOf(file.absolutePath))
         }
     }
+
+    /**
+     * API 30+: after a move or rename through MediaStore, a photo whose row
+     * has DATE_TAKEN NULL but whose file carries an EXIF date gets rescanned,
+     * so the provider fills DATE_TAKEN from that EXIF date again.
+     *
+     * Only the scanner can set it: MediaProvider ignores DATE_TAKEN in an
+     * app's update on API 30+ (it logs "Ignoring mutation of datetaken").
+     * A photo without an EXIF date keeps DATE_TAKEN NULL, as it had before
+     * the move, and galleries sort it by its modified time, which a move or
+     * rename keeps.
+     */
+    private fun ensureDateTaken(uri: Uri) {
+        if (!useMediaStore()) return
+        runCatching {
+            val row = contentResolver.query(
+                uri,
+                arrayOf(
+                    MediaStore.Images.ImageColumns.DATE_TAKEN,
+                    MediaStore.MediaColumns.DATA,
+                ),
+                null,
+                null,
+                null,
+            )?.use { c ->
+                if (!c.moveToFirst()) null
+                else Pair(if (c.isNull(0)) null else c.getLong(0), c.getString(1))
+            } ?: return
+            val (current, path) = row
+            if (current != null && current > 0) return
+            if (path == null || exifDateTakenMs(uri) == null) return
+            scan(listOf(path))
+        }
+    }
+
+    /** EXIF DateTimeOriginal (or DateTime) in epoch ms, or null. */
+    private fun exifDateTakenMs(uri: Uri): Long? = runCatching {
+        contentResolver.openInputStream(uri)?.use { input ->
+            val exif = ExifInterface(input)
+            val raw = exif.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                ?: exif.getAttribute(ExifInterface.TAG_DATETIME)
+                ?: return@use null
+            val offset = exif.getAttribute("OffsetTimeOriginal")
+                ?: exif.getAttribute("OffsetTime")
+            val format = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US)
+            format.timeZone = if (offset != null && Regex("[+-]\\d{2}:\\d{2}").matches(offset)) {
+                TimeZone.getTimeZone("GMT$offset")
+            } else {
+                TimeZone.getDefault()
+            }
+            format.isLenient = false
+            format.parse(raw.trim())?.time?.takeIf { it > 0 }
+        }
+    }.getOrNull()
 
     private fun copyInMediaStore(
         src: String,
@@ -578,6 +636,7 @@ class MainActivity : FlutterActivity() {
                 runCatching { contentResolver.update(uri, back, null, null) }
                 return false
             }
+            ensureDateTaken(uri)
             moved[p] = dst.absolutePath
             return true
         }
@@ -637,12 +696,15 @@ class MainActivity : FlutterActivity() {
             contentResolver.update(uri, values, null, null)
             return dst.exists()
         }
-        return try {
-            if (attempt()) dst.absolutePath else null
+        val done = try {
+            attempt()
         } catch (e: SecurityException) {
-            val ok = askConsent(MediaStore.createWriteRequest(contentResolver, listOf(uri)))
-            if (ok && runCatching { attempt() }.getOrDefault(false)) dst.absolutePath else null
+            askConsent(MediaStore.createWriteRequest(contentResolver, listOf(uri)))
+            runCatching { attempt() }.getOrDefault(false)
         }
+        if (!done) return null
+        ensureDateTaken(uri)
+        return dst.absolutePath
     }
 
     // ---------------------------------------------------------------- listing
@@ -954,6 +1016,7 @@ class MainActivity : FlutterActivity() {
             runCatching { contentResolver.update(uri, back, null, null) }
             return mapOf("error" to "name_in_use")
         }
+        ensureDateTaken(uri)
         return mapOf("path" to dst.absolutePath)
     }
 
