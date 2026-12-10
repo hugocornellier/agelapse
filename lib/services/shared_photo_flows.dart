@@ -728,8 +728,11 @@ class SharedPhotoFlows {
     } else if (prep.recentCopies > 0 && !prep.consentDenied) {
       _snack(
         context,
-        'Copied ${prep.recentCopies} recent photos instead of moving them, '
-        'so your backup app can save them first.',
+        prep.recentCopies == 1
+            ? 'Copied 1 recent photo instead of moving it, so your backup '
+                  'app can save it first.'
+            : 'Copied ${prep.recentCopies} recent photos instead of moving '
+                  'them, so your backup app can save them first.',
         duration: const Duration(seconds: 6),
       );
     }
