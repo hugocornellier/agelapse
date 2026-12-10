@@ -689,3 +689,20 @@ List<String> notConfirmedOwned(
   for (final n in names)
     if (owners[n] != true) n,
 ];
+
+/// Whether moving [sharedNames] out of a shared folder (to app storage, or
+/// to the folder of a new name) needs more read access than [access]. A
+/// photo another app owns is invisible without full access and would be
+/// taken for missing and dropped. Photos confirmed owned are always visible
+/// through MediaStore; Android 10 (no MediaStore writes) sees nothing
+/// without the storage permission.
+bool moveNeedsReadAccess({
+  required List<String> sharedNames,
+  required Map<String, bool> owners,
+  required ReadAccess access,
+  required bool usesMediaStore,
+}) {
+  if (sharedNames.isEmpty || access == ReadAccess.full) return false;
+  if (!usesMediaStore) return true;
+  return notConfirmedOwned(sharedNames, owners).isNotEmpty;
+}

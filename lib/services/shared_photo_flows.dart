@@ -133,6 +133,10 @@ class SharedPhotoFlows {
       return false;
     }
     if (!await ensureWriteAccess(context)) return false;
+    if (!shared && !await ensureReadAccessToMove(projectId)) {
+      if (context.mounted) await _showNoReadAccess(context, projectId);
+      return false;
+    }
     if (!context.mounted) return false;
     final outcome = await _runMigration(
       context,
@@ -215,6 +219,38 @@ class SharedPhotoFlows {
     );
   }
 
+  /// Before moving a project's photos out of its shared folder: asks for the
+  /// read access the move needs (photos of other apps are invisible
+  /// without it), and on Android 14 "Select photos" for full access. True
+  /// when the move can see every photo.
+  static Future<bool> ensureReadAccessToMove(int projectId) async {
+    if (!await _s.needsReadAccessToMove(projectId)) return true;
+    await _requestReadAccess();
+    if (await _s.readAccess() == ReadAccess.partial) {
+      await _s.requestFullPhotoAccess();
+    }
+    return !await _s.needsReadAccessToMove(projectId);
+  }
+
+  static Future<void> _showNoReadAccess(
+    BuildContext context,
+    int projectId,
+  ) async {
+    final where = SharedPhotoStorage.displayPath(await _s.folderOf(projectId));
+    if (!context.mounted) return;
+    await showStyledInfoDialog(
+      context,
+      _noReadAccessText(where),
+      title: 'Photos not moved',
+    );
+  }
+
+  static String _noReadAccessText(String where) =>
+      'Some photos in $where belong to your gallery app, and AgeLapse can '
+      'only see them with access to all your photos. Nothing was moved and '
+      'no photo was removed. Allow AgeLapse to access all photos in Android '
+      'settings, then try again.';
+
   /// Shows what happened. Returns true for a complete migration.
   static Future<bool> _reportOutcome(
     BuildContext context,
@@ -222,6 +258,10 @@ class SharedPhotoFlows {
     MigrationOutcome o,
     bool toShared,
   ) async {
+    if (!o.started && o.blockedReason == 'no_read_access') {
+      await _showNoReadAccess(context, projectId);
+      return false;
+    }
     if (!o.started) {
       final msg = switch (o.blockedReason) {
         'no_space' =>
@@ -351,6 +391,7 @@ class SharedPhotoFlows {
     var changed = false;
     try {
       if (await _s.hasPendingMigration(projectId)) {
+        await ensureReadAccessToMove(projectId);
         if (!context.mounted) return changed;
         final o = await _runMigration(
           context,
@@ -1078,27 +1119,39 @@ class SharedPhotoFlows {
       // The folder keeps its old name until the next rename; nothing breaks.
       return;
     }
-    final o = await _runMigration(
+    Future<MigrationOutcome?> run() => _runMigration(
       context,
       projectId,
       title: 'Renaming the photo folder',
       run: (onProgress, _) =>
           _s.onProjectRenamed(projectId, newName, onProgress: onProgress),
     );
+    var o = await run();
+    if (o != null &&
+        !o.started &&
+        o.blockedReason == 'no_read_access' &&
+        await ensureReadAccessToMove(projectId) &&
+        context.mounted) {
+      o = await run();
+    }
     if (o != null &&
         context.mounted &&
         (!o.started || o.result.failed.isNotEmpty)) {
-      showStyledInfoDialog(
-        context,
-        o.blockedReason == 'no_access'
-            ? 'Android did not allow AgeLapse to move the photos, so the '
-                  'folder in Pictures/AgeLapse keeps its old name. The project '
-                  'still works.'
-            : 'Some photos stay in the old folder in Pictures/AgeLapse. The '
-                  'project still finds them, and AgeLapse tries again the next '
-                  'time you open it.',
-        title: 'Folder not renamed',
-      );
+      showStyledInfoDialog(context, switch (o.blockedReason) {
+        'no_access' =>
+          'Android did not allow AgeLapse to move the photos, so the '
+              'folder in Pictures/AgeLapse keeps its old name. The project '
+              'still works.',
+        'no_read_access' =>
+          'Some photos in Pictures/AgeLapse belong to your gallery app, '
+              'and AgeLapse can only see them with access to all your '
+              'photos, so the folder keeps its old name. The project still '
+              'works.',
+        _ =>
+          'Some photos stay in the old folder in Pictures/AgeLapse. The '
+              'project still finds them, and AgeLapse tries again the next '
+              'time you open it.',
+      }, title: 'Folder not renamed');
     }
   }
 

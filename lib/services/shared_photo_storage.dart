@@ -1222,6 +1222,32 @@ class SharedPhotoStorage {
 
   // ------------------------------------------------------------ migration
 
+  /// Whether moving this project's photos out of its shared folder (to app
+  /// storage, or to the folder of a new name) needs read access AgeLapse
+  /// does not have. Without full read access a photo another app owns (moved
+  /// in from the gallery, any photo after a reinstall) is invisible, and the
+  /// move would take it for missing and drop it. Photos confirmed owned by
+  /// AgeLapse are always visible. Android 10 sees nothing without the
+  /// storage permission.
+  Future<bool> needsReadAccessToMove(int projectId) async {
+    if (!isSupported) return false;
+    final s = await _state(projectId);
+    if (s.folder.isEmpty) return false;
+    final files = await DB.instance.getAllPhotoFilesIncludingDeleted(projectId);
+    final names = [
+      for (final f in files)
+        if (!s.internalNames.contains('${f['timestamp']}${f['fileExtension']}'))
+          '${f['timestamp']}${f['fileExtension']}',
+    ];
+    if (names.isEmpty) return false;
+    return moveNeedsReadAccess(
+      sharedNames: names,
+      owners: s.sharedOwned,
+      access: await readAccess(),
+      usesMediaStore: usesMediaStore,
+    );
+  }
+
   /// Why a migration cannot start now, or null. [busy] is the caller's view
   /// of other jobs (import, export, sync, compile).
   Future<MigrationOutcome?> _preflight(
@@ -1229,6 +1255,10 @@ class SharedPhotoStorage {
     MigrationDirection direction,
     String folder,
   ) async {
+    if (direction != MigrationDirection.toShared &&
+        await needsReadAccessToMove(projectId)) {
+      return MigrationOutcome.blocked('no_read_access');
+    }
     final files = await DB.instance.getAllPhotoFilesIncludingDeleted(projectId);
     var largest = 0;
     var nonOwned = 0;
@@ -1365,6 +1395,12 @@ class SharedPhotoStorage {
     _migrating.add(projectId);
     try {
       await reload(projectId);
+      if (journal.header.direction != MigrationDirection.toShared &&
+          await needsReadAccessToMove(projectId)) {
+        // Invisible sources would be journaled missing and dropped. The
+        // journal stays, so the move goes on once access is back.
+        return MigrationOutcome.blocked('no_read_access');
+      }
       return await _run(
         projectId,
         journal,

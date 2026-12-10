@@ -645,4 +645,78 @@ void main() {
       expect(scanAccessLimited(ReadAccess.none), isTrue);
     });
   });
+
+  group('moveNeedsReadAccess', () {
+    const owners = {'1.jpg': true, '2.jpg': false};
+
+    test('full access never needs more', () {
+      expect(
+        moveNeedsReadAccess(
+          sharedNames: const ['1.jpg', '2.jpg', '3.jpg'],
+          owners: owners,
+          access: ReadAccess.full,
+          usesMediaStore: true,
+        ),
+        isFalse,
+      );
+    });
+
+    test('only owned photos: no access needed', () {
+      for (final access in ReadAccess.values) {
+        expect(
+          moveNeedsReadAccess(
+            sharedNames: const ['1.jpg'],
+            owners: owners,
+            access: access,
+            usesMediaStore: true,
+          ),
+          isFalse,
+        );
+      }
+    });
+
+    test('a not-owned or unknown photo needs full access', () {
+      for (final names in [
+        ['1.jpg', '2.jpg'],
+        ['1.jpg', '3.jpg'],
+      ]) {
+        for (final access in [ReadAccess.none, ReadAccess.partial]) {
+          expect(
+            moveNeedsReadAccess(
+              sharedNames: names,
+              owners: owners,
+              access: access,
+              usesMediaStore: true,
+            ),
+            isTrue,
+            reason: '$names $access',
+          );
+        }
+      }
+    });
+
+    test('Android 10 without the storage permission sees nothing', () {
+      expect(
+        moveNeedsReadAccess(
+          sharedNames: const ['1.jpg'],
+          owners: owners,
+          access: ReadAccess.none,
+          usesMediaStore: false,
+        ),
+        isTrue,
+      );
+    });
+
+    test('nothing in the folder: nothing to ask', () {
+      expect(
+        moveNeedsReadAccess(
+          sharedNames: const [],
+          owners: owners,
+          access: ReadAccess.none,
+          usesMediaStore: true,
+        ),
+        isFalse,
+      );
+    });
+  });
 }
