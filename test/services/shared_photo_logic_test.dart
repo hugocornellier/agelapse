@@ -151,6 +151,19 @@ void main() {
       expect(r.added, ['5.jpg']);
     });
 
+    test('a missing photo the user chose to keep is not reported again', () {
+      final r = scanFolder(
+        expected: const [
+          ExpectedPhoto('1.jpg', size: 10),
+          ExpectedPhoto('2.jpg', size: 20),
+        ],
+        folder: const [FolderFile('2.jpg', 20)],
+        ignored: const {'1.jpg'},
+      );
+      expect(r.missing, isEmpty);
+      expect(r.isEmpty, isTrue);
+    });
+
     test('partial access only reports owned files as missing', () {
       final r = scanFolder(
         expected: const [ExpectedPhoto('1.jpg'), ExpectedPhoto('2.jpg')],

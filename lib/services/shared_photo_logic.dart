@@ -205,6 +205,8 @@ FolderScanResult scanFolder({
     if (!e.expectShared || knownElsewhere.contains(e.name)) continue;
     final f = byName[e.name];
     if (f == null) {
+      // Kept on an earlier "missing" prompt: not reported again.
+      if (ignored.contains(e.name)) continue;
       if (partialAccess && !ownedNamesIfPartial.contains(e.name)) continue;
       missing.add(e.name);
     } else if (e.size != null && e.size! > 0 && f.size != e.size) {
