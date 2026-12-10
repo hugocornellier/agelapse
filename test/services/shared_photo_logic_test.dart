@@ -164,14 +164,67 @@ void main() {
       expect(r.isEmpty, isTrue);
     });
 
-    test('partial access only reports owned files as missing', () {
+    test('limited access only reports confirmed owned files as missing', () {
       final r = scanFolder(
         expected: const [ExpectedPhoto('1.jpg'), ExpectedPhoto('2.jpg')],
         folder: const [],
-        partialAccess: true,
-        ownedNamesIfPartial: const {'2.jpg'},
+        limitedAccess: true,
+        confirmedOwned: const {'2.jpg'},
       );
       expect(r.missing, ['2.jpg']);
+    });
+
+    test('Select photos: a not-owned photo dropped from the selection is not '
+        'missing after a reload', () {
+      // Owners as persisted at import: 1.jpg moved in from the gallery
+      // (owned by the gallery app), 2.jpg saved by AgeLapse.
+      const persisted = {'1.jpg': false, '2.jpg': true};
+      // After the user changes the selection, 1.jpg is invisible: the
+      // reload lists only 2.jpg.
+      const visible = [FolderFile('2.jpg', 20)];
+      final owners = mergeOwnership(persisted, visible);
+      expect(owners, {'1.jpg': false, '2.jpg': true});
+      final r = scanFolder(
+        expected: const [
+          ExpectedPhoto('1.jpg', size: 10),
+          ExpectedPhoto('2.jpg', size: 20),
+        ],
+        folder: visible,
+        limitedAccess: scanAccessLimited(ReadAccess.partial),
+        confirmedOwned: ownershipConfirmed(owners),
+      );
+      expect(r.missing, isEmpty);
+    });
+
+    test('unknown ownership counts as not owned under limited access', () {
+      final r = scanFolder(
+        expected: const [ExpectedPhoto('1.jpg'), ExpectedPhoto('2.jpg')],
+        folder: const [],
+        limitedAccess: true,
+        confirmedOwned: ownershipConfirmed(const {'2.jpg': true}),
+      );
+      expect(r.missing, ['2.jpg']);
+    });
+
+    test('an owned photo deleted elsewhere is still reported missing', () {
+      final owners = mergeOwnership(const {'1.jpg': true}, const []);
+      final r = scanFolder(
+        expected: const [ExpectedPhoto('1.jpg')],
+        folder: const [],
+        limitedAccess: true,
+        confirmedOwned: ownershipConfirmed(owners),
+      );
+      expect(r.missing, ['1.jpg']);
+    });
+
+    test('with full access every expected file that is gone is missing', () {
+      final r = scanFolder(
+        expected: const [ExpectedPhoto('1.jpg'), ExpectedPhoto('2.jpg')],
+        folder: const [],
+        limitedAccess: scanAccessLimited(ReadAccess.full),
+        confirmedOwned: const {},
+      );
+      expect(r.missing, ['1.jpg', '2.jpg']);
     });
 
     test('files known elsewhere are not missing', () {
@@ -534,6 +587,62 @@ void main() {
         isNull,
       );
       expect(matchRestorableFolder('Leo', const [], const []), isNull);
+    });
+  });
+
+  group('ownership', () {
+    test('round trips through JSON', () {
+      const owners = {'1.jpg': true, '2.jpg': false};
+      expect(decodeOwnership(encodeOwnership(owners)), owners);
+    });
+
+    test('broken or foreign content reads as nothing known', () {
+      expect(decodeOwnership(null), isEmpty);
+      expect(decodeOwnership(''), isEmpty);
+      expect(decodeOwnership('not json'), isEmpty);
+      expect(decodeOwnership('[1, 2]'), isEmpty);
+      // A sizes file read by mistake: no bool values, nothing known.
+      expect(decodeOwnership('{"1.jpg": 123}'), isEmpty);
+      expect(decodeOwnership('{"1.jpg": true, "2.jpg": 5}'), {'1.jpg': true});
+    });
+
+    test('a listing wins for what it shows and keeps the rest', () {
+      final merged = mergeOwnership(
+        const {'1.jpg': false, '2.jpg': false, '3.jpg': true},
+        const [FolderFile('2.jpg', 1, owned: true), FolderFile('4.jpg', 1)],
+      );
+      expect(merged, {
+        '1.jpg': false,
+        '2.jpg': true,
+        '3.jpg': true,
+        '4.jpg': true,
+      });
+    });
+
+    test('only true entries are confirmed owned', () {
+      expect(ownershipConfirmed(const {'1.jpg': true, '2.jpg': false}), {
+        '1.jpg',
+      });
+    });
+
+    test('names that need read access are the not confirmed owned ones', () {
+      expect(
+        notConfirmedOwned(
+          const ['1.jpg', '2.jpg', '3.jpg'],
+          const {'1.jpg': true, '2.jpg': false},
+        ),
+        ['2.jpg', '3.jpg'],
+      );
+    });
+
+    test('read access parses unknown values as none', () {
+      expect(ReadAccess.parse('full'), ReadAccess.full);
+      expect(ReadAccess.parse('partial'), ReadAccess.partial);
+      expect(ReadAccess.parse(null), ReadAccess.none);
+      expect(ReadAccess.parse('x'), ReadAccess.none);
+      expect(scanAccessLimited(ReadAccess.full), isFalse);
+      expect(scanAccessLimited(ReadAccess.partial), isTrue);
+      expect(scanAccessLimited(ReadAccess.none), isTrue);
     });
   });
 }

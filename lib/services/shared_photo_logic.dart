@@ -3,6 +3,8 @@
 /// rule here is unit tested on its own.
 library;
 
+import 'dart:convert';
+
 import '../utils/photo_folder_name.dart';
 
 /// Where a project's source photo file lives.
@@ -186,17 +188,20 @@ bool looksLikeImageName(String name) {
 
 /// Compares the files in a shared folder with what the database expects.
 ///
-/// [partialAccess] is true on Android 14 with "Select photos": then files the
-/// app does not own may simply be invisible, so only owned files count as
-/// missing. [knownElsewhere] are names whose file is known to be in internal
+/// [limitedAccess] is true when the app cannot see every file of other apps:
+/// Android 14 "Select photos", or no photo/storage read permission at all.
+/// Then a file AgeLapse does not own may simply be invisible, so only names
+/// in [confirmedOwned] (files AgeLapse is known to own, see
+/// [ownershipConfirmed]) count as missing; unknown ownership counts as not
+/// owned. [knownElsewhere] are names whose file is known to be in internal
 /// storage (failed moves, trash) and so are not missing from the folder.
 FolderScanResult scanFolder({
   required List<ExpectedPhoto> expected,
   required List<FolderFile> folder,
   Set<String> ignored = const {},
   Set<String> knownElsewhere = const {},
-  Set<String> ownedNamesIfPartial = const {},
-  bool partialAccess = false,
+  Set<String> confirmedOwned = const {},
+  bool limitedAccess = false,
 }) {
   final byName = {for (final f in folder) f.name: f};
   final expectedNames = <String>{};
@@ -209,7 +214,7 @@ FolderScanResult scanFolder({
     if (f == null) {
       // Kept on an earlier "missing" prompt: not reported again.
       if (ignored.contains(e.name)) continue;
-      if (partialAccess && !ownedNamesIfPartial.contains(e.name)) continue;
+      if (limitedAccess && !confirmedOwned.contains(e.name)) continue;
       missing.add(e.name);
     } else if (e.size != null && e.size! > 0 && f.size != e.size) {
       changed.add(e.name);
@@ -608,3 +613,79 @@ String? matchRestorableFolder(
   }
   return null;
 }
+
+// ------------------------------------------------------------ ownership
+
+/// How much of Pictures the app can read right now.
+enum ReadAccess {
+  /// Every image (READ_MEDIA_IMAGES with its app op allowed on Android 13+,
+  /// READ_EXTERNAL_STORAGE before).
+  full,
+
+  /// Android 14 "Select photos": only the chosen images of other apps.
+  partial,
+
+  /// No read permission: only the files this install owns.
+  none;
+
+  static ReadAccess parse(String? v) => switch (v) {
+    'full' => ReadAccess.full,
+    'partial' => ReadAccess.partial,
+    _ => ReadAccess.none,
+  };
+}
+
+/// Owner of each file in a project's shared folder, as last seen: true for a
+/// file this install created (MediaStore OWNER_PACKAGE_NAME is AgeLapse),
+/// false for one another app owns (a photo moved in from the gallery, any
+/// file after a reinstall). Stored as JSON `{"<name>": true|false}` next to
+/// the sizes, so ownership is still known for a file the app cannot see
+/// (Android 14 "Select photos", read permission revoked). A file that is
+/// missing from the map has unknown ownership. A broken or foreign file
+/// reads as empty: nothing is known, which is the safe side.
+Map<String, bool> decodeOwnership(String? json) {
+  if (json == null || json.isEmpty) return {};
+  try {
+    final m = jsonDecode(json);
+    if (m is! Map) return {};
+    return {
+      for (final e in m.entries)
+        if (e.key is String && e.value is bool)
+          e.key as String: e.value as bool,
+    };
+  } catch (_) {
+    return {};
+  }
+}
+
+String encodeOwnership(Map<String, bool> owners) => jsonEncode(owners);
+
+/// Ownership after a listing: [visible] files tell their owner for sure and
+/// win; [known] entries for files not visible now stay as they were (an
+/// invisible file may still be there).
+Map<String, bool> mergeOwnership(
+  Map<String, bool> known,
+  Iterable<FolderFile> visible,
+) => {...known, for (final f in visible) f.name: f.owned};
+
+/// Names known for sure to be files this install owns. Unknown ownership is
+/// not owned: an owned file is always visible to the app, so only for these
+/// does "not in the listing" mean "gone".
+Set<String> ownershipConfirmed(Map<String, bool> owners) => {
+  for (final e in owners.entries)
+    if (e.value) e.key,
+};
+
+/// Whether a missing-file check can trust that an invisible file is gone.
+/// With [ReadAccess.full] every file is visible; otherwise only owned ones.
+bool scanAccessLimited(ReadAccess access) => access != ReadAccess.full;
+
+/// Names among [names] whose ownership is not confirmed (false or unknown):
+/// the files that only read access lets the app see and move.
+List<String> notConfirmedOwned(
+  Iterable<String> names,
+  Map<String, bool> owners,
+) => [
+  for (final n in names)
+    if (owners[n] != true) n,
+];

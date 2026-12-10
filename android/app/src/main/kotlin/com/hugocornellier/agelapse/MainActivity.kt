@@ -103,6 +103,7 @@ class MainActivity : FlutterActivity() {
         )
         "requestWritePaths" -> requestWritePaths(call.argument<List<String>>("paths")!!)
         "isPartialAccess" -> isPartialAccess()
+        "readAccess" -> readAccess()
         "requestFullPhotoAccess" -> requestFullPhotoAccess()
         "rename" -> rename(
             call.argument<String>("path")!!,
@@ -388,28 +389,44 @@ class MainActivity : FlutterActivity() {
     // ---------------------------------------------------------------- delete
 
     /**
-     * Returns {"deleted": [...], "failed": [...]}. Missing files count as
-     * deleted. Files this install does not own are deleted after one system
-     * consent dialog for all of them when [consent] is true, and reported as
-     * failed (no dialog) when it is false.
+     * Returns {"deleted": [...], "failed": [...], "unseen": [...]}. Files this
+     * install does not own are deleted after one system consent dialog for
+     * all of them when [consent] is true, and reported as failed (no dialog)
+     * when it is false.
+     *
+     * A file the app cannot see is "deleted" only with full read access
+     * (then it is really gone). Without it (Android 14 "Select photos", read
+     * permission revoked) a file of another app is invisible but still
+     * there: it goes to "unseen", and the caller decides from what it knows
+     * about the file's owner (an owned file is always visible).
      */
     private fun delete(paths: List<String>, consent: Boolean): Map<String, Any?> {
         val deleted = mutableListOf<String>()
         val failed = mutableListOf<String>()
+        val unseen = mutableListOf<String>()
+        val fullRead = readAccess() == "full"
         if (!useMediaStore()) {
             for (p in paths) {
                 val f = File(p)
-                if (!f.exists() || f.delete()) deleted.add(p) else failed.add(p)
+                when {
+                    f.exists() -> if (f.delete()) deleted.add(p) else failed.add(p)
+                    fullRead -> deleted.add(p)
+                    else -> unseen.add(p)
+                }
             }
             scan(paths)
-            return mapOf("deleted" to deleted, "failed" to failed)
+            return mapOf("deleted" to deleted, "failed" to failed, "unseen" to unseen)
         }
         val needConsent = mutableMapOf<String, Uri>()
         for (p in paths) {
             val id = idForPath(p)
             if (id == null) {
                 val f = File(p)
-                if (!f.exists() || f.delete()) deleted.add(p) else failed.add(p)
+                when {
+                    f.exists() -> if (f.delete()) deleted.add(p) else failed.add(p)
+                    fullRead -> deleted.add(p)
+                    else -> unseen.add(p)
+                }
                 continue
             }
             val uri = ContentUris.withAppendedId(collection(), id)
@@ -430,7 +447,7 @@ class MainActivity : FlutterActivity() {
                 if (ok && !File(p).exists()) deleted.add(p) else failed.add(p)
             }
         }
-        return mapOf("deleted" to deleted, "failed" to failed)
+        return mapOf("deleted" to deleted, "failed" to failed, "unseen" to unseen)
     }
 
     // ---------------------------------------------------------------- move
@@ -795,6 +812,22 @@ class MainActivity : FlutterActivity() {
             android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
         ) == granted
         return selected || imagesGranted
+    }
+
+    /**
+     * How much of the shared storage the app can read: "full" (every image),
+     * "partial" (Android 14 "Select photos") or "none" (only files this
+     * install owns are visible).
+     */
+    private fun readAccess(): String {
+        val granted = android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (isPartialAccess()) return "partial"
+            val images = checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES)
+            return if (images == granted) "full" else "none"
+        }
+        val storage = checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+        return if (storage == granted) "full" else "none"
     }
 
     /**

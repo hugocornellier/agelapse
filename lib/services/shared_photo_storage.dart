@@ -96,6 +96,10 @@ class _ProjectState {
   final Set<String> internalNames = {};
   final Set<String> sharedNames = {};
   final Set<String> fromFolderNames = {};
+
+  /// Owner of each shared file (true: this install), persisted in
+  /// [SharedPhotoStorage.ownersName] so it is still known for a file the app
+  /// cannot see right now. A name with no entry has unknown ownership.
   final Map<String, bool> sharedOwned = {};
 
   _ProjectState(this.mode, this.folder);
@@ -122,6 +126,7 @@ class SharedPhotoStorage {
 
   static const String journalName = 'photo_storage_migration.log';
   static const String sizesName = 'photo_storage_sizes.json';
+  static const String ownersName = 'photo_storage_owners.json';
   static const int reserveBytes = 200 * 1024 * 1024;
 
   int sdkInt = 0;
@@ -343,10 +348,17 @@ class SharedPhotoStorage {
       }
     } catch (_) {}
     if (s.folder.isNotEmpty) {
-      for (final f in await listFolder(s.folder)) {
+      final visible = await listFolder(s.folder);
+      for (final f in visible) {
         s.sharedNames.add(f.name);
-        s.sharedOwned[f.name] = f.owned;
       }
+      // What a listing shows is sure; what it does not show may only be
+      // invisible (Select photos, no read permission), so its last known
+      // owner stays.
+      final known = await _readOwners(projectId);
+      final merged = mergeOwnership(known, visible);
+      s.sharedOwned.addAll(merged);
+      if (!mapEquals(known, merged)) await _writeOwners(projectId, merged);
     }
     final from = s.fromFolder;
     if (from != null && from.isNotEmpty) {
@@ -465,12 +477,18 @@ class SharedPhotoStorage {
     return null;
   }
 
-  void _noteShared(int projectId, String name, {bool owned = true}) {
+  /// [owned] null means unknown (a file found in place, owner not listed).
+  void _noteShared(int projectId, String name, {bool? owned = true}) {
     final s = _states[projectId];
     if (s == null) return;
     s.sharedNames.add(name);
-    s.sharedOwned[name] = owned;
+    if (owned == null) {
+      s.sharedOwned.remove(name);
+    } else {
+      s.sharedOwned[name] = owned;
+    }
     s.internalNames.remove(name);
+    _persistOwners(projectId, s);
   }
 
   void _noteInternal(int projectId, String name) {
@@ -478,6 +496,7 @@ class SharedPhotoStorage {
     if (s == null) return;
     s.internalNames.add(name);
     s.sharedNames.remove(name);
+    if (s.sharedOwned.remove(name) != null) _persistOwners(projectId, s);
   }
 
   void _noteGone(int projectId, String name) {
@@ -485,6 +504,7 @@ class SharedPhotoStorage {
     if (s == null) return;
     s.sharedNames.remove(name);
     s.internalNames.remove(name);
+    if (s.sharedOwned.remove(name) != null) _persistOwners(projectId, s);
   }
 
   // ------------------------------------------------------------ channel
@@ -539,14 +559,31 @@ class SharedPhotoStorage {
         'paths': paths,
         'consent': consent,
       });
-      return (
-        deleted: ((r?['deleted'] as List?) ?? const []).cast<String>(),
-        failed: ((r?['failed'] as List?) ?? const []).cast<String>(),
-      );
+      final deleted = [...?(r?['deleted'] as List?)?.cast<String>()];
+      final failed = [...?(r?['failed'] as List?)?.cast<String>()];
+      // Not visible to the app: gone for sure only if AgeLapse owns it (an
+      // owned file is always visible). Otherwise it may still be there.
+      for (final path in ((r?['unseen'] as List?) ?? const []).cast<String>()) {
+        if (_knownOwned(path)) {
+          deleted.add(path);
+        } else {
+          failed.add(path);
+        }
+      }
+      return (deleted: deleted, failed: failed);
     } catch (e) {
       LogService.instance.log('[SharedPhotos] delete failed: $e');
       return (deleted: <String>[], failed: paths);
     }
+  }
+
+  /// Whether [path] is a file this install is known to own. Only MediaStore
+  /// knows owners; Android 10 without the storage permission sees nothing.
+  bool _knownOwned(String path) {
+    if (!usesMediaStore) return false;
+    final id = projectIdForSharedPath(path);
+    if (id == null) return false;
+    return _states[id]?.sharedOwned[p.basename(path)] == true;
   }
 
   /// Removes `Pictures/AgeLapse/<folder>` and then `Pictures/AgeLapse`, each
@@ -873,7 +910,8 @@ class SharedPhotoStorage {
         final existing = p.join(sharedDirFor(s.folder), name);
         if (await sha256Of(existing) == stagedHash) {
           await File(stagedPath).delete();
-          _noteShared(projectId, name);
+          // Found in place: its owner is learned at the next listing.
+          _noteShared(projectId, name, owned: null);
           return existing;
         }
       }
@@ -1073,7 +1111,7 @@ class SharedPhotoStorage {
     if (newPath == null) {
       throw FileSystemException('Could not rename shared photo', from);
     }
-    final owned = _states[projectId]?.sharedOwned[p.basename(from)] ?? true;
+    final owned = _states[projectId]?.sharedOwned[p.basename(from)];
     _noteGone(projectId, p.basename(from));
     _noteShared(projectId, p.basename(to), owned: owned);
     final sizes = await _readSizes(projectId);
@@ -1127,6 +1165,53 @@ class SharedPhotoStorage {
       await tmp.writeAsString(jsonEncode(sizes), flush: true);
       await tmp.rename(f.path);
     } catch (_) {}
+  }
+
+  Future<File> _ownersFile(int projectId) async =>
+      File(p.join(await DirUtils.getProjectDirPath(projectId), ownersName));
+
+  /// Writes of the owners file, one after the other per project.
+  final Map<int, Future<void>> _ownerWrites = {};
+  final Set<int> _ownerWriteQueued = {};
+
+  Future<Map<String, bool>> _readOwners(int projectId) async {
+    await (_ownerWrites[projectId] ?? Future<void>.value());
+    try {
+      final f = await _ownersFile(projectId);
+      if (!await f.exists()) return {};
+      return decodeOwnership(await f.readAsString());
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> _writeOwners(int projectId, Map<String, bool> owners) async {
+    try {
+      final f = await _ownersFile(projectId);
+      await f.parent.create(recursive: true);
+      final tmp = File('${f.path}.tmp');
+      await tmp.writeAsString(encodeOwnership(owners), flush: true);
+      await tmp.rename(f.path);
+    } catch (_) {}
+  }
+
+  /// Saves [s]'s ownership map soon. Calls in a burst (a migration notes
+  /// every photo) share one write.
+  void _persistOwners(int projectId, _ProjectState s) {
+    if (!_ownerWriteQueued.add(projectId)) return;
+    final prev = _ownerWrites[projectId] ?? Future<void>.value();
+    late final Future<void> next;
+    next = prev
+        .then((_) async {
+          _ownerWriteQueued.remove(projectId);
+          await _writeOwners(projectId, Map.of(s.sharedOwned));
+        })
+        .whenComplete(() {
+          if (identical(_ownerWrites[projectId], next)) {
+            _ownerWrites.remove(projectId);
+          }
+        });
+    _ownerWrites[projectId] = next;
   }
 
   Future<void> _recordSize(int projectId, String name, int size) async {
@@ -1547,17 +1632,20 @@ class SharedPhotoStorage {
         ),
       );
     }
-    final partial = await _isPartialAccess();
+    // Without full read access a file of another app is invisible, not
+    // gone: only files AgeLapse is known to own can be reported missing.
+    final access = await readAccess();
+    if (access == ReadAccess.none && !usesMediaStore) {
+      // Android 10 without the storage permission lists nothing at all.
+      return null;
+    }
     final result = scanFolder(
       expected: expected,
       folder: folder,
       ignored: await ignoredNames(projectId),
       knownElsewhere: s.internalNames,
-      partialAccess: partial,
-      ownedNamesIfPartial: {
-        for (final e in sizes.keys)
-          if (s.sharedOwned[e] != false) e,
-      },
+      limitedAccess: scanAccessLimited(access),
+      confirmedOwned: ownershipConfirmed(s.sharedOwned),
     );
     var changedSizes = false;
     for (final f in folder) {
@@ -1568,6 +1656,18 @@ class SharedPhotoStorage {
     }
     if (changedSizes) await _writeSizes(projectId, sizes);
     return result;
+  }
+
+  /// How much of Pictures AgeLapse can read now. API 29 has no partial mode.
+  Future<ReadAccess> readAccess() async {
+    if (!isSupported) return ReadAccess.full;
+    try {
+      return ReadAccess.parse(
+        await _channel.invokeMethod<String>('readAccess'),
+      );
+    } catch (_) {
+      return ReadAccess.none;
+    }
   }
 
   Future<bool> _isPartialAccess() async {
@@ -1795,6 +1895,13 @@ class _SharedMigrationOps implements MigrationOps {
   void onMoved(MigrationItem item) {
     if (dir == MigrationDirection.toInternal) {
       s._noteInternal(projectId, item.fileName);
+    } else if (dir == MigrationDirection.move) {
+      // A move keeps the file's owner.
+      s._noteShared(
+        projectId,
+        item.fileName,
+        owned: s._states[projectId]?.sharedOwned[item.fileName],
+      );
     } else {
       s._noteShared(projectId, item.fileName);
     }
