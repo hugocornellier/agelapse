@@ -120,6 +120,10 @@ class SharedPhotoStorage {
 
   final Map<int, _ProjectState> _states = {};
   final Map<int, Future<_ProjectState>> _loading = {};
+
+  /// Bumped when a project's settings change, so a load that started before
+  /// the change neither caches its stale result nor is handed out again.
+  final Map<int, int> _generation = {};
   final Set<int> _migrating = {};
   final Map<String, _MoveSource> _moveSources = {};
 
@@ -245,14 +249,26 @@ class SharedPhotoStorage {
   Future<_ProjectState> _state(int projectId) {
     final s = _states[projectId];
     if (s != null) return Future.value(s);
+    final running = _loading[projectId];
+    if (running != null) return running;
     // The callback must not return the removed future: whenComplete would
     // then wait for itself and never complete.
-    return _loading[projectId] ??= _load(projectId).whenComplete(() {
-      _loading.remove(projectId);
+    late final Future<_ProjectState> load;
+    load = _load(projectId, _generation[projectId] ?? 0).whenComplete(() {
+      if (identical(_loading[projectId], load)) _loading.remove(projectId);
     });
+    _loading[projectId] = load;
+    return load;
   }
 
-  Future<_ProjectState> _load(int projectId) async {
+  /// Drops the cached state and any load still reading the old settings.
+  void _invalidate(int projectId) {
+    _generation[projectId] = (_generation[projectId] ?? 0) + 1;
+    _states.remove(projectId);
+    _loading.remove(projectId);
+  }
+
+  Future<_ProjectState> _load(int projectId, int generation) async {
     final mode = PhotoStorageMode.parse(
       await _get(SharedPhotoKeys.mode, projectId),
     );
@@ -268,7 +284,7 @@ class SharedPhotoStorage {
       if (h.direction == MigrationDirection.move) s.fromFolder = h.fromFolder;
     }
     await _listInto(projectId, s);
-    _states[projectId] = s;
+    if ((_generation[projectId] ?? 0) == generation) _states[projectId] = s;
     return s;
   }
 
@@ -303,11 +319,11 @@ class SharedPhotoStorage {
   /// on resume, after changes made elsewhere).
   Future<void> reload(int projectId) async {
     if (!isSupported) return;
-    _states.remove(projectId);
+    _invalidate(projectId);
     await _state(projectId);
   }
 
-  void forget(int projectId) => _states.remove(projectId);
+  void forget(int projectId) => _invalidate(projectId);
 
   Future<PhotoStorageMode> modeOf(int projectId) async {
     if (!isSupported) return PhotoStorageMode.internal;
@@ -617,7 +633,7 @@ class SharedPhotoStorage {
         projectId,
       );
     }
-    _states.remove(projectId);
+    _invalidate(projectId);
   }
 
   // ------------------------------------------------------------ new photos
@@ -1467,6 +1483,7 @@ class SharedPhotoStorage {
   void debugReset() {
     _states.clear();
     _loading.clear();
+    _generation.clear();
     _migrating.clear();
     _moveSources.clear();
   }
