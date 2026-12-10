@@ -191,18 +191,25 @@ class SharedPhotoStorage {
   Future<void> setImportMoveChoice(ImportMoveChoice c) =>
       DB.instance.setSettingByTitle(SharedPhotoKeys.importMoveChoice, c.value);
 
-  /// `DATE_ADDED` (ms) of each MediaStore id, missing when unknown.
-  Future<Map<int, int>> mediaDateAdded(List<int> ids) async {
+  /// `DATE_ADDED` (ms, null when unknown) and `RELATIVE_PATH` of each
+  /// MediaStore id, as [PickedMedia]. Ids MediaStore does not know are left
+  /// out.
+  Future<Map<int, PickedMedia>> pickedMediaInfo(List<int> ids) async {
     if (!isSupported || ids.isEmpty) return const {};
     try {
       final r = await _channel.invokeMapMethod<dynamic, dynamic>('mediaInfo', {
         'ids': ids,
       });
-      final out = <int, int>{};
+      final out = <int, PickedMedia>{};
       r?.forEach((k, v) {
         final id = int.tryParse(k.toString());
-        final added = ((v as Map?)?['dateAdded'] as num?)?.toInt();
-        if (id != null && added != null && added > 0) out[id] = added;
+        if (id == null || v is! Map) return;
+        final added = (v['dateAdded'] as num?)?.toInt();
+        out[id] = PickedMedia(
+          id,
+          added != null && added > 0 ? added : null,
+          relativePath: v['relativePath'] as String?,
+        );
       });
       return out;
     } catch (e) {

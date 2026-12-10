@@ -32,6 +32,9 @@ class GalleryImportPrep {
   /// Recent photos copied instead of moved (G3).
   final int recentCopies;
 
+  /// Photos copied because they already were in Pictures/AgeLapse.
+  final int albumCopies;
+
   /// Consent refused or failed: everything is copied.
   final bool consentDenied;
 
@@ -39,6 +42,7 @@ class GalleryImportPrep {
     this.moveIds = const {},
     this.moveRequested = false,
     this.recentCopies = 0,
+    this.albumCopies = 0,
     this.consentDenied = false,
   });
 
@@ -633,16 +637,17 @@ class SharedPhotoFlows {
       return GalleryImportPrep.copy;
     }
 
-    final added = await _s.mediaDateAdded(ids);
+    final info = await _s.pickedMediaInfo(ids);
     final plan = planImport(
       move: true,
-      picked: [for (final id in ids) PickedMedia(id, added[id])],
+      picked: [for (final id in ids) info[id] ?? PickedMedia(id, null)],
       nowMs: DateTime.now().millisecondsSinceEpoch,
     );
     if (plan.moveIds.isEmpty) {
       return GalleryImportPrep(
         moveRequested: true,
         recentCopies: plan.recentCopyIds.length,
+        albumCopies: plan.albumCopyIds.length,
       );
     }
     final ok = await _s.requestWriteAccess(plan.moveIds);
@@ -661,6 +666,7 @@ class SharedPhotoFlows {
       moveIds: plan.moveIds.toSet(),
       moveRequested: true,
       recentCopies: plan.recentCopyIds.length,
+      albumCopies: plan.albumCopyIds.length,
     );
   }
 
@@ -685,7 +691,8 @@ class SharedPhotoFlows {
   static void afterGalleryImport(BuildContext context, GalleryImportPrep prep) {
     if (!prep.moveRequested) return;
     final moved = _s.importMoved;
-    final copied = _s.importCopiedInsteadOfMoved + prep.recentCopies;
+    final copied =
+        _s.importCopiedInsteadOfMoved + prep.recentCopies + prep.albumCopies;
     final msg = moveImportMessage(moved: moved, copied: copied);
     final first = _s.firstMovedPath;
     if (msg != null) {

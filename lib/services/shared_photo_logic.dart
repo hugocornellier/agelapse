@@ -391,8 +391,20 @@ class PickedMedia {
   final int id;
   final int? dateAddedMs;
 
-  const PickedMedia(this.id, this.dateAddedMs);
+  /// MediaStore `RELATIVE_PATH` of the photo, when known.
+  final String? relativePath;
+
+  const PickedMedia(this.id, this.dateAddedMs, {this.relativePath});
 }
+
+/// MediaStore `RELATIVE_PATH` prefix of the AgeLapse album.
+const String sharedRelativeRoot = 'Pictures/AgeLapse/';
+
+/// True when a gallery photo is already in an AgeLapse project folder, so an
+/// import must not move it out of the project that holds it.
+bool isInAgeLapseAlbum(String? relativePath) =>
+    relativePath != null &&
+    relativePath.toLowerCase().startsWith(sharedRelativeRoot.toLowerCase());
 
 /// Which picked photos are moved and which are copied.
 class ImportPlan {
@@ -402,13 +414,22 @@ class ImportPlan {
   /// Photos copied although the user chose move, because they are recent.
   final List<int> recentCopyIds;
 
-  const ImportPlan(this.moveIds, this.recentCopyIds);
+  /// Photos copied because they are already in Pictures/AgeLapse (another
+  /// project's folder, or this one's).
+  final List<int> albumCopyIds;
+
+  const ImportPlan(
+    this.moveIds,
+    this.recentCopyIds, [
+    this.albumCopyIds = const [],
+  ]);
 
   static const ImportPlan copyAll = ImportPlan([], []);
 }
 
 /// Splits [picked] for an import where the user chose [move]. Recent photos
-/// (see [isRecentForBackup]) are always copied. With [move] false nothing is
+/// (see [isRecentForBackup]) and photos already in the AgeLapse album (see
+/// [isInAgeLapseAlbum]) are always copied. With [move] false nothing is
 /// moved.
 ImportPlan planImport({
   required bool move,
@@ -418,14 +439,17 @@ ImportPlan planImport({
   if (!move) return ImportPlan.copyAll;
   final moveIds = <int>[];
   final recent = <int>[];
+  final album = <int>[];
   for (final p in picked) {
-    if (isRecentForBackup(p.dateAddedMs, nowMs)) {
+    if (isInAgeLapseAlbum(p.relativePath)) {
+      album.add(p.id);
+    } else if (isRecentForBackup(p.dateAddedMs, nowMs)) {
       recent.add(p.id);
     } else {
       moveIds.add(p.id);
     }
   }
-  return ImportPlan(moveIds, recent);
+  return ImportPlan(moveIds, recent, album);
 }
 
 /// Duplicate matches whose gallery copy may be deleted now: recent gallery

@@ -294,6 +294,37 @@ void main() {
       expect(copy.recentCopyIds, isEmpty);
     });
 
+    test('planImport never moves a photo already in the AgeLapse album', () {
+      final picked = [
+        const PickedMedia(1, now - 10 * day, relativePath: 'DCIM/Camera/'),
+        const PickedMedia(
+          2,
+          now - 10 * day,
+          relativePath: 'Pictures/AgeLapse/Old Leo/',
+        ),
+        const PickedMedia(3, now - day, relativePath: 'pictures/agelapse/X/'),
+        const PickedMedia(
+          4,
+          now - 10 * day,
+          relativePath: 'Pictures/AgeLapseX/',
+        ),
+        const PickedMedia(5, now - 10 * day),
+      ];
+      final plan = planImport(move: true, picked: picked, nowMs: now);
+      expect(plan.moveIds, [1, 4, 5]);
+      expect(plan.recentCopyIds, isEmpty);
+      expect(plan.albumCopyIds, [2, 3]);
+    });
+
+    test('isInAgeLapseAlbum matches only the album prefix', () {
+      expect(isInAgeLapseAlbum('Pictures/AgeLapse/Leo/'), isTrue);
+      expect(isInAgeLapseAlbum('Pictures/AgeLapse/'), isTrue);
+      expect(isInAgeLapseAlbum('Pictures/AgeLapse'), isFalse);
+      expect(isInAgeLapseAlbum('Pictures/AgeLapseOld/'), isFalse);
+      expect(isInAgeLapseAlbum('DCIM/AgeLapse/'), isFalse);
+      expect(isInAgeLapseAlbum(null), isFalse);
+    });
+
     test('moveImportMessage', () {
       expect(moveImportMessage(moved: 0, copied: 3), isNull);
       expect(
