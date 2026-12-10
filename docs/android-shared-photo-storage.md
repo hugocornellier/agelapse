@@ -443,12 +443,14 @@ before any Android consent dialog:
 > photos up. Photos added in the last 3 days are copied, not moved, so your
 > backup app can still save them.
 >
-> [x] Remember my choice
+> [ ] Remember my choice
 > [Keep a copy instead] [Move (saves space)]
 
 - The choice is stored globally as `import_move_choice` (`ask`, `move`,
-  `copy`; default `ask`). "Remember my choice" is ticked by default, so in the
-  usual case the dialog is seen once.
+  `copy`; default `ask`). "Remember my choice" is not ticked by default: the
+  dialog comes back on every gallery import until the user ticks it (or picks
+  a fixed answer in Settings), so nobody signs up for moving every future
+  import without choosing to.
 - Settings, Projects section (Android 10+): "Photos imported from the gallery:
   Ask each time / Move to the AgeLapse album / Keep a copy". It is global and
   shown in every project's settings, with a note that it only matters for

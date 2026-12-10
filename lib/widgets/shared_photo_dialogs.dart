@@ -349,7 +349,6 @@ Future<({bool move, bool remember})?> showMoveImportDialog(
     primaryLabel: 'Move (saves space)',
     secondaryLabel: 'Keep a copy instead',
     checkboxLabel: 'Remember my choice',
-    checkboxInitial: true,
   );
   if (r == null) return null;
   return (move: r.primary, remember: r.checked);
