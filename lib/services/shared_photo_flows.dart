@@ -373,6 +373,11 @@ class SharedPhotoFlows {
                   projectId,
                   fileExtension: ext,
                 );
+            // permanentlyDeleteImage only removes a photo that is in the
+            // trash, so it goes there first.
+            final parsed = int.tryParse(ts);
+            if (parsed == null) continue;
+            await DB.instance.softDeletePhoto(parsed, projectId);
             await ProjectUtils.permanentlyDeleteImage(
               File(path),
               projectId,

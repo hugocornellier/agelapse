@@ -447,17 +447,20 @@ Future<bool> showMissingPhotosDialog(
   required int count,
   required String folder,
 }) async {
-  final photos = count == 1 ? '1 photo is' : '$count photos are';
+  final one = count == 1;
+  final photos = one ? '1 photo is' : '$count photos are';
   final r = await showSharedChoiceDialog(
     context,
     key: const Key('shared_missing_dialog'),
     icon: Icons.image_not_supported_outlined,
     title: '$photos missing',
     body:
-        '$photos no longer in ${_where(folder)}. They were deleted or moved '
-        'outside AgeLapse, for example by Google Photos "Free up space" or a '
-        'file manager. Remove them from this project, or keep them listed in '
-        'case they come back?',
+        '$photos no longer in ${_where(folder)}. '
+        '${one ? 'It was' : 'They were'} deleted, moved or renamed outside '
+        'AgeLapse, for example by Google Photos "Free up space" or a file '
+        'manager. Remove ${one ? 'it' : 'them'} from this project, or keep '
+        '${one ? 'it' : 'them'} listed in case ${one ? 'it comes' : 'they come'} '
+        'back?',
     primaryLabel: 'Remove from project',
     secondaryLabel: 'Keep',
   );
@@ -470,15 +473,20 @@ Future<bool> showAddedPhotosDialog(
   required int count,
   required String folder,
 }) async {
-  final photos = count == 1 ? '1 new photo' : '$count new photos';
+  final one = count == 1;
+  final photos = one ? '1 new photo' : '$count new photos';
   final r = await showSharedChoiceDialog(
     context,
     key: const Key('shared_added_dialog'),
     icon: Icons.add_photo_alternate_outlined,
     title: '$photos in ${_where(folder)}',
-    body:
-        'These photos were added to the folder outside AgeLapse. Add them to '
-        'this project? They stay where they are; nothing is copied.',
+    body: one
+        ? 'This photo was added to the folder outside AgeLapse. Add it to '
+              'this project? It stays in the folder (AgeLapse renames it by '
+              'date); nothing is copied.'
+        : 'These photos were added to the folder outside AgeLapse. Add '
+              'them to this project? They stay in the folder (AgeLapse '
+              'renames them by date); nothing is copied.',
     primaryLabel: 'Add to project',
     secondaryLabel: 'Ignore',
   );
