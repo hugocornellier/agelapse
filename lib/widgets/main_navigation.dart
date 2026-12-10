@@ -334,6 +334,7 @@ class MainNavigationState extends State<MainNavigation>
     if (await SharedPhotoFlows.onProjectOpened(context, widget.projectId)) {
       if (!mounted) return;
       await loadPhotos();
+      await _refreshSettingsCache();
     }
     if (!mounted) return;
     _startStabilization();
@@ -341,7 +342,11 @@ class MainNavigationState extends State<MainNavigation>
   }
 
   void _onSharedPathsChanged() {
-    if (mounted) loadPhotos();
+    if (!mounted) return;
+    loadPhotos();
+    // Photos added or removed by a shared folder flow change the dashboard
+    // counts (Photos, Timespan, Streak), which come from the settings cache.
+    _refreshSettingsCache();
   }
 
   /// Offers to free the space used by gallery duplicates (C2), a little
