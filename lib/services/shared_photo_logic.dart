@@ -5,6 +5,8 @@ library;
 
 import 'dart:convert';
 
+import 'async_mutex.dart';
+
 import '../utils/photo_folder_name.dart';
 
 /// Where a project's source photo file lives.
@@ -780,4 +782,44 @@ String deleteSharedPhotosBody(int others) {
       : '$others other files in the folder are not part of this project';
   final stays = others == 1 ? 'It stays' : 'They stay';
   return '$base\n\n$what. $stays either way, and so does the folder.';
+}
+
+// ------------------------------------------------------------ placement
+
+/// Keeps a new photo's placement and a migration start of the same project
+/// apart. A placement checks the storage mode and then copies the file,
+/// which takes a while; a migration that started in between would list the
+/// folder without the new file and leave it behind. So the mode check and
+/// the placement run under a per-project lock, and a migration takes the
+/// same lock to mark itself running: it waits for a placement in progress,
+/// and every placement after that sees it running and keeps the photo
+/// internal (the migration's own listing picks it up).
+class PlacementGate {
+  final Map<int, AsyncMutex> _locks = {};
+  final Set<int> _running = {};
+
+  AsyncMutex _lock(int projectId) =>
+      _locks.putIfAbsent(projectId, AsyncMutex.new);
+
+  bool isMigrating(int projectId) => _running.contains(projectId);
+
+  bool get anyMigrating => _running.isNotEmpty;
+
+  /// Marks a migration of [projectId] running, after any placement in
+  /// progress. False when one is already running.
+  Future<bool> startMigration(int projectId) =>
+      _lock(projectId).protect(() async => _running.add(projectId));
+
+  void endMigration(int projectId) => _running.remove(projectId);
+
+  /// Runs [place] with the mode check and the placement as one step: no
+  /// migration of [projectId] starts until it is done. [migrating] tells
+  /// [place] whether one is running (then it keeps the photo internal).
+  Future<T> place<T>(int projectId, Future<T> Function(bool migrating) place) =>
+      _lock(projectId).protect(() => place(_running.contains(projectId)));
+
+  void clear() {
+    _running.clear();
+    _locks.clear();
+  }
 }

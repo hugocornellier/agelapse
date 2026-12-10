@@ -139,7 +139,10 @@ class SharedPhotoStorage {
   /// Bumped when a project's settings change, so a load that started before
   /// the change neither caches its stale result nor is handed out again.
   final Map<int, int> _generation = {};
-  final Set<int> _migrating = {};
+
+  /// Running migrations, and the lock that keeps a new photo's placement
+  /// and a migration start apart.
+  final PlacementGate _gate = PlacementGate();
   final Map<String, _MoveSource> _moveSources = {};
 
   /// Moves and copies done by [placeNewPhoto] since [resetImportStats].
@@ -391,9 +394,9 @@ class SharedPhotoStorage {
     return (await _state(projectId)).folder;
   }
 
-  bool isMigrating(int projectId) => _migrating.contains(projectId);
+  bool isMigrating(int projectId) => _gate.isMigrating(projectId);
 
-  bool get anyMigrating => _migrating.isNotEmpty;
+  bool get anyMigrating => _gate.anyMigrating;
 
   Future<String> _journalPath(int projectId) async =>
       p.join(await DirUtils.getProjectDirPath(projectId), journalName);
@@ -861,21 +864,41 @@ class SharedPhotoStorage {
   /// gallery original is moved into the folder instead, when its bytes are
   /// identical to the staged copy. Never fails the caller: on any problem
   /// the staged file stays where it is and is still found by the resolver.
+  ///
+  /// The mode check and the placement are one step under [_gate]: a
+  /// migration of the project does not start halfway through.
   Future<String> placeNewPhoto(
     int projectId,
     String stagedPath, {
     int? dateTakenMs,
     String? importSourcePath,
   }) async {
-    final name = p.basename(stagedPath);
     if (!isSupported) return stagedPath;
+    return _gate.place(
+      projectId,
+      (migrating) => _placeNewPhoto(
+        projectId,
+        stagedPath,
+        migrating: migrating,
+        dateTakenMs: dateTakenMs,
+        importSourcePath: importSourcePath,
+      ),
+    );
+  }
+
+  Future<String> _placeNewPhoto(
+    int projectId,
+    String stagedPath, {
+    required bool migrating,
+    int? dateTakenMs,
+    String? importSourcePath,
+  }) async {
+    final name = p.basename(stagedPath);
     final s = await _state(projectId);
     final moveSource = importSourcePath == null
         ? null
         : _moveSources.remove(importSourcePath);
-    if (s.mode != PhotoStorageMode.shared ||
-        s.folder.isEmpty ||
-        _migrating.contains(projectId)) {
+    if (s.mode != PhotoStorageMode.shared || s.folder.isEmpty || migrating) {
       _noteInternal(projectId, name);
       return stagedPath;
     }
@@ -1362,10 +1385,9 @@ class SharedPhotoStorage {
     void Function(int done, int total)? onProgress,
   }) async {
     if (!isSupported) return MigrationOutcome.blocked('unsupported');
-    if (_migrating.contains(projectId)) {
+    if (!await _gate.startMigration(projectId)) {
       return MigrationOutcome.blocked('running');
     }
-    _migrating.add(projectId);
     try {
       final s = await _state(projectId);
       String folder;
@@ -1420,7 +1442,7 @@ class SharedPhotoStorage {
         onProgress: onProgress,
       );
     } finally {
-      _migrating.remove(projectId);
+      _gate.endMigration(projectId);
     }
   }
 
@@ -1431,7 +1453,7 @@ class SharedPhotoStorage {
     bool Function()? isCancelled,
     void Function(int done, int total)? onProgress,
   }) async {
-    if (!isSupported || _migrating.contains(projectId)) return null;
+    if (!isSupported || _gate.isMigrating(projectId)) return null;
     final journal = await MigrationJournal.load(await _journalPath(projectId));
     if (journal == null) {
       // An unreadable journal (no header): nothing was moved under it.
@@ -1439,7 +1461,7 @@ class SharedPhotoStorage {
       if (await f.exists()) await f.delete();
       return null;
     }
-    _migrating.add(projectId);
+    if (!await _gate.startMigration(projectId)) return null;
     try {
       await reload(projectId);
       if (journal.header.direction != MigrationDirection.toShared &&
@@ -1456,7 +1478,7 @@ class SharedPhotoStorage {
         onProgress: onProgress,
       );
     } finally {
-      _migrating.remove(projectId);
+      _gate.endMigration(projectId);
     }
   }
 
@@ -1693,7 +1715,7 @@ class SharedPhotoStorage {
     final now = DateTime.now().millisecondsSinceEpoch;
     if (throttle && now - _lastScanMs < 60000) return null;
     _lastScanMs = now;
-    if (_migrating.contains(projectId)) return null;
+    if (_gate.isMigrating(projectId)) return null;
     await reload(projectId);
     final s = await _state(projectId);
     if (s.folder.isEmpty || s.mode != PhotoStorageMode.shared) return null;
@@ -1851,7 +1873,7 @@ class SharedPhotoStorage {
     _states.clear();
     _loading.clear();
     _generation.clear();
-    _migrating.clear();
+    _gate.clear();
     _moveSources.clear();
   }
 }

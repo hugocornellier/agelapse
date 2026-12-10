@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:agelapse/services/shared_photo_logic.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -821,6 +823,73 @@ void main() {
           'They stay either way, and so does the folder.',
         ),
       );
+    });
+  });
+
+  group('PlacementGate', () {
+    test('a migration start waits for a placement in progress', () async {
+      final gate = PlacementGate();
+      final copy = Completer<void>();
+      final events = <String>[];
+      final placing = gate.place(1, (migrating) async {
+        events.add('check migrating=$migrating');
+        await copy.future; // the slow copy into Pictures
+        events.add('placed');
+        return 'shared';
+      });
+      await Future<void>.delayed(Duration.zero);
+      final starting = gate.startMigration(1).then((ok) {
+        events.add('migration started=$ok');
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(gate.isMigrating(1), isFalse);
+      copy.complete();
+      expect(await placing, 'shared');
+      await starting;
+      expect(events, [
+        'check migrating=false',
+        'placed',
+        'migration started=true',
+      ]);
+      expect(gate.isMigrating(1), isTrue);
+    });
+
+    test('a placement during a migration sees it and stays internal', () async {
+      final gate = PlacementGate();
+      expect(await gate.startMigration(1), isTrue);
+      expect(await gate.place(1, (migrating) async => migrating), isTrue);
+      gate.endMigration(1);
+      expect(await gate.place(1, (migrating) async => migrating), isFalse);
+    });
+
+    test('a second migration start is refused while one runs', () async {
+      final gate = PlacementGate();
+      expect(await gate.startMigration(1), isTrue);
+      expect(await gate.startMigration(1), isFalse);
+      expect(await gate.startMigration(2), isTrue);
+      expect(gate.anyMigrating, isTrue);
+      gate
+        ..endMigration(1)
+        ..endMigration(2);
+      expect(gate.anyMigrating, isFalse);
+    });
+
+    test('other projects are not held up by a placement', () async {
+      final gate = PlacementGate();
+      final copy = Completer<void>();
+      final placing = gate.place(1, (_) => copy.future);
+      expect(await gate.startMigration(2), isTrue);
+      copy.complete();
+      await placing;
+    });
+
+    test('a failing placement releases the lock', () async {
+      final gate = PlacementGate();
+      await expectLater(
+        gate.place<void>(1, (_) async => throw StateError('copy failed')),
+        throwsStateError,
+      );
+      expect(await gate.startMigration(1), isTrue);
     });
   });
 }
