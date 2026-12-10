@@ -264,7 +264,13 @@ class SharedPhotoFlows {
     }
     final m = ScaffoldMessenger.maybeOf(context);
     m?.showSnackBar(
-      SnackBar(content: Text(text), action: action, duration: duration),
+      // With an action, a SnackBar stays until dismissed unless told not to.
+      SnackBar(
+        content: Text(text),
+        action: action,
+        duration: duration,
+        persist: false,
+      ),
     );
   }
 
