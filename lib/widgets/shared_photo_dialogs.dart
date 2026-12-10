@@ -469,8 +469,9 @@ Future<bool> showCleanupDialog(
   final size = formatBytes(bytes);
   final photos = count == 1 ? '1 photo' : '$count photos';
   final are = count == 1 ? 'is' : 'are';
+  final they = count == 1 ? 'it is' : 'they are';
   final body = shared
-      ? '$photos in this project $are also in your gallery, so they are '
+      ? '$photos in this project $are also in your gallery, so $they '
             'stored twice. AgeLapse keeps its copy in the "AgeLapse" album '
             '(${_where(folder)}) and deletes the other copy (in Camera or '
             'another album). Each photo stays in your gallery once, and stays '
