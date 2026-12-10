@@ -220,18 +220,29 @@ class SharedPhotoFlows {
     final parts = <String>[];
     if (r.failed.isNotEmpty) {
       parts.add(
-        '${r.failed.length} photos could not be moved and stay where they '
-        'were. They still work. Try again from Settings later.',
+        r.failed.length == 1
+            ? '1 photo could not be moved and stays where it was. It still '
+                  'works. Try again from Settings later.'
+            : '${r.failed.length} photos could not be moved and stay where '
+                  'they were. They still work. Try again from Settings later.',
       );
     }
     if (r.missing > 0) {
-      parts.add('${r.missing} photos were already missing.');
+      parts.add(
+        r.missing == 1
+            ? '1 photo was already missing.'
+            : '${r.missing} photos were already missing.',
+      );
     }
     if (o.sourcesKept > 0) {
       parts.add(
-        '${o.sourcesKept} extra copies stay in Pictures/AgeLapse because '
-        'Android did not allow AgeLapse to delete them. You can delete them '
-        'in your gallery.',
+        o.sourcesKept == 1
+            ? '1 extra copy stays in Pictures/AgeLapse because Android did '
+                  'not allow AgeLapse to delete it. You can delete it in your '
+                  'gallery.'
+            : '${o.sourcesKept} extra copies stay in Pictures/AgeLapse '
+                  'because Android did not allow AgeLapse to delete them. You '
+                  'can delete them in your gallery.',
       );
     }
     if (parts.isNotEmpty) {
