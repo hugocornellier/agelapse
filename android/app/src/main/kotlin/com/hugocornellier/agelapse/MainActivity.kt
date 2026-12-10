@@ -554,6 +554,9 @@ class MainActivity : FlutterActivity() {
         }
         val relPath = relativePath(folder)
         val needConsent = mutableMapOf<String, Uri>()
+        // Moved only when the row was updated, kept its name, and the file
+        // is at the destination. Anything else counts as failed and the row
+        // is put back where it was, so a failure never leaves a file moved.
         fun tryMove(p: String, uri: Uri): Boolean {
             val name = File(p).name
             val dst = File(destDir, name)
@@ -561,12 +564,13 @@ class MainActivity : FlutterActivity() {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
             }
-            contentResolver.update(uri, values, null, null)
+            val rows = contentResolver.update(uri, values, null, null)
+            if (rows <= 0) return false
             val finalName = contentResolver.query(
                 uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null,
             )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-            if (finalName != name) {
-                // Renamed on a clash: put it back where it was.
+            if (finalName != name || !dst.exists()) {
+                // Renamed on a clash, or not where it should be: put it back.
                 val back = ContentValues().apply {
                     put(MediaStore.MediaColumns.RELATIVE_PATH, relativeOf(p))
                     put(MediaStore.MediaColumns.DISPLAY_NAME, name)
