@@ -65,8 +65,10 @@ class OutputImageLoader {
   /// Reset to placeholder state when orientation changes.
   /// This clears the stale guide image and reloads orientation-specific settings.
   Future<void> resetToPlaceholder() async {
-    // Dispose old image to free memory
-    guideImage?.dispose();
+    // _loadPlaceholderImage disposes the old image once the placeholder is
+    // ready. Disposing it here would leave a disposed image in guideImage
+    // during the load, which a repaint then draws (an assertion in
+    // drawImageRect), and it would be disposed twice.
 
     // Load placeholder SVG with eye holes aligned to stabilization guides
     await _loadPlaceholderImage();
@@ -126,11 +128,11 @@ class OutputImageLoader {
         stabilizedColumn,
       );
 
-      // Dispose old image before loading new one
+      // Load the new guide image first and only then dispose the old one, so
+      // a repaint during the load never draws a disposed image.
+      final loaded = await StabUtils.loadImageFromFile(file);
       guideImage?.dispose();
-
-      // Load the new guide image
-      guideImage = await StabUtils.loadImageFromFile(file);
+      guideImage = loaded;
       ghostImageOffsetX = newOffsetX;
       ghostImageOffsetY = newOffsetY;
       hasRealGuideImage = true;
