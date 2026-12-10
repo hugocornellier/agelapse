@@ -6,6 +6,7 @@ import 'package:path/path.dart' as path;
 import '../services/database_helper.dart';
 import '../services/face_stabilizer.dart';
 import '../services/log_service.dart';
+import '../services/shared_photo_storage.dart';
 import '../services/thumbnail_service.dart';
 import '../widgets/confirm_action_dialog.dart';
 import 'date_stamp_utils.dart';
@@ -129,13 +130,9 @@ class GalleryPhotoOperations {
 
     if (success) {
       // Clear thumbnail cache
-      final String switched = toDelete.path.replaceAll(
-        DirUtils.photosRawDirname,
-        DirUtils.thumbnailDirname,
-      );
-      final String thumbnailPath = path.join(
-        path.dirname(switched),
-        "${path.basenameWithoutExtension(toDelete.path)}.jpg",
+      final String thumbnailPath = DirUtils.thumbnailPathForRaw(
+        toDelete.path,
+        projectId,
       );
       ThumbnailService.instance.clearCache(thumbnailPath);
     }
@@ -179,10 +176,7 @@ class GalleryPhotoOperations {
       '$newTimestamp$fileExtension',
     );
     final String thumbDir = path.dirname(
-      oldRawPhotoPath.replaceAll(
-        DirUtils.photosRawDirname,
-        DirUtils.thumbnailDirname,
-      ),
+      DirUtils.thumbnailPathForRaw(oldRawPhotoPath, projectId),
     );
     final String oldRawThumbPath = path.join(thumbDir, '$oldTimestamp.jpg');
     final String newRawThumbPath = path.join(thumbDir, '$newTimestamp.jpg');
@@ -234,7 +228,11 @@ class GalleryPhotoOperations {
     try {
       for (final rename in renames) {
         await DirUtils.createDirectoryIfNotExists(rename.to);
-        await File(rename.from).rename(rename.to);
+        await SharedPhotoStorage.instance.renameRawFile(
+          projectId,
+          rename.from,
+          rename.to,
+        );
         completedRenames.add(rename);
       }
 
@@ -284,7 +282,11 @@ class GalleryPhotoOperations {
           final revertedFile = File(rename.to);
           if (await revertedFile.exists()) {
             await DirUtils.createDirectoryIfNotExists(rename.from);
-            await revertedFile.rename(rename.from);
+            await SharedPhotoStorage.instance.renameRawFile(
+              projectId,
+              rename.to,
+              rename.from,
+            );
           }
         } catch (rollbackError) {
           LogService.instance.log(

@@ -1,5 +1,747 @@
 package com.hugocornellier.agelapse
 
+import android.app.Activity
+import android.app.PendingIntent
+import android.content.ContentResolver
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Intent
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.StatFs
+import android.provider.MediaStore
+import android.webkit.MimeTypeMap
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileInputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
-class MainActivity : FlutterActivity()
+/**
+ * Hosts the "shared_photos" channel that keeps a project's source photos in
+ * Pictures/AgeLapse/<folder> (see docs/android-shared-photo-storage.md).
+ *
+ * API 30+ writes through MediaStore so the app owns every file it creates.
+ * API 28 and 29 use plain files (legacy storage, the app holds the storage
+ * permission) and tell the media scanner about every change.
+ * All work runs on one background thread, so calls are serialized.
+ */
+class MainActivity : FlutterActivity() {
+    private val channelName = "com.hugocornellier.agelapse/shared_photos"
+    private val worker = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val consentRequestCode = 7301
+
+    @Volatile private var consentLatch: CountDownLatch? = null
+    @Volatile private var consentGranted = false
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+            .setMethodCallHandler { call, result ->
+                worker.execute {
+                    try {
+                        val value = handle(call)
+                        mainHandler.post { result.success(value) }
+                    } catch (e: Exception) {
+                        mainHandler.post {
+                            result.error("shared_photos", e.message ?: e.toString(), null)
+                        }
+                    }
+                }
+            }
+    }
+
+    private fun handle(call: MethodCall): Any? = when (call.method) {
+        "getInfo" -> mapOf(
+            "sdkInt" to Build.VERSION.SDK_INT,
+            "picturesRoot" to picturesRoot().absolutePath,
+        )
+        "copyIn" -> copyIn(
+            call.argument<String>("src")!!,
+            call.argument<String>("folder")!!,
+            call.argument<String>("name")!!,
+            call.argument<String>("mime"),
+            call.argument<Number>("dateTakenMs")?.toLong(),
+            call.argument<Number>("modifiedMs")?.toLong(),
+        )
+        "delete" -> delete(
+            call.argument<List<String>>("paths")!!,
+            call.argument<Boolean>("consent") ?: true,
+        )
+        "listFolder" -> listFolder(call.argument<String>("folder")!!)
+        "listFolders" -> listFolders()
+        "queryGallery" -> queryGallery()
+        "requestWrite" -> requestWrite(call.argument<List<Number>>("ids")!!.map { it.toLong() })
+        "moveMedia" -> moveMedia(
+            call.argument<Number>("id")!!.toLong(),
+            call.argument<String>("folder")!!,
+            call.argument<String>("name")!!,
+        )
+        "deleteMedia" -> deleteMedia(call.argument<List<Number>>("ids")!!.map { it.toLong() })
+        "pathForId" -> pathForId(call.argument<Number>("id")!!.toLong())
+        "moveToFolder" -> moveToFolder(
+            call.argument<List<String>>("paths")!!,
+            call.argument<String>("folder")!!,
+            call.argument<Boolean>("consent") ?: true,
+        )
+        "requestWritePaths" -> requestWritePaths(call.argument<List<String>>("paths")!!)
+        "isPartialAccess" -> isPartialAccess()
+        "rename" -> rename(
+            call.argument<String>("path")!!,
+            call.argument<String>("name")!!,
+        )
+        "scan" -> {
+            scan(call.argument<List<String>>("paths")!!)
+            true
+        }
+        "freeBytes" -> StatFs(Environment.getExternalStorageDirectory().path).availableBytes
+        else -> throw IllegalArgumentException("unknown method ${call.method}")
+    }
+
+    @Suppress("DEPRECATION")
+    private fun picturesRoot(): File =
+        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+
+    private fun useMediaStore() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+
+    private fun relativePath(folder: String) =
+        "${Environment.DIRECTORY_PICTURES}/AgeLapse/$folder/"
+
+    private fun collection(): Uri =
+        MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+
+    private fun mimeFor(name: String, given: String?): String {
+        if (!given.isNullOrEmpty()) return given
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "image/*"
+    }
+
+    // ---------------------------------------------------------------- copyIn
+
+    /**
+     * Copies [src] into Pictures/AgeLapse/[folder]/[name].
+     * Returns {"path": dest} on success, {"exists": dest} when a finished file
+     * already has that name (Dart decides whether it is the same photo), or
+     * {"error": code} when the copy could not be made.
+     */
+    private fun copyIn(
+        src: String,
+        folder: String,
+        name: String,
+        mime: String?,
+        dateTakenMs: Long?,
+        modifiedMs: Long?,
+    ): Map<String, Any?> {
+        val dest = File(File(picturesRoot(), "AgeLapse/$folder"), name)
+        return if (useMediaStore()) {
+            copyInMediaStore(src, folder, name, mime, dateTakenMs, modifiedMs, dest)
+        } else {
+            copyInLegacy(src, dest, modifiedMs)
+        }
+    }
+
+    private fun copyInLegacy(src: String, dest: File, modifiedMs: Long?): Map<String, Any?> {
+        val dir = dest.parentFile!!
+        if (!dir.exists() && !dir.mkdirs()) return mapOf("error" to "mkdir_failed")
+        if (dest.exists()) return mapOf("exists" to dest.absolutePath)
+        val tmp = File(dir, ".${dest.name}.agelapse-tmp")
+        try {
+            File(src).copyTo(tmp, overwrite = true)
+            if (!tmp.renameTo(dest)) {
+                tmp.delete()
+                return mapOf("error" to "rename_failed")
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            return mapOf("error" to "copy_failed: ${e.message}")
+        }
+        if (modifiedMs != null) dest.setLastModified(modifiedMs)
+        scan(listOf(dest.absolutePath))
+        return mapOf("path" to dest.absolutePath)
+    }
+
+    private fun copyInMediaStore(
+        src: String,
+        folder: String,
+        name: String,
+        mime: String?,
+        dateTakenMs: Long?,
+        modifiedMs: Long?,
+        dest: File,
+    ): Map<String, Any?> {
+        val resolver = contentResolver
+        val relPath = relativePath(folder)
+
+        // A finished file with this name, or a stale pending row of ours from
+        // a copy that was killed half way.
+        val args = Bundle().apply {
+            putString(
+                ContentResolver.QUERY_ARG_SQL_SELECTION,
+                "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME}=?",
+            )
+            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(relPath, name))
+            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+        }
+        resolver.query(
+            collection(),
+            arrayOf(
+                MediaStore.MediaColumns._ID,
+                MediaStore.MediaColumns.IS_PENDING,
+                MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
+            ),
+            args,
+            null,
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val id = c.getLong(0)
+                val pending = c.getInt(1) == 1
+                val owner = c.getString(2)
+                if (pending && owner == packageName) {
+                    resolver.delete(ContentUris.withAppendedId(collection(), id), null, null)
+                } else if (!pending) {
+                    return mapOf("exists" to dest.absolutePath)
+                }
+            }
+        }
+        if (dest.exists()) return mapOf("exists" to dest.absolutePath)
+
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeFor(name, mime))
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+            if (dateTakenMs != null) put(MediaStore.Images.Media.DATE_TAKEN, dateTakenMs)
+        }
+        val uri = try {
+            resolver.insert(collection(), values)
+        } catch (e: Exception) {
+            return mapOf("error" to "insert_refused: ${e.message}")
+        } ?: return mapOf("error" to "insert_refused")
+
+        try {
+            resolver.openOutputStream(uri, "w")!!.use { out ->
+                FileInputStream(src).use { it.copyTo(out, 1 shl 16) }
+            }
+            val done = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+                if (dateTakenMs != null) put(MediaStore.Images.Media.DATE_TAKEN, dateTakenMs)
+            }
+            resolver.update(uri, done, null, null)
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            return mapOf("error" to "copy_failed: ${e.message}")
+        }
+
+        // MediaStore renames silently on a clash ("x (1).jpg"). The file name
+        // is the photo's timestamp, so a renamed copy is useless: drop it.
+        val finalName = resolver.query(
+            uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null,
+        )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        if (finalName != name) {
+            runCatching { resolver.delete(uri, null, null) }
+            return mapOf("exists" to dest.absolutePath)
+        }
+        if (modifiedMs != null) runCatching { dest.setLastModified(modifiedMs) }
+        return mapOf("path" to dest.absolutePath)
+    }
+
+    // ---------------------------------------------------------------- lookup
+
+    private fun idForPath(path: String): Long? {
+        contentResolver.query(
+            collection(),
+            arrayOf(MediaStore.MediaColumns._ID),
+            "${MediaStore.MediaColumns.DATA}=?",
+            arrayOf(path),
+            null,
+        )?.use { c -> if (c.moveToFirst()) return c.getLong(0) }
+        return null
+    }
+
+    // ---------------------------------------------------------------- consent
+
+    /**
+     * Shows the system dialog that lets the user approve changing or deleting
+     * files this install does not own (after a reinstall or "clear data").
+     * Blocks the worker thread until the user answers.
+     */
+    private fun askConsent(intent: PendingIntent): Boolean {
+        val latch = CountDownLatch(1)
+        consentLatch = latch
+        consentGranted = false
+        mainHandler.post {
+            try {
+                startIntentSenderForResult(intent.intentSender, consentRequestCode, null, 0, 0, 0)
+            } catch (e: Exception) {
+                latch.countDown()
+            }
+        }
+        latch.await(10, TimeUnit.MINUTES)
+        consentLatch = null
+        return consentGranted
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == consentRequestCode) {
+            consentGranted = resultCode == Activity.RESULT_OK
+            consentLatch?.countDown()
+            return
+        }
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    // ---------------------------------------------------------------- delete
+
+    /**
+     * Returns {"deleted": [...], "failed": [...]}. Missing files count as
+     * deleted. Files this install does not own are deleted after one system
+     * consent dialog for all of them when [consent] is true, and reported as
+     * failed (no dialog) when it is false.
+     */
+    private fun delete(paths: List<String>, consent: Boolean): Map<String, Any?> {
+        val deleted = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        if (!useMediaStore()) {
+            for (p in paths) {
+                val f = File(p)
+                if (!f.exists() || f.delete()) deleted.add(p) else failed.add(p)
+            }
+            scan(paths)
+            return mapOf("deleted" to deleted, "failed" to failed)
+        }
+        val needConsent = mutableMapOf<String, Uri>()
+        for (p in paths) {
+            val id = idForPath(p)
+            if (id == null) {
+                val f = File(p)
+                if (!f.exists() || f.delete()) deleted.add(p) else failed.add(p)
+                continue
+            }
+            val uri = ContentUris.withAppendedId(collection(), id)
+            try {
+                contentResolver.delete(uri, null, null)
+                deleted.add(p)
+            } catch (e: SecurityException) {
+                needConsent[p] = uri
+            } catch (e: Exception) {
+                failed.add(p)
+            }
+        }
+        if (needConsent.isNotEmpty()) {
+            val ok = consent && askConsent(
+                MediaStore.createDeleteRequest(contentResolver, needConsent.values.toList()),
+            )
+            for (p in needConsent.keys) {
+                if (ok && !File(p).exists()) deleted.add(p) else failed.add(p)
+            }
+        }
+        return mapOf("deleted" to deleted, "failed" to failed)
+    }
+
+    // ---------------------------------------------------------------- move
+
+    /**
+     * Moves each file into Pictures/AgeLapse/[folder], keeping its name.
+     * Returns {"moved": {old: new}, "failed": [...]}.
+     */
+    private fun moveToFolder(
+        paths: List<String>,
+        folder: String,
+        consent: Boolean,
+    ): Map<String, Any?> {
+        val moved = mutableMapOf<String, String>()
+        val failed = mutableListOf<String>()
+        val destDir = File(picturesRoot(), "AgeLapse/$folder")
+        if (!useMediaStore()) {
+            if (!destDir.exists()) destDir.mkdirs()
+            val scanList = mutableListOf<String>()
+            for (p in paths) {
+                val src = File(p)
+                val dst = File(destDir, src.name)
+                if (dst.exists() || !src.renameTo(dst)) {
+                    failed.add(p)
+                } else {
+                    moved[p] = dst.absolutePath
+                    scanList.add(p)
+                    scanList.add(dst.absolutePath)
+                }
+            }
+            scan(scanList)
+            return mapOf("moved" to moved, "failed" to failed)
+        }
+        val relPath = relativePath(folder)
+        val needConsent = mutableMapOf<String, Uri>()
+        fun tryMove(p: String, uri: Uri): Boolean {
+            val name = File(p).name
+            val dst = File(destDir, name)
+            if (dst.exists()) return false
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+            }
+            contentResolver.update(uri, values, null, null)
+            val finalName = contentResolver.query(
+                uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null,
+            )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            if (finalName != name) {
+                // Renamed on a clash: put it back where it was.
+                val back = ContentValues().apply {
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativeOf(p))
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                }
+                runCatching { contentResolver.update(uri, back, null, null) }
+                return false
+            }
+            moved[p] = dst.absolutePath
+            return true
+        }
+        for (p in paths) {
+            val id = idForPath(p)
+            if (id == null) {
+                failed.add(p)
+                continue
+            }
+            val uri = ContentUris.withAppendedId(collection(), id)
+            try {
+                if (!tryMove(p, uri)) failed.add(p)
+            } catch (e: SecurityException) {
+                needConsent[p] = uri
+            } catch (e: Exception) {
+                failed.add(p)
+            }
+        }
+        if (!consent) failed.addAll(needConsent.keys)
+        if (consent && needConsent.isNotEmpty()) {
+            val ok = askConsent(
+                MediaStore.createWriteRequest(contentResolver, needConsent.values.toList()),
+            )
+            for ((p, uri) in needConsent) {
+                val done = ok && runCatching { tryMove(p, uri) }.getOrDefault(false)
+                if (!done) failed.add(p)
+            }
+        }
+        return mapOf("moved" to moved, "failed" to failed)
+    }
+
+    private fun relativeOf(path: String): String {
+        val root = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/') + "/"
+        val parent = File(path).parent ?: return ""
+        return parent.removePrefix(root).trimEnd('/') + "/"
+    }
+
+    // ---------------------------------------------------------------- rename
+
+    /** Renames one file in place. Returns the new path, or null. */
+    private fun rename(path: String, name: String): String? {
+        val src = File(path)
+        val dst = File(src.parentFile, name)
+        if (dst.exists()) return null
+        if (!useMediaStore()) {
+            if (!src.renameTo(dst)) return null
+            scan(listOf(path, dst.absolutePath))
+            return dst.absolutePath
+        }
+        val id = idForPath(path) ?: return null
+        val uri = ContentUris.withAppendedId(collection(), id)
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+        }
+        fun attempt(): Boolean {
+            contentResolver.update(uri, values, null, null)
+            return dst.exists()
+        }
+        return try {
+            if (attempt()) dst.absolutePath else null
+        } catch (e: SecurityException) {
+            val ok = askConsent(MediaStore.createWriteRequest(contentResolver, listOf(uri)))
+            if (ok && runCatching { attempt() }.getOrDefault(false)) dst.absolutePath else null
+        }
+    }
+
+    // ---------------------------------------------------------------- listing
+
+    /**
+     * Files in Pictures/AgeLapse/[folder] that this app can see:
+     * [{"name", "path", "size", "modifiedMs", "owned"}].
+     */
+    private fun listFolder(folder: String): List<Map<String, Any?>> {
+        val dir = File(picturesRoot(), "AgeLapse/$folder")
+        val out = mutableListOf<Map<String, Any?>>()
+        if (!useMediaStore()) {
+            dir.listFiles()?.forEach { f ->
+                if (f.isFile && !f.name.startsWith(".")) {
+                    out.add(
+                        mapOf(
+                            "name" to f.name,
+                            "path" to f.absolutePath,
+                            "size" to f.length(),
+                            "modifiedMs" to f.lastModified(),
+                            "owned" to true,
+                        ),
+                    )
+                }
+            }
+            return out
+        }
+        contentResolver.query(
+            collection(),
+            arrayOf(
+                MediaStore.MediaColumns.DISPLAY_NAME,
+                MediaStore.MediaColumns.SIZE,
+                MediaStore.MediaColumns.DATE_MODIFIED,
+                MediaStore.MediaColumns.OWNER_PACKAGE_NAME,
+            ),
+            "${MediaStore.MediaColumns.RELATIVE_PATH}=?",
+            arrayOf(relativePath(folder)),
+            null,
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val name = c.getString(0) ?: continue
+                out.add(
+                    mapOf(
+                        "name" to name,
+                        "path" to File(dir, name).absolutePath,
+                        "size" to c.getLong(1),
+                        "modifiedMs" to c.getLong(2) * 1000L,
+                        "owned" to (c.getString(3) == packageName),
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
+    /** Names of the folders under Pictures/AgeLapse that hold at least one image. */
+    private fun listFolders(): List<String> {
+        val names = mutableSetOf<String>()
+        File(picturesRoot(), "AgeLapse").listFiles()?.forEach { f ->
+            if (f.isDirectory) names.add(f.name)
+        }
+        if (useMediaStore()) {
+            val prefix = "${Environment.DIRECTORY_PICTURES}/AgeLapse/"
+            contentResolver.query(
+                collection(),
+                arrayOf(MediaStore.MediaColumns.RELATIVE_PATH),
+                "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                arrayOf("$prefix%"),
+                null,
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val rel = c.getString(0) ?: continue
+                    val rest = rel.removePrefix(prefix).trimEnd('/')
+                    if (rest.isNotEmpty() && !rest.contains('/')) names.add(rest)
+                }
+            }
+        }
+        return names.toList()
+    }
+
+    /**
+     * Every image on the primary volume outside Pictures/AgeLapse that this
+     * app can read: [{"id", "path", "size", "owned"}]. Used to find gallery
+     * copies of project photos (the caller compares sizes, then hashes).
+     */
+    private fun queryGallery(): List<Map<String, Any?>> {
+        val out = mutableListOf<Map<String, Any?>>()
+        val prefix = "${Environment.DIRECTORY_PICTURES}/AgeLapse/"
+        val ownerCol = if (useMediaStore()) MediaStore.MediaColumns.OWNER_PACKAGE_NAME else null
+        val projection = listOfNotNull(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DATA,
+            MediaStore.MediaColumns.SIZE,
+            ownerCol,
+        ).toTypedArray()
+        contentResolver.query(
+            collection(),
+            projection,
+            "${MediaStore.MediaColumns.RELATIVE_PATH} IS NULL OR ${MediaStore.MediaColumns.RELATIVE_PATH} NOT LIKE ?",
+            arrayOf("$prefix%"),
+            null,
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val path = c.getString(1) ?: continue
+                out.add(
+                    mapOf(
+                        "id" to c.getLong(0),
+                        "path" to path,
+                        "size" to c.getLong(2),
+                        "owned" to (ownerCol == null || c.getString(3) == packageName),
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
+    private fun pathForId(id: Long): String? {
+        contentResolver.query(
+            ContentUris.withAppendedId(collection(), id),
+            arrayOf(MediaStore.MediaColumns.DATA),
+            null,
+            null,
+            null,
+        )?.use { c -> if (c.moveToFirst()) return c.getString(0) }
+        return null
+    }
+
+    private fun isOwned(uri: Uri): Boolean {
+        if (!useMediaStore()) return true
+        contentResolver.query(
+            uri, arrayOf(MediaStore.MediaColumns.OWNER_PACKAGE_NAME), null, null, null,
+        )?.use { c -> if (c.moveToFirst()) return c.getString(0) == packageName }
+        return false
+    }
+
+    // ---------------------------------------------------------------- media ids
+
+    /**
+     * Asks once for permission to change the given gallery photos. API 30+
+     * shows the system dialog for the ones this app does not own; API 29 has
+     * no such dialog (legacy storage and the storage permission cover it).
+     */
+    private fun requestWrite(ids: List<Long>): Boolean {
+        if (!useMediaStore()) return true
+        val uris = ids.map { ContentUris.withAppendedId(collection(), it) }.filter { !isOwned(it) }
+        if (uris.isEmpty()) return true
+        return askConsent(MediaStore.createWriteRequest(contentResolver, uris))
+    }
+
+    /**
+     * One system dialog for write access to the given files AgeLapse does not
+     * own (API 30+). True when nothing needed asking or the user allowed it.
+     */
+    private fun requestWritePaths(paths: List<String>): Boolean {
+        if (!useMediaStore()) return true
+        val uris = paths.mapNotNull { p -> idForPath(p)?.let { ContentUris.withAppendedId(collection(), it) } }
+            .filter { !isOwned(it) }
+        if (uris.isEmpty()) return true
+        return askConsent(MediaStore.createWriteRequest(contentResolver, uris))
+    }
+
+    /** Android 14 "Select photos": only some gallery photos are visible. */
+    private fun isPartialAccess(): Boolean {
+        if (Build.VERSION.SDK_INT < 34) return false
+        val full = checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val partial = checkSelfPermission(
+            android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        return !full && partial
+    }
+
+    /**
+     * Moves gallery photo [id] to Pictures/AgeLapse/[folder]/[name].
+     * Returns {"path": new} or {"error": code}. Needs write access to the row
+     * (owned, granted by [requestWrite], or legacy storage on API 29).
+     */
+    private fun moveMedia(id: Long, folder: String, name: String): Map<String, Any?> {
+        val destDir = File(picturesRoot(), "AgeLapse/$folder")
+        val dst = File(destDir, name)
+        val srcPath = pathForId(id) ?: return mapOf("error" to "not_found")
+        if (dst.exists()) return mapOf("error" to "name_in_use")
+        if (!useMediaStore()) {
+            if (!destDir.exists() && !destDir.mkdirs()) return mapOf("error" to "mkdir_failed")
+            val src = File(srcPath)
+            val modified = src.lastModified()
+            if (!src.renameTo(dst)) return mapOf("error" to "rename_failed")
+            if (modified > 0) dst.setLastModified(modified)
+            scan(listOf(srcPath, dst.absolutePath))
+            return mapOf("path" to dst.absolutePath)
+        }
+        val uri = ContentUris.withAppendedId(collection(), id)
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath(folder))
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+        }
+        try {
+            contentResolver.update(uri, values, null, null)
+        } catch (e: SecurityException) {
+            return mapOf("error" to "no_access")
+        } catch (e: Exception) {
+            return mapOf("error" to "update_failed: ${e.message}")
+        }
+        val finalName = contentResolver.query(
+            uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null,
+        )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        if (finalName != name || !dst.exists()) {
+            // Renamed on a clash, or not where expected: put it back.
+            val back = ContentValues().apply {
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativeOf(srcPath))
+                put(MediaStore.MediaColumns.DISPLAY_NAME, File(srcPath).name)
+            }
+            runCatching { contentResolver.update(uri, back, null, null) }
+            return mapOf("error" to "name_in_use")
+        }
+        return mapOf("path" to dst.absolutePath)
+    }
+
+    /**
+     * Deletes gallery photos by id with one system consent dialog for all the
+     * ones this app does not own (API 30+). Returns the ids that are gone.
+     */
+    private fun deleteMedia(ids: List<Long>): List<Long> {
+        val gone = mutableListOf<Long>()
+        val needConsent = mutableMapOf<Long, Uri>()
+        val scanList = mutableListOf<String>()
+        for (id in ids) {
+            val uri = ContentUris.withAppendedId(collection(), id)
+            val path = pathForId(id)
+            if (path == null) {
+                gone.add(id)
+                continue
+            }
+            if (useMediaStore() && !isOwned(uri)) {
+                needConsent[id] = uri
+                continue
+            }
+            try {
+                if (!useMediaStore()) {
+                    val f = File(path)
+                    if (!f.exists() || f.delete()) {
+                        gone.add(id)
+                        scanList.add(path)
+                    }
+                } else {
+                    contentResolver.delete(uri, null, null)
+                    gone.add(id)
+                }
+            } catch (e: SecurityException) {
+                needConsent[id] = uri
+            } catch (e: Exception) {
+                // left in place
+            }
+        }
+        scan(scanList)
+        if (needConsent.isNotEmpty() && useMediaStore()) {
+            val ok = askConsent(
+                MediaStore.createDeleteRequest(contentResolver, needConsent.values.toList()),
+            )
+            if (ok) {
+                for (id in needConsent.keys) if (pathForId(id) == null) gone.add(id)
+            }
+        }
+        return gone
+    }
+
+    // ---------------------------------------------------------------- scan
+
+    private fun scan(paths: List<String>) {
+        if (paths.isEmpty()) return
+        val latch = CountDownLatch(paths.size)
+        MediaScannerConnection.scanFile(this, paths.toTypedArray(), null) { _, _ ->
+            latch.countDown()
+        }
+        latch.await(30, TimeUnit.SECONDS)
+    }
+}

@@ -11,6 +11,7 @@ import '../services/database_helper.dart';
 import '../services/face_stabilizer.dart';
 import '../services/log_service.dart';
 import '../services/reminder_scheduler.dart';
+import '../services/shared_photo_storage.dart';
 import '../services/stabilization_service.dart';
 import '../services/thumbnail_service.dart';
 import '../services/user_data_jobs.dart';
@@ -174,6 +175,22 @@ class ProjectUtils {
       return false;
     }
 
+    // A photo kept in Pictures/AgeLapse leaves the gallery while it is in
+    // Recently Deleted (Android 10+ shared projects).
+    if (SharedPhotoStorage.instance.isSupported) {
+      try {
+        final String rawPath =
+            await DirUtils.getRawPhotoPathFromTimestampAndProjectId(
+              timestamp,
+              projectId,
+              fileExtension: originalInfo?['fileExtension'] as String?,
+            );
+        await SharedPhotoStorage.instance.onSoftDeleted(projectId, rawPath);
+      } catch (e) {
+        LogService.instance.log("Shared photo trash move failed: $e");
+      }
+    }
+
     final rowId = originalInfo?['id'];
     if (rowId != null) {
       try {
@@ -255,6 +272,14 @@ class ProjectUtils {
 
     if (fileExtension != null && fileExtension.isNotEmpty) {
       try {
+        await SharedPhotoStorage.instance.onRestored(
+          projectId,
+          '$timestamp$fileExtension',
+        );
+      } catch (e) {
+        LogService.instance.log("Shared photo restore move failed: $e");
+      }
+      try {
         final String rawPath =
             await DirUtils.getRawPhotoPathFromTimestampAndProjectId(
               timestamp,
@@ -329,10 +354,15 @@ class ProjectUtils {
   /// [imagePath] is the raw photo file path; it is used to derive the
   /// timestamp and stabilized companion paths even if the file no longer
   /// exists on disk.
+  ///
+  /// [interactive] is false for the launch-time purge: a photo in
+  /// Pictures/AgeLapse that needs the user's consent to delete is then left
+  /// in the gallery and no longer tracked.
   static Future<PermDeleteOutcome> permanentlyDeleteImage(
     File image,
-    int projectId,
-  ) async {
+    int projectId, {
+    bool interactive = true,
+  }) async {
     final String timestamp = path.basenameWithoutExtension(image.path);
     final int? parsedTs = int.tryParse(timestamp);
     if (parsedTs == null) {
@@ -441,7 +471,19 @@ class ProjectUtils {
     }
 
     try {
-      if (await image.exists()) {
+      if (SharedPhotoStorage.instance.isSharedPath(image.path)) {
+        final bool gone = await SharedPhotoStorage.instance.deleteRawFile(
+          projectId,
+          image.path,
+          interactive: interactive,
+        );
+        if (!gone) {
+          sensitiveFilesAllGone = false;
+          LogService.instance.log(
+            "Shared photo left in Pictures (no consent): ${image.path}",
+          );
+        }
+      } else if (await image.exists()) {
         await deleteFile(image);
         if (await image.exists()) {
           sensitiveFilesAllGone = false;
@@ -586,7 +628,11 @@ class ProjectUtils {
               projectId,
               fileExtension: fileExtension,
             );
-        final outcome = await permanentlyDeleteImage(File(rawPath), projectId);
+        final outcome = await permanentlyDeleteImage(
+          File(rawPath),
+          projectId,
+          interactive: false,
+        );
         if (outcome == PermDeleteOutcome.success ||
             outcome == PermDeleteOutcome.filesPartiallyRemain) {
           // The DB row is gone in both cases. The purge counts both as

@@ -11,6 +11,7 @@ import 'package:vibration/vibration.dart';
 import '../services/async_mutex.dart';
 import '../services/database_helper.dart';
 import '../services/log_service.dart';
+import '../services/shared_photo_storage.dart';
 import '../services/thumbnail_service.dart';
 import 'dir_utils.dart';
 import 'format_decode_utils.dart';
@@ -348,6 +349,15 @@ class CameraUtils {
             captureOffsetMin,
           );
 
+          // Shared projects keep the file in Pictures/AgeLapse (Android 10+).
+          final bool sharedProject = await SharedPhotoStorage.instance
+              .isShared(projectId);
+          await SharedPhotoStorage.instance.placeNewPhoto(
+            projectId,
+            rawPhotoPath,
+            dateTakenMs: tsInt,
+          );
+
           if (refreshSettings != null) refreshSettings();
 
           ThumbnailService.instance.emit(
@@ -359,7 +369,8 @@ class CameraUtils {
             ),
           );
 
-          if (await SettingsUtil.loadSaveToCameraRoll()) {
+          // A shared project's photos are already in the gallery.
+          if (!sharedProject && await SettingsUtil.loadSaveToCameraRoll()) {
             CameraUtils.saveImageToGallery(rawPhotoPath);
           }
 
@@ -488,12 +499,13 @@ class CameraUtils {
           timestamp,
           projectId,
         );
-        final rawPhotoPath =
-            await DirUtils.getRawPhotoPathFromTimestampAndProjectId(
-              timestamp,
-              projectId,
-              fileExtension: extension,
-            );
+        // The staged copy in photos_raw; a shared project moves it to
+        // Pictures/AgeLapse once the row exists.
+        final rawPhotoPath = await DirUtils.getInternalRawPhotoPath(
+          timestamp,
+          projectId,
+          extension,
+        );
         await _preserveModifiedTime(
           sourcePath: originalFilePath ?? imgPath,
           targetPath: rawPhotoPath,
@@ -549,6 +561,13 @@ class CameraUtils {
           timestamp,
           projectId,
           captureOffsetMin,
+        );
+
+        await SharedPhotoStorage.instance.placeNewPhoto(
+          projectId,
+          rawPhotoPath,
+          dateTakenMs: tsInt,
+          importSourcePath: imgPath,
         );
 
         if (refreshSettings != null) {

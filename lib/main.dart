@@ -27,6 +27,7 @@ import '../widgets/main_navigation.dart';
 import '../widgets/update_banner.dart';
 import '../theme/theme.dart';
 import '../services/database_import_ffi.dart';
+import '../services/shared_photo_storage.dart';
 import '../utils/dir_utils.dart';
 import '../utils/platform_utils.dart';
 import '../utils/project_utils.dart';
@@ -163,6 +164,10 @@ Future<void> _main() async {
 
 Future<void> _initializeApp() async {
   await DB.instance.createTablesIfNotExist();
+
+  // Android 10+: projects may keep their photos in Pictures/AgeLapse. Must be
+  // ready before anything looks up a photo path.
+  await SharedPhotoStorage.instance.init();
 
   // Purge expired Recently Deleted photos in the background, never block UI.
   unawaited(ProjectUtils.purgeExpiredDeletedImages());

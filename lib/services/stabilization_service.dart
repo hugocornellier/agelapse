@@ -820,7 +820,11 @@ class StabilizationService {
 
     try {
       final rawPhotoPath =
-          '${await DirUtils.getRawPhotoDirPath(projectId)}/${photo['timestamp']}${photo['fileExtension']}';
+          await DirUtils.getRawPhotoPathFromTimestampAndProjectId(
+            photo['timestamp'].toString(),
+            projectId,
+            fileExtension: photo['fileExtension'] as String?,
+          );
       final result = await CrashLoopGuard.instance.runPhoto(
         projectId,
         photo['timestamp']?.toString(),

@@ -1,0 +1,341 @@
+/// Pure decisions behind Android shared photo storage
+/// (docs/android-shared-photo-storage.md). No I/O and no Flutter, so every
+/// rule here is unit tested on its own.
+library;
+
+/// Where a project's source photo file lives.
+enum PhotoLocation { internal, shared }
+
+/// Storage mode of a project, as stored in the `photo_storage_mode` setting.
+enum PhotoStorageMode {
+  internal,
+  shared;
+
+  static PhotoStorageMode parse(String? value) =>
+      value == 'shared' ? PhotoStorageMode.shared : PhotoStorageMode.internal;
+
+  String get value => name;
+
+  PhotoLocation get location => this == PhotoStorageMode.shared
+      ? PhotoLocation.shared
+      : PhotoLocation.internal;
+}
+
+/// Picks the location of the file named [fileName].
+///
+/// The preferred location is [migrationTarget] while a migration is running
+/// (its journal exists), otherwise the project [mode]. A file present there
+/// wins; a file present only in the other location is used from there (a
+/// photo that failed to move, a half-done migration, a photo in the trash);
+/// an unknown file resolves to the preferred location.
+PhotoLocation resolveLocation({
+  required PhotoStorageMode mode,
+  PhotoLocation? migrationTarget,
+  required String fileName,
+  required Set<String> internalNames,
+  required Set<String> sharedNames,
+}) {
+  final preferred = migrationTarget ?? mode.location;
+  final other = preferred == PhotoLocation.shared
+      ? PhotoLocation.internal
+      : PhotoLocation.shared;
+  bool has(PhotoLocation l) => l == PhotoLocation.shared
+      ? sharedNames.contains(fileName)
+      : internalNames.contains(fileName);
+  if (has(preferred)) return preferred;
+  if (has(other)) return other;
+  return preferred;
+}
+
+/// State of a prompt that is asked at most twice (the C move prompt and the
+/// C2 duplicate cleanup offer). Stored as a string setting:
+///
+/// * empty: never shown, show at the next chance;
+/// * `later:<ms>`: dismissed once at `<ms>`, show again at a chance at least
+///   [retryAfter] later;
+/// * `never`: dismissed twice, never show;
+/// * `done`: accepted, decided in settings, or not applicable.
+class OfferState {
+  static const Duration retryAfter = Duration(hours: 24);
+
+  final String kind; // '', 'later', 'never', 'done'
+  final int? dismissedAtMs;
+
+  const OfferState._(this.kind, [this.dismissedAtMs]);
+
+  static const OfferState unseen = OfferState._('');
+  static const OfferState never = OfferState._('never');
+  static const OfferState done = OfferState._('done');
+  static OfferState later(int ms) => OfferState._('later', ms);
+
+  static OfferState parse(String? raw) {
+    final v = (raw ?? '').trim();
+    if (v == 'never') return never;
+    if (v == 'done') return done;
+    if (v.startsWith('later:')) {
+      final ms = int.tryParse(v.substring(6));
+      // A broken timestamp still counts as dismissed once.
+      return later(ms ?? 0);
+    }
+    return unseen;
+  }
+
+  String serialize() => kind == 'later' ? 'later:$dismissedAtMs' : kind;
+
+  bool get isFinal => kind == 'never' || kind == 'done';
+
+  /// Whether the prompt may be shown at [nowMs].
+  bool shouldShow(int nowMs) {
+    switch (kind) {
+      case '':
+        return true;
+      case 'later':
+        return nowMs - (dismissedAtMs ?? 0) >= retryAfter.inMilliseconds;
+      default:
+        return false;
+    }
+  }
+
+  /// The state after the user picked "Not now" (or dismissed it) at [nowMs].
+  OfferState afterNotNow(int nowMs) {
+    switch (kind) {
+      case '':
+        return later(nowMs);
+      case 'later':
+        return never;
+      default:
+        return this;
+    }
+  }
+
+  /// The state after the user accepted.
+  OfferState afterAccept() => done;
+
+  @override
+  bool operator ==(Object other) =>
+      other is OfferState &&
+      other.kind == kind &&
+      other.dismissedAtMs == dismissedAtMs;
+
+  @override
+  int get hashCode => Object.hash(kind, dismissedAtMs);
+
+  @override
+  String toString() => 'OfferState(${serialize()})';
+}
+
+/// A file found in a project's shared folder.
+class FolderFile {
+  final String name;
+  final int size;
+  final bool owned;
+
+  const FolderFile(this.name, this.size, {this.owned = true});
+}
+
+/// A photo the database expects, by file name (`<timestamp><ext>`).
+class ExpectedPhoto {
+  final String name;
+
+  /// Size recorded at import, or null when unknown.
+  final int? size;
+
+  /// Whether the database says this photo's file is in the shared folder.
+  final bool expectShared;
+
+  const ExpectedPhoto(this.name, {this.size, this.expectShared = true});
+}
+
+class FolderScanResult {
+  /// Expected in the shared folder but not there.
+  final List<String> missing;
+
+  /// There, but with a different size than recorded (edited elsewhere).
+  final List<String> changed;
+
+  /// Images in the folder that no photo of the project uses.
+  final List<String> added;
+
+  const FolderScanResult(this.missing, this.changed, this.added);
+
+  bool get isEmpty => missing.isEmpty && changed.isEmpty && added.isEmpty;
+}
+
+const Set<String> _imageExtensions = {
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.heic',
+  '.heif',
+  '.avif',
+  '.dng',
+  '.tif',
+  '.tiff',
+  '.bmp',
+  '.gif',
+};
+
+bool looksLikeImageName(String name) {
+  final dot = name.lastIndexOf('.');
+  if (dot <= 0) return false;
+  return _imageExtensions.contains(name.substring(dot).toLowerCase());
+}
+
+/// Compares the files in a shared folder with what the database expects.
+///
+/// [partialAccess] is true on Android 14 with "Select photos": then files the
+/// app does not own may simply be invisible, so only owned files count as
+/// missing. [knownElsewhere] are names whose file is known to be in internal
+/// storage (failed moves, trash) and so are not missing from the folder.
+FolderScanResult scanFolder({
+  required List<ExpectedPhoto> expected,
+  required List<FolderFile> folder,
+  Set<String> ignored = const {},
+  Set<String> knownElsewhere = const {},
+  Set<String> ownedNamesIfPartial = const {},
+  bool partialAccess = false,
+}) {
+  final byName = {for (final f in folder) f.name: f};
+  final expectedNames = <String>{};
+  final missing = <String>[];
+  final changed = <String>[];
+  for (final e in expected) {
+    expectedNames.add(e.name);
+    if (!e.expectShared || knownElsewhere.contains(e.name)) continue;
+    final f = byName[e.name];
+    if (f == null) {
+      if (partialAccess && !ownedNamesIfPartial.contains(e.name)) continue;
+      missing.add(e.name);
+    } else if (e.size != null && e.size! > 0 && f.size != e.size) {
+      changed.add(e.name);
+    }
+  }
+  final added = <String>[
+    for (final f in folder)
+      if (!expectedNames.contains(f.name) &&
+          !ignored.contains(f.name) &&
+          !f.name.startsWith('.') &&
+          looksLikeImageName(f.name))
+        f.name,
+  ];
+  missing.sort();
+  changed.sort();
+  added.sort();
+  return FolderScanResult(missing, changed, added);
+}
+
+/// A project photo considered for duplicate cleanup.
+class ProjectPhotoFile {
+  final String timestamp;
+  final String path;
+  final int size;
+
+  const ProjectPhotoFile(this.timestamp, this.path, this.size);
+}
+
+/// A photo in the phone gallery (outside Pictures/AgeLapse).
+class GalleryFile {
+  final int id;
+  final String path;
+  final int size;
+
+  const GalleryFile(this.id, this.path, this.size);
+}
+
+/// A verified duplicate: [gallery] has exactly the bytes of [project].
+class DuplicateMatch {
+  final ProjectPhotoFile project;
+  final GalleryFile gallery;
+
+  const DuplicateMatch(this.project, this.gallery);
+}
+
+/// Pairs that could be duplicates: same size, nothing else. Names are never
+/// used. A gallery file whose path is a project file is never a candidate.
+List<DuplicateMatch> sizeCandidates(
+  List<ProjectPhotoFile> project,
+  List<GalleryFile> gallery,
+) {
+  final bySize = <int, List<ProjectPhotoFile>>{};
+  final projectPaths = <String>{};
+  for (final p in project) {
+    if (p.size <= 0) continue;
+    bySize.putIfAbsent(p.size, () => []).add(p);
+    projectPaths.add(p.path);
+  }
+  final out = <DuplicateMatch>[];
+  for (final g in gallery) {
+    if (g.size <= 0 || projectPaths.contains(g.path)) continue;
+    final ps = bySize[g.size];
+    if (ps == null) continue;
+    for (final p in ps) {
+      out.add(DuplicateMatch(p, g));
+    }
+  }
+  return out;
+}
+
+/// Keeps only candidates whose two files hash the same. [hashOf] returns the
+/// SHA-256 of a file, or null if it cannot be read (then it is not a match).
+/// Each file is hashed at most once. A gallery file matches at most one
+/// project photo.
+Future<List<DuplicateMatch>> confirmDuplicates(
+  List<DuplicateMatch> candidates,
+  Future<String?> Function(String path) hashOf,
+) async {
+  final cache = <String, String?>{};
+  Future<String?> h(String path) async {
+    if (cache.containsKey(path)) return cache[path];
+    String? v;
+    try {
+      v = await hashOf(path);
+    } catch (_) {
+      v = null;
+    }
+    cache[path] = v;
+    return v;
+  }
+
+  final usedGallery = <int>{};
+  final out = <DuplicateMatch>[];
+  for (final c in candidates) {
+    if (usedGallery.contains(c.gallery.id)) continue;
+    final g = await h(c.gallery.path);
+    if (g == null) continue;
+    final p = await h(c.project.path);
+    if (p == null || p != g) continue;
+    usedGallery.add(c.gallery.id);
+    out.add(c);
+  }
+  return out;
+}
+
+/// Bytes that removing the gallery side of [matches] frees.
+int bytesFreed(List<DuplicateMatch> matches) {
+  final seen = <int>{};
+  var total = 0;
+  for (final m in matches) {
+    if (seen.add(m.gallery.id)) total += m.gallery.size;
+  }
+  return total;
+}
+
+/// "1.4 GB", "350 MB", "12 KB".
+String formatBytes(int bytes) {
+  const kb = 1024;
+  const mb = kb * 1024;
+  const gb = mb * 1024;
+  if (bytes >= gb) return '${(bytes / gb).toStringAsFixed(1)} GB';
+  if (bytes >= mb) return '${(bytes / mb).round()} MB';
+  if (bytes >= kb) return '${(bytes / kb).round()} KB';
+  return '$bytes B';
+}
+
+/// The timestamp of a file named `<13 digit ms><ext>`, else null.
+int? timestampFromFileName(String name) {
+  final dot = name.lastIndexOf('.');
+  final base = dot > 0 ? name.substring(0, dot) : name;
+  if (!RegExp(r'^\d{10,16}$').hasMatch(base)) return null;
+  return int.tryParse(base);
+}

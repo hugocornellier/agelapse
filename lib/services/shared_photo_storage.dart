@@ -1,0 +1,1522 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+
+import '../utils/dir_utils.dart';
+import '../utils/photo_folder_name.dart';
+import '../utils/test_mode.dart' as test_config;
+import 'database_helper.dart';
+import 'log_service.dart';
+import 'photo_migration.dart';
+import 'shared_photo_logic.dart';
+
+export 'shared_photo_logic.dart'
+    show PhotoStorageMode, OfferState, FolderScanResult, DuplicateMatch;
+
+/// Whether new projects keep their photos in Pictures/AgeLapse (Android 10+).
+/// The create-project sheet starts its switch from this value.
+const bool kSharedPhotoStorageDefaultForNewProjects = true;
+
+/// Setting keys (see `DB.defaultValues`).
+class SharedPhotoKeys {
+  SharedPhotoKeys._();
+  static const mode = 'photo_storage_mode';
+  static const folder = 'photo_storage_folder';
+  static const moveOffer = 'photo_storage_offer';
+  static const cleanupOffer = 'gallery_cleanup_offer';
+  static const ignored = 'photo_storage_ignored';
+  static const importInfoShown = 'import_copy_info_shown';
+  static const importInfoHidden = 'import_copy_info_hidden'; // global
+}
+
+/// Result of a migration, for the UI.
+class MigrationOutcome {
+  final MigrationResult result;
+  final bool started;
+  final String? blockedReason;
+  final int? bytesNeeded;
+  final bool rolledBack;
+
+  /// Sources that could not be deleted (a refused consent dialog).
+  final int sourcesKept;
+
+  const MigrationOutcome({
+    required this.result,
+    this.started = true,
+    this.blockedReason,
+    this.bytesNeeded,
+    this.rolledBack = false,
+    this.sourcesKept = 0,
+  });
+
+  factory MigrationOutcome.blocked(String reason, {int? bytesNeeded}) =>
+      MigrationOutcome(
+        result: MigrationResult(),
+        started: false,
+        blockedReason: reason,
+        bytesNeeded: bytesNeeded,
+      );
+}
+
+/// A gallery photo picked for a Move import (D).
+class _MoveSource {
+  final int mediaId;
+  const _MoveSource(this.mediaId);
+}
+
+class _ProjectState {
+  PhotoStorageMode mode;
+  String folder;
+
+  /// Source folder while a rename is moving the photos.
+  String? fromFolder;
+  PhotoLocation? migrationTarget;
+  final Set<String> internalNames = {};
+  final Set<String> sharedNames = {};
+  final Set<String> fromFolderNames = {};
+  final Map<String, bool> sharedOwned = {};
+
+  _ProjectState(this.mode, this.folder);
+
+  bool get hasShared =>
+      mode == PhotoStorageMode.shared ||
+      sharedNames.isNotEmpty ||
+      migrationTarget != null ||
+      fromFolder != null;
+}
+
+/// Keeps Android projects' source photos in `Pictures/AgeLapse/<folder>`.
+/// See docs/android-shared-photo-storage.md. Inert on every other platform,
+/// on Android 9 and in tests: every project is internal and every path is
+/// exactly what it was before.
+class SharedPhotoStorage {
+  SharedPhotoStorage._();
+
+  static final SharedPhotoStorage instance = SharedPhotoStorage._();
+
+  static const MethodChannel _channel = MethodChannel(
+    'com.hugocornellier.agelapse/shared_photos',
+  );
+
+  static const String journalName = 'photo_storage_migration.log';
+  static const String sizesName = 'photo_storage_sizes.json';
+  static const int reserveBytes = 200 * 1024 * 1024;
+
+  int sdkInt = 0;
+  String? _picturesRoot;
+  bool _ready = false;
+
+  final Map<int, _ProjectState> _states = {};
+  final Map<int, Future<_ProjectState>> _loading = {};
+  final Set<int> _migrating = {};
+  final Map<String, _MoveSource> _moveSources = {};
+
+  /// Moves and copies done by [placeNewPhoto] since [resetImportStats].
+  int importMoved = 0;
+  int importCopiedInsteadOfMoved = 0;
+
+  /// Android 10+ with the channel answering.
+  bool get isSupported => _ready && sdkInt >= 29;
+
+  /// API 30+: MediaStore writes and system consent dialogs.
+  bool get usesMediaStore => sdkInt >= 30;
+
+  String get sharedRoot => p.join(_picturesRoot ?? '', 'AgeLapse');
+
+  String sharedDirFor(String folder) => p.join(sharedRoot, folder);
+
+  /// `Pictures/AgeLapse/<folder>` for UI text.
+  static String displayPath(String folder) => 'Pictures/AgeLapse/$folder';
+
+  Future<void> init() async {
+    if (_ready || !Platform.isAndroid || test_config.isTestMode) return;
+    try {
+      final info = await _channel.invokeMapMethod<String, dynamic>('getInfo');
+      sdkInt = (info?['sdkInt'] as num?)?.toInt() ?? 0;
+      _picturesRoot = info?['picturesRoot'] as String?;
+      _ready = _picturesRoot != null;
+      // Fills the documents path cache [DirUtils.thumbnailPathForRaw] uses.
+      await DirUtils.getAppDocumentsDirPath();
+    } catch (e) {
+      LogService.instance.log('[SharedPhotos] init failed: $e');
+    }
+  }
+
+  // ------------------------------------------------------------ settings
+
+  Future<String> _get(String key, int projectId) =>
+      DB.instance.getSettingValueByTitle(key, projectId.toString());
+
+  Future<void> _set(String key, String value, int projectId) =>
+      DB.instance.setSettingByTitle(key, value, projectId.toString());
+
+  Future<OfferState> offerState(int projectId, String key) async =>
+      OfferState.parse(await _get(key, projectId));
+
+  Future<void> setOfferState(int projectId, String key, OfferState s) =>
+      _set(key, s.serialize(), projectId);
+
+  Future<bool> importInfoHidden() async =>
+      (await DB.instance.getSettingValueByTitle(
+        SharedPhotoKeys.importInfoHidden,
+      )) ==
+      'true';
+
+  Future<void> setImportInfoHidden() => DB.instance.setSettingByTitle(
+    SharedPhotoKeys.importInfoHidden,
+    'true',
+  );
+
+  Future<bool> importInfoShown(int projectId) async =>
+      (await _get(SharedPhotoKeys.importInfoShown, projectId)) == 'true';
+
+  Future<void> setImportInfoShown(int projectId) =>
+      _set(SharedPhotoKeys.importInfoShown, 'true', projectId);
+
+  Future<Set<String>> ignoredNames(int projectId) async {
+    try {
+      final raw = await _get(SharedPhotoKeys.ignored, projectId);
+      return (jsonDecode(raw) as List).cast<String>().toSet();
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> addIgnoredNames(int projectId, Iterable<String> names) async {
+    final set = await ignoredNames(projectId)..addAll(names);
+    await _set(SharedPhotoKeys.ignored, jsonEncode(set.toList()), projectId);
+  }
+
+  // ------------------------------------------------------------ state
+
+  Future<_ProjectState> _state(int projectId) {
+    final s = _states[projectId];
+    if (s != null) return Future.value(s);
+    return _loading[projectId] ??= _load(projectId).whenComplete(
+      () => _loading.remove(projectId),
+    );
+  }
+
+  Future<_ProjectState> _load(int projectId) async {
+    final mode = PhotoStorageMode.parse(
+      await _get(SharedPhotoKeys.mode, projectId),
+    );
+    final folder = await _get(SharedPhotoKeys.folder, projectId);
+    final s = _ProjectState(mode, folder);
+    final journal = await MigrationJournal.load(
+      await _journalPath(projectId),
+    );
+    if (journal != null) {
+      final h = journal.header;
+      s.migrationTarget = h.direction == MigrationDirection.toInternal
+          ? PhotoLocation.internal
+          : PhotoLocation.shared;
+      s.folder = h.folder;
+      if (h.direction == MigrationDirection.move) s.fromFolder = h.fromFolder;
+    }
+    await _listInto(projectId, s);
+    _states[projectId] = s;
+    return s;
+  }
+
+  Future<void> _listInto(int projectId, _ProjectState s) async {
+    s.internalNames.clear();
+    s.sharedNames.clear();
+    s.fromFolderNames.clear();
+    s.sharedOwned.clear();
+    try {
+      final dir = Directory(await DirUtils.getRawPhotoDirPath(projectId));
+      if (await dir.exists()) {
+        await for (final e in dir.list()) {
+          if (e is File) s.internalNames.add(p.basename(e.path));
+        }
+      }
+    } catch (_) {}
+    if (s.folder.isNotEmpty) {
+      for (final f in await listFolder(s.folder)) {
+        s.sharedNames.add(f.name);
+        s.sharedOwned[f.name] = f.owned;
+      }
+    }
+    final from = s.fromFolder;
+    if (from != null && from.isNotEmpty) {
+      for (final f in await listFolder(from)) {
+        s.fromFolderNames.add(f.name);
+      }
+    }
+  }
+
+  /// Re-reads a project's settings and file listings (after a migration,
+  /// on resume, after changes made elsewhere).
+  Future<void> reload(int projectId) async {
+    if (!isSupported) return;
+    _states.remove(projectId);
+    await _state(projectId);
+  }
+
+  void forget(int projectId) => _states.remove(projectId);
+
+  Future<PhotoStorageMode> modeOf(int projectId) async {
+    if (!isSupported) return PhotoStorageMode.internal;
+    return (await _state(projectId)).mode;
+  }
+
+  Future<bool> isShared(int projectId) async =>
+      (await modeOf(projectId)) == PhotoStorageMode.shared;
+
+  Future<String> folderOf(int projectId) async {
+    if (!isSupported) return '';
+    return (await _state(projectId)).folder;
+  }
+
+  bool isMigrating(int projectId) => _migrating.contains(projectId);
+
+  bool get anyMigrating => _migrating.isNotEmpty;
+
+  Future<String> _journalPath(int projectId) async =>
+      p.join(await DirUtils.getProjectDirPath(projectId), journalName);
+
+  Future<bool> hasPendingMigration(int projectId) async {
+    if (!isSupported) return false;
+    return File(await _journalPath(projectId)).exists();
+  }
+
+  // ------------------------------------------------------------ resolver
+
+  /// Where the source file of photo [fileName] (`<ts><ext>`) lives.
+  /// [internalPath] is the app-private path, returned unchanged for
+  /// projects that have nothing in shared storage.
+  Future<String> resolveRawPath(
+    int projectId,
+    String fileName,
+    String internalPath,
+  ) async {
+    if (!isSupported) return internalPath;
+    final s = await _state(projectId);
+    if (!s.hasShared) return internalPath;
+    if (s.fromFolder != null &&
+        !s.sharedNames.contains(fileName) &&
+        s.fromFolderNames.contains(fileName)) {
+      return p.join(sharedDirFor(s.fromFolder!), fileName);
+    }
+    var internalNames = s.internalNames;
+    if (!internalNames.contains(fileName) &&
+        !s.sharedNames.contains(fileName) &&
+        File(internalPath).existsSync()) {
+      // Written by code that does not report to us (staging, repair).
+      s.internalNames.add(fileName);
+      internalNames = s.internalNames;
+    }
+    final loc = resolveLocation(
+      mode: s.mode,
+      migrationTarget: s.migrationTarget,
+      fileName: fileName,
+      internalNames: internalNames,
+      sharedNames: s.sharedNames,
+    );
+    if (loc == PhotoLocation.internal || s.folder.isEmpty) {
+      return internalPath;
+    }
+    return p.join(sharedDirFor(s.folder), fileName);
+  }
+
+  /// Whether [path] is a file in Pictures/AgeLapse.
+  bool isSharedPath(String path) =>
+      isSupported && _picturesRoot != null && p.isWithin(sharedRoot, path);
+
+  /// The project whose loaded shared folder holds [path], if any.
+  int? projectIdForSharedPath(String path) {
+    if (!isSharedPath(path)) return null;
+    final dir = p.dirname(path);
+    for (final e in _states.entries) {
+      final s = e.value;
+      if (s.folder.isNotEmpty && p.equals(dir, sharedDirFor(s.folder))) {
+        return e.key;
+      }
+      final from = s.fromFolder;
+      if (from != null && p.equals(dir, sharedDirFor(from))) return e.key;
+    }
+    return null;
+  }
+
+  void _noteShared(int projectId, String name, {bool owned = true}) {
+    final s = _states[projectId];
+    if (s == null) return;
+    s.sharedNames.add(name);
+    s.sharedOwned[name] = owned;
+    s.internalNames.remove(name);
+  }
+
+  void _noteInternal(int projectId, String name) {
+    final s = _states[projectId];
+    if (s == null) return;
+    s.internalNames.add(name);
+    s.sharedNames.remove(name);
+  }
+
+  void _noteGone(int projectId, String name) {
+    final s = _states[projectId];
+    if (s == null) return;
+    s.sharedNames.remove(name);
+    s.internalNames.remove(name);
+  }
+
+  // ------------------------------------------------------------ channel
+
+  Future<List<FolderFile>> listFolder(String folder) async {
+    if (!isSupported || folder.isEmpty) return const [];
+    try {
+      final list = await _channel.invokeListMethod<dynamic>('listFolder', {
+        'folder': folder,
+      });
+      return [
+        for (final m in (list ?? const []).cast<Map>())
+          FolderFile(
+            m['name'] as String,
+            (m['size'] as num?)?.toInt() ?? 0,
+            owned: m['owned'] == true,
+          ),
+      ];
+    } catch (e) {
+      LogService.instance.log('[SharedPhotos] listFolder failed: $e');
+      return const [];
+    }
+  }
+
+  Future<List<String>> listFoldersOnDisk() async {
+    if (!isSupported) return const [];
+    try {
+      return (await _channel.invokeListMethod<String>('listFolders')) ??
+          const [];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<int?> freeBytes() async {
+    try {
+      return (await _channel.invokeMethod<num>('freeBytes'))?.toInt();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Deletes shared files. Without [consent] no system dialog is shown and
+  /// files this install does not own are returned as failed.
+  Future<({List<String> deleted, List<String> failed})> deleteShared(
+    List<String> paths, {
+    bool consent = true,
+  }) async {
+    if (paths.isEmpty) return (deleted: <String>[], failed: <String>[]);
+    try {
+      final r = await _channel.invokeMapMethod<String, dynamic>('delete', {
+        'paths': paths,
+        'consent': consent,
+      });
+      return (
+        deleted: ((r?['deleted'] as List?) ?? const []).cast<String>(),
+        failed: ((r?['failed'] as List?) ?? const []).cast<String>(),
+      );
+    } catch (e) {
+      LogService.instance.log('[SharedPhotos] delete failed: $e');
+      return (deleted: <String>[], failed: paths);
+    }
+  }
+
+  static String mimeFor(String name) {
+    switch (p.extension(name).toLowerCase()) {
+      case '.jpg':
+      case '.jpeg':
+        return 'image/jpeg';
+      case '.png':
+        return 'image/png';
+      case '.webp':
+        return 'image/webp';
+      case '.heic':
+        return 'image/heic';
+      case '.heif':
+        return 'image/heif';
+      case '.avif':
+        return 'image/avif';
+      case '.dng':
+        return 'image/x-adobe-dng';
+      case '.tif':
+      case '.tiff':
+        return 'image/tiff';
+      case '.gif':
+        return 'image/gif';
+      case '.bmp':
+        return 'image/bmp';
+      default:
+        return '';
+    }
+  }
+
+  /// Copies [src] into Pictures/AgeLapse/[folder] under its own name.
+  /// Returns the new path, throws [MigrationCopyFailure] otherwise
+  /// (`name_in_use` when a different or same file already has the name).
+  Future<String> copyIn(String src, String folder, {int? dateTakenMs}) async {
+    final name = p.basename(src);
+    int? modified;
+    try {
+      modified = (await File(src).lastModified()).millisecondsSinceEpoch;
+    } catch (_) {}
+    final r = await _channel.invokeMapMethod<String, dynamic>('copyIn', {
+      'src': src,
+      'folder': folder,
+      'name': name,
+      'mime': mimeFor(name),
+      'dateTakenMs': dateTakenMs,
+      'modifiedMs': modified,
+    });
+    final path = r?['path'] as String?;
+    if (path != null) return path;
+    if (r?['exists'] != null) throw MigrationCopyFailure('name_in_use');
+    throw MigrationCopyFailure((r?['error'] as String?) ?? 'copy_failed');
+  }
+
+  static Future<String?> sha256Of(String path) async {
+    try {
+      final f = File(path);
+      if (!await f.exists()) return null;
+      return (await sha256.bind(f.openRead()).first).toString();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<bool> sameContent(String a, String b) async {
+    try {
+      final la = await File(a).length();
+      final lb = await File(b).length();
+      if (la != lb) return false;
+    } catch (_) {
+      return false;
+    }
+    final ha = await sha256Of(a);
+    return ha != null && ha == await sha256Of(b);
+  }
+
+  // ------------------------------------------------------------ folders
+
+  /// Folder names used by other projects (settings), lower-cased.
+  Future<Set<String>> _foldersOfOtherProjects(int? exceptProjectId) async {
+    final out = <String>{};
+    for (final proj in await DB.instance.getAllProjects()) {
+      final id = proj['id'] as int;
+      if (id == exceptProjectId) continue;
+      final f = await _get(SharedPhotoKeys.folder, id);
+      if (f.isNotEmpty) out.add(f);
+    }
+    return out;
+  }
+
+  /// The folder [projectName] would get: sanitized, with a suffix if another
+  /// project or an existing folder on the phone already has the name.
+  Future<String> proposeFolderName(
+    String projectName, {
+    int? projectId,
+  }) async {
+    final base = PhotoFolderName.sanitize(projectName);
+    final taken = <String>{
+      ...await _foldersOfOtherProjects(projectId),
+      ...await listFoldersOnDisk(),
+    };
+    return PhotoFolderName.unique(base, PhotoFolderName.takenFrom(taken));
+  }
+
+  /// The folder a project uses when shared mode is turned on: its old folder
+  /// if it had one, else a new unique one.
+  Future<String> folderForEnable(int projectId) async {
+    final existing = await _get(SharedPhotoKeys.folder, projectId);
+    if (existing.isNotEmpty) {
+      final others = PhotoFolderName.takenFrom(
+        await _foldersOfOtherProjects(projectId),
+      );
+      if (!others(existing)) return existing;
+    }
+    final name = await DB.instance.getProjectNameById(projectId) ?? 'Project';
+    return proposeFolderName(name, projectId: projectId);
+  }
+
+  /// Sets up a new project (no photos yet) in shared or internal mode.
+  /// Both prompts are marked done: a new project never sees them.
+  Future<void> setUpNewProject(
+    int projectId, {
+    required bool shared,
+    String? folder,
+  }) async {
+    await _set(SharedPhotoKeys.moveOffer, OfferState.done.serialize(), projectId);
+    await _set(
+      SharedPhotoKeys.cleanupOffer,
+      OfferState.done.serialize(),
+      projectId,
+    );
+    if (shared && isSupported) {
+      final name = folder ?? await folderForEnable(projectId);
+      await _set(SharedPhotoKeys.folder, name, projectId);
+      await _set(SharedPhotoKeys.mode, PhotoStorageMode.shared.value, projectId);
+    } else {
+      await _set(
+        SharedPhotoKeys.mode,
+        PhotoStorageMode.internal.value,
+        projectId,
+      );
+    }
+    _states.remove(projectId);
+  }
+
+  // ------------------------------------------------------------ new photos
+
+  /// Registers a gallery photo picked for a Move import, by the path of the
+  /// temporary copy the import reads.
+  void registerMoveSource(String importPath, int mediaId) =>
+      _moveSources[importPath] = _MoveSource(mediaId);
+
+  void clearMoveSources() => _moveSources.clear();
+
+  void resetImportStats() {
+    importMoved = 0;
+    importCopiedInsteadOfMoved = 0;
+  }
+
+  /// One system dialog for permission to change the given gallery photos
+  /// (API 30+). Always true on API 29.
+  Future<bool> requestWriteAccess(List<int> mediaIds) async {
+    if (!isSupported || mediaIds.isEmpty) return true;
+    try {
+      return await _channel.invokeMethod<bool>('requestWrite', {
+            'ids': mediaIds,
+          }) ??
+          false;
+    } catch (e) {
+      LogService.instance.log('[SharedPhotos] requestWrite failed: $e');
+      return false;
+    }
+  }
+
+  /// Like [requestWriteAccess], by file path.
+  Future<bool> requestWritePaths(List<String> paths) async {
+    if (!usesMediaStore || paths.isEmpty) return true;
+    try {
+      return await _channel.invokeMethod<bool>('requestWritePaths', {
+            'paths': paths,
+          }) ??
+          false;
+    } catch (e) {
+      LogService.instance.log('[SharedPhotos] requestWritePaths failed: $e');
+      return false;
+    }
+  }
+
+  /// Puts a just-written photo ([stagedPath], in the internal photos_raw)
+  /// where the project keeps its photos. Returns the final path. For a Move
+  /// import ([importSourcePath] registered with [registerMoveSource]) the
+  /// gallery original is moved into the folder instead, when its bytes are
+  /// identical to the staged copy. Never fails the caller: on any problem
+  /// the staged file stays where it is and is still found by the resolver.
+  Future<String> placeNewPhoto(
+    int projectId,
+    String stagedPath, {
+    int? dateTakenMs,
+    String? importSourcePath,
+  }) async {
+    final name = p.basename(stagedPath);
+    if (!isSupported) return stagedPath;
+    final s = await _state(projectId);
+    final moveSource = importSourcePath == null
+        ? null
+        : _moveSources.remove(importSourcePath);
+    if (s.mode != PhotoStorageMode.shared ||
+        s.folder.isEmpty ||
+        _migrating.contains(projectId)) {
+      _noteInternal(projectId, name);
+      return stagedPath;
+    }
+    final stagedHash = await sha256Of(stagedPath);
+    if (stagedHash == null) return stagedPath;
+
+    if (moveSource != null) {
+      final moved = await _moveOriginal(
+        projectId,
+        s,
+        moveSource,
+        stagedPath,
+        stagedHash,
+      );
+      if (moved != null) return moved;
+      importCopiedInsteadOfMoved++;
+    }
+
+    try {
+      final dest = await copyIn(stagedPath, s.folder, dateTakenMs: dateTakenMs);
+      if (await sha256Of(dest) != stagedHash) {
+        await deleteShared([dest], consent: false);
+        _noteInternal(projectId, name);
+        return stagedPath;
+      }
+      await File(stagedPath).delete();
+      _noteShared(projectId, name);
+      await _recordSize(projectId, name, await File(dest).length());
+      return dest;
+    } on MigrationCopyFailure catch (e) {
+      if (e.reason == 'name_in_use') {
+        final existing = p.join(sharedDirFor(s.folder), name);
+        if (await sha256Of(existing) == stagedHash) {
+          await File(stagedPath).delete();
+          _noteShared(projectId, name);
+          return existing;
+        }
+      }
+      LogService.instance.log('[SharedPhotos] placement kept internal: $e');
+    } catch (e) {
+      LogService.instance.log('[SharedPhotos] placement kept internal: $e');
+    }
+    _noteInternal(projectId, name);
+    return stagedPath;
+  }
+
+  Future<String?> _moveOriginal(
+    int projectId,
+    _ProjectState s,
+    _MoveSource src,
+    String stagedPath,
+    String stagedHash,
+  ) async {
+    final name = p.basename(stagedPath);
+    try {
+      final original = await _channel.invokeMethod<String>('pathForId', {
+        'id': src.mediaId,
+      });
+      if (original == null) return null;
+      if (await sha256Of(original) != stagedHash) {
+        // The import changed the bytes (rotation, conversion): copy, and
+        // leave the original alone.
+        return null;
+      }
+      final r = await _channel.invokeMapMethod<String, dynamic>('moveMedia', {
+        'id': src.mediaId,
+        'folder': s.folder,
+        'name': name,
+      });
+      final dest = r?['path'] as String?;
+      if (dest == null) {
+        LogService.instance.log('[SharedPhotos] move failed: ${r?['error']}');
+        return null;
+      }
+      if (await sha256Of(dest) != stagedHash) {
+        // Should not happen; keep both, the staged copy is used.
+        LogService.instance.log('[SharedPhotos] moved file differs: $dest');
+        return null;
+      }
+      await File(stagedPath).delete();
+      _noteShared(projectId, name, owned: !usesMediaStore);
+      await _recordSize(projectId, name, await File(dest).length());
+      importMoved++;
+      return dest;
+    } catch (e) {
+      LogService.instance.log('[SharedPhotos] move failed: $e');
+      return null;
+    }
+  }
+
+  // ------------------------------------------------------------ delete
+
+  final List<String> _pendingTrashDeletes = [];
+  final Map<String, String> _pendingTrashInternal = {};
+
+  /// Called when a photo goes to Recently Deleted: its source leaves the
+  /// gallery and is kept in app storage while in the trash. Files AgeLapse
+  /// does not own are collected and removed by [flushTrashMoves] with one
+  /// consent dialog.
+  Future<void> onSoftDeleted(int projectId, String rawPath) async {
+    if (!isSharedPath(rawPath)) return;
+    final name = p.basename(rawPath);
+    final internal = p.join(await DirUtils.getRawPhotoDirPath(projectId), name);
+    try {
+      await Directory(p.dirname(internal)).create(recursive: true);
+      if (!await File(internal).exists()) {
+        await File(rawPath).copy(internal);
+        final m = await File(rawPath).lastModified();
+        await File(internal).setLastModified(m);
+      }
+      if (!await sameContent(rawPath, internal)) {
+        await File(internal).delete();
+        return;
+      }
+    } catch (e) {
+      LogService.instance.log('[SharedPhotos] trash copy failed: $e');
+      return;
+    }
+    final r = await deleteShared([rawPath], consent: false);
+    if (r.deleted.contains(rawPath)) {
+      _noteInternal(projectId, name);
+    } else {
+      _pendingTrashDeletes.add(rawPath);
+      _pendingTrashInternal[rawPath] = internal;
+      // Several deletes in a row share one consent dialog.
+      _trashFlushTimer?.cancel();
+      _trashFlushTimer = Timer(
+        const Duration(milliseconds: 800),
+        () => flushTrashMoves(projectId),
+      );
+    }
+  }
+
+  Timer? _trashFlushTimer;
+
+  /// Removes, with one consent dialog, the gallery files of photos just put
+  /// in the trash that AgeLapse does not own. Declined ones stay in Pictures
+  /// and their extra internal copy is dropped.
+  Future<void> flushTrashMoves(int projectId) async {
+    _trashFlushTimer?.cancel();
+    if (_pendingTrashDeletes.isEmpty) return;
+    final paths = List.of(_pendingTrashDeletes);
+    _pendingTrashDeletes.clear();
+    final r = await deleteShared(paths, consent: true);
+    for (final path in paths) {
+      final internal = _pendingTrashInternal.remove(path);
+      if (r.deleted.contains(path)) {
+        _noteInternal(projectId, p.basename(path));
+      } else if (internal != null) {
+        try {
+          await File(internal).delete();
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// Called after a photo is restored from the trash: puts it back in
+  /// Pictures if the project is shared.
+  Future<void> onRestored(int projectId, String timestampedName) async {
+    if (!await isShared(projectId)) return;
+    final internal = p.join(
+      await DirUtils.getRawPhotoDirPath(projectId),
+      timestampedName,
+    );
+    if (!await File(internal).exists()) return;
+    final ts = timestampFromFileName(timestampedName);
+    await placeNewPhoto(projectId, internal, dateTakenMs: ts);
+  }
+
+  /// Deletes one source file for good, wherever it is. [interactive] allows
+  /// a consent dialog for a file AgeLapse does not own.
+  Future<bool> deleteRawFile(
+    int projectId,
+    String path, {
+    bool interactive = true,
+  }) async {
+    if (!isSharedPath(path)) {
+      try {
+        final f = File(path);
+        if (await f.exists()) await f.delete();
+        _noteGone(projectId, p.basename(path));
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+    final r = await deleteShared([path], consent: interactive);
+    if (r.deleted.contains(path)) {
+      _noteGone(projectId, p.basename(path));
+      return true;
+    }
+    if (!interactive) {
+      await addIgnoredNames(projectId, [p.basename(path)]);
+    }
+    return false;
+  }
+
+  /// Renames a source file (photo date change). Shared files go through
+  /// MediaStore, with a consent dialog for a file AgeLapse does not own.
+  Future<void> renameRawFile(int projectId, String from, String to) async {
+    if (!isSharedPath(from)) {
+      await File(from).rename(to);
+      return;
+    }
+    final newPath = await _channel.invokeMethod<String>('rename', {
+      'path': from,
+      'name': p.basename(to),
+    });
+    if (newPath == null) {
+      throw FileSystemException('Could not rename shared photo', from);
+    }
+    final owned = _states[projectId]?.sharedOwned[p.basename(from)] ?? true;
+    _noteGone(projectId, p.basename(from));
+    _noteShared(projectId, p.basename(to), owned: owned);
+    final sizes = await _readSizes(projectId);
+    final size = sizes.remove(p.basename(from));
+    if (size != null) sizes[p.basename(to)] = size;
+    await _writeSizes(projectId, sizes);
+  }
+
+  /// Number of files in the project's shared folder.
+  Future<int> sharedFileCount(int projectId) async {
+    if (!isSupported) return 0;
+    final folder = await folderOf(projectId);
+    if (folder.isEmpty) return 0;
+    return (await listFolder(folder)).length;
+  }
+
+  /// Deletes every file of the project's shared folder (project delete with
+  /// "Delete photos" chosen). One consent dialog for non-owned files.
+  Future<void> deleteSharedFolder(int projectId) async {
+    final folder = await folderOf(projectId);
+    if (folder.isEmpty) return;
+    final dir = sharedDirFor(folder);
+    final files = await listFolder(folder);
+    await deleteShared([for (final f in files) p.join(dir, f.name)]);
+    forget(projectId);
+  }
+
+  // ------------------------------------------------------------ sizes
+
+  Future<File> _sizesFile(int projectId) async =>
+      File(p.join(await DirUtils.getProjectDirPath(projectId), sizesName));
+
+  Future<Map<String, int>> _readSizes(int projectId) async {
+    try {
+      final f = await _sizesFile(projectId);
+      if (!await f.exists()) return {};
+      return (jsonDecode(await f.readAsString()) as Map).map(
+        (k, v) => MapEntry(k as String, (v as num).toInt()),
+      );
+    } catch (_) {
+      return {};
+    }
+  }
+
+  Future<void> _writeSizes(int projectId, Map<String, int> sizes) async {
+    try {
+      final f = await _sizesFile(projectId);
+      await f.parent.create(recursive: true);
+      final tmp = File('${f.path}.tmp');
+      await tmp.writeAsString(jsonEncode(sizes), flush: true);
+      await tmp.rename(f.path);
+    } catch (_) {}
+  }
+
+  Future<void> _recordSize(int projectId, String name, int size) async {
+    final sizes = await _readSizes(projectId);
+    sizes[name] = size;
+    await _writeSizes(projectId, sizes);
+  }
+
+  // ------------------------------------------------------------ migration
+
+  /// Why a migration cannot start now, or null. [busy] is the caller's view
+  /// of other jobs (import, export, sync, compile).
+  Future<MigrationOutcome?> _preflight(
+    int projectId,
+    MigrationDirection direction,
+    String folder,
+  ) async {
+    final files = await DB.instance.getAllPhotoFilesIncludingDeleted(
+      projectId,
+    );
+    var largest = 0;
+    var nonOwned = 0;
+    final s = await _state(projectId);
+    for (final f in files) {
+      final name = '${f['timestamp']}${f['fileExtension']}';
+      final internal = p.join(
+        await DirUtils.getRawPhotoDirPath(projectId),
+        name,
+      );
+      final src = direction == MigrationDirection.toShared
+          ? internal
+          : p.join(sharedDirFor(folder), name);
+      int size = 0;
+      try {
+        size = await File(src).length();
+      } catch (_) {}
+      if (size > largest) largest = size;
+      if (direction == MigrationDirection.toInternal &&
+          s.sharedOwned[name] == false) {
+        nonOwned += size;
+      }
+    }
+    if (direction == MigrationDirection.move) return null;
+    final need = largest + reserveBytes + nonOwned;
+    final free = await freeBytes();
+    if (free != null && free < need) {
+      return MigrationOutcome.blocked('no_space', bytesNeeded: need);
+    }
+    return null;
+  }
+
+  Future<List<MigrationItem>> _items(int projectId) async {
+    final files = await DB.instance.getAllPhotoFilesIncludingDeleted(
+      projectId,
+    );
+    return [
+      for (final f in files)
+        MigrationItem(
+          f['timestamp'].toString(),
+          (f['fileExtension'] as String?) ?? '',
+        ),
+    ];
+  }
+
+  /// Turns shared mode on ([MigrationDirection.toShared]) or off
+  /// ([MigrationDirection.toInternal]) for [projectId], moving its photos,
+  /// or resumes an interrupted migration when [resume] is true.
+  Future<MigrationOutcome> migrate(
+    int projectId,
+    MigrationDirection direction, {
+    String? newFolder,
+    bool retryFailed = false,
+    bool Function()? isCancelled,
+    void Function(int done, int total)? onProgress,
+  }) async {
+    if (!isSupported) return MigrationOutcome.blocked('unsupported');
+    if (_migrating.contains(projectId)) {
+      return MigrationOutcome.blocked('running');
+    }
+    _migrating.add(projectId);
+    try {
+      final s = await _state(projectId);
+      String folder;
+      String? fromFolder;
+      switch (direction) {
+        case MigrationDirection.toShared:
+          folder = s.folder.isNotEmpty
+              ? s.folder
+              : await folderForEnable(projectId);
+          break;
+        case MigrationDirection.toInternal:
+          folder = s.folder;
+          if (folder.isEmpty) {
+            await _set(
+              SharedPhotoKeys.mode,
+              PhotoStorageMode.internal.value,
+              projectId,
+            );
+            await reload(projectId);
+            return MigrationOutcome(result: MigrationResult());
+          }
+          break;
+        case MigrationDirection.move:
+          folder = newFolder!;
+          fromFolder = s.folder;
+          break;
+      }
+      final blocked = await _preflight(projectId, direction, folder);
+      if (blocked != null) return blocked;
+
+      if (direction != MigrationDirection.toInternal) {
+        // The folder is part of the project from now on, so the resolver and
+        // a resume both know it even if the app dies right away.
+        await _set(SharedPhotoKeys.folder, folder, projectId);
+      }
+      final journal = await MigrationJournal.create(
+        await _journalPath(projectId),
+        MigrationHeader(
+          direction: direction,
+          folder: folder,
+          fromFolder: fromFolder,
+          startedMs: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+      await reload(projectId);
+      return await _run(
+        projectId,
+        journal,
+        retryFailed: retryFailed,
+        isCancelled: isCancelled,
+        onProgress: onProgress,
+      );
+    } finally {
+      _migrating.remove(projectId);
+    }
+  }
+
+  /// Finishes a migration the app was killed during. Returns null if there
+  /// was none.
+  Future<MigrationOutcome?> resumePending(
+    int projectId, {
+    bool Function()? isCancelled,
+    void Function(int done, int total)? onProgress,
+  }) async {
+    if (!isSupported || _migrating.contains(projectId)) return null;
+    final journal = await MigrationJournal.load(await _journalPath(projectId));
+    if (journal == null) {
+      // An unreadable journal (no header): nothing was moved under it.
+      final f = File(await _journalPath(projectId));
+      if (await f.exists()) await f.delete();
+      return null;
+    }
+    _migrating.add(projectId);
+    try {
+      await reload(projectId);
+      return await _run(
+        projectId,
+        journal,
+        retryFailed: journal.header.direction == MigrationDirection.move,
+        isCancelled: isCancelled,
+        onProgress: onProgress,
+      );
+    } finally {
+      _migrating.remove(projectId);
+    }
+  }
+
+  Future<MigrationOutcome> _run(
+    int projectId,
+    MigrationJournal journal, {
+    bool retryFailed = false,
+    bool Function()? isCancelled,
+    void Function(int done, int total)? onProgress,
+    bool isRollback = false,
+  }) async {
+    final h = journal.header;
+    final ops = _SharedMigrationOps(
+      this,
+      projectId,
+      h,
+      await DirUtils.getRawPhotoDirPath(projectId),
+    );
+    final items = await _items(projectId);
+    final engine = PhotoMigrationEngine(journal, ops);
+    final result = await engine.run(
+      items,
+      retryFailed: retryFailed,
+      isCancelled: isCancelled,
+      onProgress: (i, total, _) => onProgress?.call(i, total),
+    );
+    onProgress?.call(items.length, items.length);
+
+    var kept = result.sourceKept;
+    if (ops.deferredDeletes.isNotEmpty) {
+      final r = await deleteShared(ops.deferredDeletes, consent: true);
+      kept -= r.deleted.length;
+    }
+
+    if (result.cancelled && !isRollback) {
+      // Put back what was already moved, so the project ends as it started.
+      final moved = [
+        for (final it in items)
+          if (journal.stateOf(it.timestamp) == MigrationState.done ||
+              journal.stateOf(it.timestamp) == MigrationState.copied)
+            it,
+      ];
+      await journal.delete();
+      final reverse = switch (h.direction) {
+        MigrationDirection.toShared => MigrationDirection.toInternal,
+        MigrationDirection.toInternal => MigrationDirection.toShared,
+        MigrationDirection.move => MigrationDirection.move,
+      };
+      final rj = await MigrationJournal.create(
+        journal.file.path,
+        MigrationHeader(
+          direction: reverse,
+          folder: h.direction == MigrationDirection.move
+              ? h.fromFolder!
+              : h.folder,
+          fromFolder: h.direction == MigrationDirection.move ? h.folder : null,
+          startedMs: DateTime.now().millisecondsSinceEpoch,
+          rollback: true,
+        ),
+      );
+      await reload(projectId);
+      final rr = await _runItems(projectId, rj, moved, onProgress);
+      await _complete(projectId, rj.header);
+      await rj.delete();
+      await reload(projectId);
+      return MigrationOutcome(result: rr, rolledBack: true);
+    }
+
+    if (!result.cancelled) {
+      await _complete(projectId, h);
+      // A rename that could not move every photo keeps its journal, so the
+      // photos left in the old folder are still found, and the next project
+      // open tries them again.
+      if (h.direction != MigrationDirection.move || result.failed.isEmpty) {
+        await journal.delete();
+      }
+    }
+    await reload(projectId);
+    return MigrationOutcome(result: result, sourcesKept: kept < 0 ? 0 : kept);
+  }
+
+  Future<MigrationResult> _runItems(
+    int projectId,
+    MigrationJournal journal,
+    List<MigrationItem> items,
+    void Function(int done, int total)? onProgress,
+  ) async {
+    final ops = _SharedMigrationOps(
+      this,
+      projectId,
+      journal.header,
+      await DirUtils.getRawPhotoDirPath(projectId),
+    );
+    final result = await PhotoMigrationEngine(journal, ops).run(
+      items,
+      onProgress: (i, total, _) => onProgress?.call(i, total),
+    );
+    if (ops.deferredDeletes.isNotEmpty) {
+      await deleteShared(ops.deferredDeletes, consent: true);
+    }
+    return result;
+  }
+
+  /// Records the end state of a finished migration in the settings.
+  Future<void> _complete(int projectId, MigrationHeader h) async {
+    switch (h.direction) {
+      case MigrationDirection.toShared:
+        await _set(SharedPhotoKeys.folder, h.folder, projectId);
+        await _set(
+          SharedPhotoKeys.mode,
+          PhotoStorageMode.shared.value,
+          projectId,
+        );
+        break;
+      case MigrationDirection.toInternal:
+        await _set(
+          SharedPhotoKeys.mode,
+          PhotoStorageMode.internal.value,
+          projectId,
+        );
+        break;
+      case MigrationDirection.move:
+        await _set(SharedPhotoKeys.folder, h.folder, projectId);
+        break;
+    }
+    // Sizes of what is now in the folder, for edit detection.
+    if (h.direction != MigrationDirection.toInternal) {
+      final sizes = await _readSizes(projectId);
+      for (final f in await listFolder(h.folder)) {
+        sizes[f.name] = f.size;
+      }
+      await _writeSizes(projectId, sizes);
+    }
+  }
+
+  /// After a project rename: moves a shared project's photos to the folder
+  /// for the new name. Returns null when there is nothing to move.
+  Future<MigrationOutcome?> onProjectRenamed(
+    int projectId,
+    String newName, {
+    void Function(int done, int total)? onProgress,
+  }) async {
+    if (!isSupported) return null;
+    final s = await _state(projectId);
+    if (s.folder.isEmpty) return null;
+    final target = PhotoFolderName.sanitize(newName);
+    if (target.toLowerCase() == s.folder.toLowerCase()) return null;
+    final newFolder = await proposeFolderName(newName, projectId: projectId);
+    if (s.mode != PhotoStorageMode.shared && s.sharedNames.isEmpty) {
+      // Nothing in Pictures: the next enable picks a folder for the new name.
+      await _set(SharedPhotoKeys.folder, '', projectId);
+      await reload(projectId);
+      return null;
+    }
+    if (await hasPendingMigration(projectId)) {
+      return MigrationOutcome.blocked('running');
+    }
+    if (usesMediaStore && s.sharedOwned.containsValue(false)) {
+      // Photos moved in from the gallery belong to the gallery app: one
+      // dialog for all of them, or the folder keeps its old name.
+      final dir = sharedDirFor(s.folder);
+      final ok = await requestWritePaths([
+        for (final e in s.sharedOwned.entries)
+          if (!e.value) p.join(dir, e.key),
+      ]);
+      if (!ok) return MigrationOutcome.blocked('no_access');
+    }
+    return migrate(
+      projectId,
+      MigrationDirection.move,
+      newFolder: newFolder,
+      onProgress: onProgress,
+    );
+  }
+
+  // ------------------------------------------------------------ outside changes
+
+  int _lastScanMs = 0;
+
+  /// Compares the shared folder with the database. Missing files are kept in
+  /// the result for the UI to offer removal; edited ones have their
+  /// stabilization reset here; added ones are offered for import.
+  Future<FolderScanResult?> scanFolderChanges(
+    int projectId, {
+    bool throttle = false,
+  }) async {
+    if (!isSupported) return null;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (throttle && now - _lastScanMs < 60000) return null;
+    _lastScanMs = now;
+    if (_migrating.contains(projectId)) return null;
+    await reload(projectId);
+    final s = await _state(projectId);
+    if (s.folder.isEmpty || s.mode != PhotoStorageMode.shared) return null;
+    if (await hasPendingMigration(projectId)) return null;
+
+    final folder = await listFolder(s.folder);
+    final sizes = await _readSizes(projectId);
+    final photos = await DB.instance.getAllPhotoFilesIncludingDeleted(
+      projectId,
+    );
+    final expected = <ExpectedPhoto>[];
+    for (final ph in photos) {
+      final name = '${ph['timestamp']}${ph['fileExtension']}';
+      expected.add(
+        ExpectedPhoto(
+          name,
+          size: sizes[name],
+          expectShared: ph['deletedAt'] == null,
+        ),
+      );
+    }
+    final partial = await _isPartialAccess();
+    final result = scanFolder(
+      expected: expected,
+      folder: folder,
+      ignored: await ignoredNames(projectId),
+      knownElsewhere: s.internalNames,
+      partialAccess: partial,
+      ownedNamesIfPartial: {
+        for (final e in sizes.keys)
+          if (s.sharedOwned[e] != false) e,
+      },
+    );
+    var changedSizes = false;
+    for (final f in folder) {
+      if (!sizes.containsKey(f.name) || result.changed.contains(f.name)) {
+        sizes[f.name] = f.size;
+        changedSizes = true;
+      }
+    }
+    if (changedSizes) await _writeSizes(projectId, sizes);
+    return result;
+  }
+
+  Future<bool> _isPartialAccess() async {
+    if (sdkInt < 34) return false;
+    try {
+      return await _channel.invokeMethod<bool>('isPartialAccess') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // ------------------------------------------------------------ duplicates
+
+  /// Gallery photos (outside Pictures/AgeLapse) with exactly the bytes of a
+  /// photo of [projectId]. Sizes pick candidates; SHA-256 of both files
+  /// decides.
+  Future<List<DuplicateMatch>> findGalleryDuplicates(int projectId) async {
+    if (!isSupported) return const [];
+    final rows = await DB.instance.getPhotosByProjectID(projectId);
+    final project = <ProjectPhotoFile>[];
+    for (final r in rows) {
+      final ts = r['timestamp'].toString();
+      final path = await DirUtils.getRawPhotoPathFromTimestampAndProjectId(
+        ts,
+        projectId,
+        fileExtension: r['fileExtension'] as String?,
+      );
+      int size = 0;
+      try {
+        size = await File(path).length();
+      } catch (_) {}
+      if (size > 0) project.add(ProjectPhotoFile(ts, path, size));
+    }
+    List<GalleryFile> gallery;
+    try {
+      final list =
+          await _channel.invokeListMethod<dynamic>('queryGallery') ?? const [];
+      gallery = [
+        for (final m in list.cast<Map>())
+          GalleryFile(
+            (m['id'] as num).toInt(),
+            m['path'] as String,
+            (m['size'] as num?)?.toInt() ?? 0,
+          ),
+      ];
+    } catch (e) {
+      LogService.instance.log('[SharedPhotos] queryGallery failed: $e');
+      return const [];
+    }
+    final candidates = sizeCandidates(project, gallery);
+    if (candidates.isEmpty) return const [];
+    return confirmDuplicates(candidates, sha256Of);
+  }
+
+  /// Deletes the gallery side of [matches] after checking each pair again,
+  /// with one consent dialog on API 30+. Only for photos whose project copy
+  /// is in Pictures/AgeLapse. Returns (count, bytes) actually freed.
+  Future<({int count, int bytes})> removeGalleryDuplicates(
+    int projectId,
+    List<DuplicateMatch> matches,
+  ) async {
+    final ids = <int>[];
+    final sizeById = <int, int>{};
+    for (final m in matches) {
+      if (!isSharedPath(m.project.path)) continue;
+      if (!await sameContent(m.project.path, m.gallery.path)) continue;
+      ids.add(m.gallery.id);
+      sizeById[m.gallery.id] = m.gallery.size;
+    }
+    if (ids.isEmpty) return (count: 0, bytes: 0);
+    List<int> gone;
+    try {
+      gone =
+          (await _channel.invokeListMethod<num>('deleteMedia', {'ids': ids}) ??
+                  const [])
+              .map((e) => e.toInt())
+              .toList();
+    } catch (e) {
+      LogService.instance.log('[SharedPhotos] deleteMedia failed: $e');
+      gone = const [];
+    }
+    var bytes = 0;
+    for (final id in gone) {
+      bytes += sizeById[id] ?? 0;
+    }
+    return (count: gone.length, bytes: bytes);
+  }
+
+  @visibleForTesting
+  void debugReset() {
+    _states.clear();
+    _loading.clear();
+    _migrating.clear();
+    _moveSources.clear();
+  }
+}
+
+/// Storage backend for [PhotoMigrationEngine] on Android.
+class _SharedMigrationOps implements MigrationOps {
+  final SharedPhotoStorage s;
+  final int projectId;
+  final MigrationHeader header;
+  final String internalDir;
+  final List<String> deferredDeletes = [];
+  final Map<String, int> _sizeBeforeMove = {};
+
+  _SharedMigrationOps(this.s, this.projectId, this.header, this.internalDir);
+
+  MigrationDirection get dir => header.direction;
+
+  String _shared(String folder, MigrationItem item) =>
+      p.join(s.sharedDirFor(folder), item.fileName);
+
+  @override
+  String sourcePath(MigrationItem item) => switch (dir) {
+    MigrationDirection.toShared => p.join(internalDir, item.fileName),
+    MigrationDirection.toInternal => _shared(header.folder, item),
+    MigrationDirection.move => _shared(header.fromFolder!, item),
+  };
+
+  @override
+  String destPath(MigrationItem item) => switch (dir) {
+    MigrationDirection.toShared => _shared(header.folder, item),
+    MigrationDirection.toInternal => p.join(internalDir, item.fileName),
+    MigrationDirection.move => _shared(header.folder, item),
+  };
+
+  @override
+  Future<bool> exists(String path) => File(path).exists();
+
+  @override
+  Future<String> transfer(MigrationItem item, String src) async {
+    switch (dir) {
+      case MigrationDirection.toShared:
+        return s.copyIn(
+          src,
+          header.folder,
+          dateTakenMs: int.tryParse(item.timestamp),
+        );
+      case MigrationDirection.toInternal:
+        final dest = destPath(item);
+        await Directory(internalDir).create(recursive: true);
+        final tmp = '$dest.agelapse-tmp';
+        try {
+          await File(src).copy(tmp);
+          final m = await File(src).lastModified();
+          await File(tmp).setLastModified(m);
+          await File(tmp).rename(dest);
+        } catch (e) {
+          try {
+            await File(tmp).delete();
+          } catch (_) {}
+          throw MigrationCopyFailure('copy_failed');
+        }
+        return dest;
+      case MigrationDirection.move:
+        _sizeBeforeMove[item.fileName] = await File(src).length();
+        final r = await SharedPhotoStorage._channel
+            .invokeMapMethod<String, dynamic>('moveToFolder', {
+              'paths': [src],
+              'folder': header.folder,
+              'consent': false,
+            });
+        final moved = (r?['moved'] as Map?)?[src] as String?;
+        if (moved == null) throw MigrationCopyFailure('move_failed');
+        return moved;
+    }
+  }
+
+  @override
+  Future<bool> verify(MigrationItem item, String src, String dest) async {
+    if (dir == MigrationDirection.move && !await File(src).exists()) {
+      final want = _sizeBeforeMove[item.fileName];
+      if (!await File(dest).exists()) return false;
+      return want == null || await File(dest).length() == want;
+    }
+    return SharedPhotoStorage.sameContent(src, dest);
+  }
+
+  @override
+  Future<void> discard(String dest) async {
+    switch (dir) {
+      case MigrationDirection.toShared:
+        await s.deleteShared([dest], consent: false);
+        break;
+      case MigrationDirection.toInternal:
+        try {
+          await File(dest).delete();
+        } catch (_) {}
+        break;
+      case MigrationDirection.move:
+        // A moved file is the only copy: never remove it.
+        break;
+    }
+  }
+
+  @override
+  Future<bool> removeSource(String src) async {
+    switch (dir) {
+      case MigrationDirection.toShared:
+        try {
+          await File(src).delete();
+          return true;
+        } catch (_) {
+          return false;
+        }
+      case MigrationDirection.toInternal:
+      case MigrationDirection.move:
+        final r = await s.deleteShared([src], consent: false);
+        if (r.deleted.contains(src)) return true;
+        deferredDeletes.add(src);
+        return false;
+    }
+  }
+
+  @override
+  void onMoved(MigrationItem item) {
+    if (dir == MigrationDirection.toInternal) {
+      s._noteInternal(projectId, item.fileName);
+    } else {
+      s._noteShared(projectId, item.fileName);
+    }
+  }
+}

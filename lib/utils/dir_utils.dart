@@ -8,6 +8,7 @@ import '../utils/settings_utils.dart';
 import '../utils/test_mode.dart' as test_config;
 
 import '../services/database_helper.dart';
+import '../services/shared_photo_storage.dart';
 import 'export_naming_utils.dart';
 
 class DirUtils {
@@ -97,6 +98,9 @@ class DirUtils {
     ExportNamingUtils.generateZipFilename(projectName: projectName),
   );
 
+  /// Path of a photo's source file. For Android projects that keep their
+  /// photos in Pictures/AgeLapse this is the shared file; otherwise (and on
+  /// every other platform) the file in photos_raw.
   static Future<String> getRawPhotoPathFromTimestampAndProjectId(
     String timestamp,
     int projectId, {
@@ -104,12 +108,44 @@ class DirUtils {
   }) async {
     fileExtension ??= await DB.instance
         .getPhotoExtensionByTimestampAndProjectId(timestamp, projectId);
-
-    return join(
+    final internal = join(
       await getRawPhotoDirPath(projectId),
       '$timestamp$fileExtension',
     );
+    return SharedPhotoStorage.instance.resolveRawPath(
+      projectId,
+      '$timestamp$fileExtension',
+      internal,
+    );
   }
+
+  /// Path of a photo's file in the app's own photos_raw, wherever the
+  /// project keeps its photos (staging for new photos, the trash).
+  static Future<String> getInternalRawPhotoPath(
+    String timestamp,
+    int projectId,
+    String fileExtension,
+  ) async =>
+      join(await getRawPhotoDirPath(projectId), '$timestamp$fileExtension');
+
+  /// Whether [filePath] is a source photo (photos_raw or Pictures/AgeLapse)
+  /// rather than a stabilized image.
+  static bool isRawPhotoPath(String filePath) =>
+      filePath.contains(photosRawDirname) ||
+      SharedPhotoStorage.instance.isSharedPath(filePath);
+
+  /// The gallery thumbnail of the source photo at [rawPath].
+  static String thumbnailPathForRaw(String rawPath, int projectId) {
+    final name = '${path.basenameWithoutExtension(rawPath)}.jpg';
+    final docs = _documentsDirCache;
+    if (rawPath.contains(photosRawDirname) || docs == null) {
+      final switched = rawPath.replaceAll(photosRawDirname, thumbnailDirname);
+      return join(path.dirname(switched), name);
+    }
+    return join(docs, projectId.toString(), thumbnailDirname, name);
+  }
+
+  static String? _documentsDirCache;
 
   static Future<String> getStabilizedImagePath(
     String rawImagePath,
@@ -190,7 +226,8 @@ class DirUtils {
       }
       return appRoot.path;
     } else {
-      return (await getApplicationDocumentsDirectory()).path;
+      return _documentsDirCache = (await getApplicationDocumentsDirectory())
+          .path;
     }
   }
 

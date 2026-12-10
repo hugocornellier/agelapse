@@ -602,7 +602,7 @@ class GalleryExportHandler {
       Map<String, List<String>> filesToExport = {'Raw': [], 'Stabilized': []};
 
       for (final photoPath in selectedPhotos) {
-        final bool isRaw = photoPath.contains(DirUtils.photosRawDirname);
+        final bool isRaw = DirUtils.isRawPhotoPath(photoPath);
         if (isRaw && exportRawFiles) {
           filesToExport['Raw']!.add(photoPath);
         } else if (!isRaw && exportStabilizedFiles) {

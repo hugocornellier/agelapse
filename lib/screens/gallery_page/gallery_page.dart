@@ -1788,7 +1788,7 @@ class GalleryPageState extends State<GalleryPage>
   }
 
   Widget _buildImageTile(String imagePath) {
-    final bool isRawPhoto = imagePath.contains(DirUtils.photosRawDirname);
+    final bool isRawPhoto = DirUtils.isRawPhotoPath(imagePath);
     Widget tile;
     if (isRawPhoto) {
       tile = _buildRawThumbnail(imagePath);
@@ -2096,13 +2096,9 @@ class GalleryPageState extends State<GalleryPage>
         if (success) {
           deleted++;
           // Clear thumbnail cache
-          final String switched = toDelete.path.replaceAll(
-            DirUtils.photosRawDirname,
-            DirUtils.thumbnailDirname,
-          );
-          final String thumbnailPath = path.join(
-            path.dirname(switched),
-            "${path.basenameWithoutExtension(toDelete.path)}.jpg",
+          final String thumbnailPath = DirUtils.thumbnailPathForRaw(
+            toDelete.path,
+            projectId,
           );
           ThumbnailService.instance.clearCache(thumbnailPath);
         } else {
@@ -2601,11 +2597,10 @@ class GalleryPageState extends State<GalleryPage>
     if (isStabilized) {
       thumbnailPath = FaceStabilizer.getStabThumbnailPath(filepath);
     } else {
-      final String switched = filepath.replaceAll(
-        DirUtils.photosRawDirname,
-        DirUtils.thumbnailDirname,
+      thumbnailPath = DirUtils.thumbnailPathForRaw(
+        filepath,
+        widget.projectId,
       );
-      thumbnailPath = path.join(path.dirname(switched), "$timestamp.jpg");
     }
 
     return GestureDetector(
@@ -2815,13 +2810,9 @@ class GalleryPageState extends State<GalleryPage>
   }) async {
     final bool success = await ProjectUtils.deleteImage(image, projectId);
     if (success) {
-      final String switched = image.path.replaceAll(
-        DirUtils.photosRawDirname,
-        DirUtils.thumbnailDirname,
-      );
-      final String thumbnailPath = path.join(
-        path.dirname(switched),
-        "${path.basenameWithoutExtension(image.path)}.jpg",
+      final String thumbnailPath = DirUtils.thumbnailPathForRaw(
+        image.path,
+        projectId,
       );
       ThumbnailService.instance.clearCache(thumbnailPath);
       _loadImages();
