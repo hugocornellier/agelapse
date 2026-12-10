@@ -86,6 +86,7 @@ class MainActivity : FlutterActivity() {
             call.argument<Number>("id")!!.toLong(),
             call.argument<String>("folder")!!,
             call.argument<String>("name")!!,
+            call.argument<Number>("dateTakenMs")?.toLong(),
         )
         "deleteMedia" -> deleteMedia(call.argument<List<Number>>("ids")!!.map { it.toLong() })
         "pathForId" -> pathForId(call.argument<Number>("id")!!.toLong())
@@ -101,6 +102,7 @@ class MainActivity : FlutterActivity() {
         "rename" -> rename(
             call.argument<String>("path")!!,
             call.argument<String>("name")!!,
+            call.argument<Number>("dateTakenMs")?.toLong(),
         )
         "scan" -> {
             scan(call.argument<List<String>>("paths")!!)
@@ -149,11 +151,16 @@ class MainActivity : FlutterActivity() {
         return if (useMediaStore()) {
             copyInMediaStore(src, folder, name, mime, dateTakenMs, modifiedMs, dest)
         } else {
-            copyInLegacy(src, dest, modifiedMs)
+            copyInLegacy(src, dest, dateTakenMs, modifiedMs)
         }
     }
 
-    private fun copyInLegacy(src: String, dest: File, modifiedMs: Long?): Map<String, Any?> {
+    private fun copyInLegacy(
+        src: String,
+        dest: File,
+        dateTakenMs: Long?,
+        modifiedMs: Long?,
+    ): Map<String, Any?> {
         val dir = dest.parentFile!!
         if (!dir.exists() && !dir.mkdirs()) return mapOf("error" to "mkdir_failed")
         if (dest.exists()) return mapOf("exists" to dest.absolutePath)
@@ -170,7 +177,35 @@ class MainActivity : FlutterActivity() {
         }
         if (modifiedMs != null) dest.setLastModified(modifiedMs)
         scan(listOf(dest.absolutePath))
+        setDateTakenLegacy(dest, dateTakenMs)
         return mapOf("path" to dest.absolutePath)
+    }
+
+    /**
+     * API 29 (legacy storage): the scanner fills DATE_TAKEN from EXIF only,
+     * so a photo without EXIF would sort in the gallery by when it was copied.
+     * Sets DATE_TAKEN on the scanned row; when the row cannot be updated,
+     * sets the file's modified time instead (galleries fall back to it) and
+     * rescans.
+     */
+    @Suppress("DEPRECATION")
+    private fun setDateTakenLegacy(file: File, dateTakenMs: Long?) {
+        if (useMediaStore() || dateTakenMs == null || dateTakenMs <= 0) return
+        val id = idForPath(file.absolutePath)
+        val updated = id != null && runCatching {
+            contentResolver.update(
+                ContentUris.withAppendedId(collection(), id),
+                ContentValues().apply {
+                    put(MediaStore.Images.ImageColumns.DATE_TAKEN, dateTakenMs)
+                },
+                null,
+                null,
+            ) > 0
+        }.getOrDefault(false)
+        if (!updated) {
+            file.setLastModified(dateTakenMs)
+            scan(listOf(file.absolutePath))
+        }
     }
 
     private fun copyInMediaStore(
@@ -446,13 +481,14 @@ class MainActivity : FlutterActivity() {
     // ---------------------------------------------------------------- rename
 
     /** Renames one file in place. Returns the new path, or null. */
-    private fun rename(path: String, name: String): String? {
+    private fun rename(path: String, name: String, dateTakenMs: Long?): String? {
         val src = File(path)
         val dst = File(src.parentFile, name)
         if (dst.exists()) return null
         if (!useMediaStore()) {
             if (!src.renameTo(dst)) return null
             scan(listOf(path, dst.absolutePath))
+            setDateTakenLegacy(dst, dateTakenMs)
             return dst.absolutePath
         }
         val id = idForPath(path) ?: return null
@@ -705,7 +741,12 @@ class MainActivity : FlutterActivity() {
      * Returns {"path": new} or {"error": code}. Needs write access to the row
      * (owned, granted by [requestWrite], or legacy storage on API 29).
      */
-    private fun moveMedia(id: Long, folder: String, name: String): Map<String, Any?> {
+    private fun moveMedia(
+        id: Long,
+        folder: String,
+        name: String,
+        dateTakenMs: Long?,
+    ): Map<String, Any?> {
         val destDir = File(picturesRoot(), "AgeLapse/$folder")
         val dst = File(destDir, name)
         val srcPath = pathForId(id) ?: return mapOf("error" to "not_found")
@@ -717,6 +758,7 @@ class MainActivity : FlutterActivity() {
             if (!src.renameTo(dst)) return mapOf("error" to "rename_failed")
             if (modified > 0) dst.setLastModified(modified)
             scan(listOf(srcPath, dst.absolutePath))
+            setDateTakenLegacy(dst, dateTakenMs)
             return mapOf("path" to dst.absolutePath)
         }
         val uri = ContentUris.withAppendedId(collection(), id)

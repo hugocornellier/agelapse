@@ -104,17 +104,18 @@ background thread.
 | method | API 29 (legacy storage) | API 30+ |
 | --- | --- | --- |
 | `getInfo` | sdkInt, Pictures root | same |
-| `copyIn(src, folder, name, mime, dateTakenMs, modifiedMs)` | `File` copy to a hidden temp name, `renameTo`, `setLastModified`, media scan | `MediaStore.Images` insert with `RELATIVE_PATH`, `DISPLAY_NAME`, `MIME_TYPE`, `DATE_TAKEN`, `IS_PENDING=1`; stream copy; `IS_PENDING=0` |
+| `copyIn(src, folder, name, mime, dateTakenMs, modifiedMs)` | `File` copy to a hidden temp name, `renameTo`, `setLastModified`, media scan, then `DATE_TAKEN` on the row | `MediaStore.Images` insert with `RELATIVE_PATH`, `DISPLAY_NAME`, `MIME_TYPE`, `DATE_TAKEN`, `IS_PENDING=1`; stream copy; `IS_PENDING=0` |
 | `delete(paths, consent)` | `File.delete` + scan | `ContentResolver.delete` for owned rows; the rest in one `createDeleteRequest` when `consent` is true, else reported as failed |
 | `moveToFolder(paths, folder)` | `File.renameTo` + scan of both paths | `RELATIVE_PATH` update; one `createWriteRequest` first for non-owned rows |
-| `rename(path, name)` | `File.renameTo` + scan | `DISPLAY_NAME` update |
+| `rename(path, name, dateTakenMs)` | `File.renameTo` + scan, then `DATE_TAKEN` | `DISPLAY_NAME` update |
 | `listFolder(folder)` | directory listing | MediaStore query on `RELATIVE_PATH`: name, size, modified time, owned |
 | `queryGallery()` | MediaStore query of all images on the primary volume outside `Pictures/AgeLapse/`: id, path, size | same |
 | `requestWrite(ids)` | no-op, granted | one `createWriteRequest` for the non-owned ids |
-| `moveMedia(id, folder, name)` | `File.renameTo` + scan | `RELATIVE_PATH` + `DISPLAY_NAME` update of that row |
+| `moveMedia(id, folder, name, dateTakenMs)` | `File.renameTo` + scan, then `DATE_TAKEN` | `RELATIVE_PATH` + `DISPLAY_NAME` update of that row |
 | `deleteMedia(ids)` | `File.delete` + scan | one `createDeleteRequest` |
 | `freeBytes` | `StatFs` of the primary volume | same |
-| `mediaInfo(ids)` | MediaStore query: `DATE_ADDED`, `DATE_TAKEN`, `RELATIVE_PATH` per id (G3) | same |
+| `mediaInfo(ids)` | MediaStore query: `DATE_ADDED`, `DATE_TAKEN`, `RELATIVE_PATH`, `SIZE`, `DATA` per id (G3, and the duplicate check of D) | same |
+| `removeEmptyFolder(folder)` | `rmdir` of `Pictures/AgeLapse/<folder>`, then of `Pictures/AgeLapse`, each only when empty | same (FUSE allows `rmdir` of an empty directory) |
 | `viewMedia(path)` | `ACTION_VIEW` on the photo's MediaStore uri (G2) | same |
 
 Why a channel and not the existing plugins: `saver_gallery` cannot return the
@@ -146,6 +147,14 @@ minSdk is 28.
   `tools:replace="android:maxSdkVersion"` (API 28 and 30+ unchanged).
   `RecoverableSecurityException` is not used: with legacy storage there is
   nothing to recover from, and without it Dart could not read the files by path.
+  Date taken: the API 29 scanner fills `DATE_TAKEN` from EXIF only, so a copy,
+  move or rename of a photo without EXIF (a screenshot, a converted file) would
+  sort in the gallery by when it was copied. After the scan, `copyIn`,
+  `moveMedia` and `rename` set `DATE_TAKEN` on the new row to the photo
+  timestamp (`setDateTakenLegacy`); if the row cannot be updated, the file's
+  modified time is set to it instead and the file is rescanned (galleries fall
+  back to it). Dart passes `dateTakenMs` (the `<timestamp>` of the file name)
+  on every one of those calls.
 - **API 30+ (Android 11+)**: `requestLegacyExternalStorage` is ignored. Writes go
   through MediaStore; AgeLapse owns what it creates and reads, writes and deletes
   those files by path with no permission (FUSE). Changing files AgeLapse does

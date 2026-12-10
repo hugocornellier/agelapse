@@ -857,6 +857,7 @@ class SharedPhotoStorage {
         final renamed = await _channel.invokeMethod<String>('rename', {
           'path': original,
           'name': name,
+          'dateTakenMs': timestampFromFileName(name),
         });
         r = {'path': renamed};
       } else {
@@ -864,6 +865,7 @@ class SharedPhotoStorage {
           'id': src.mediaId,
           'folder': s.folder,
           'name': name,
+          'dateTakenMs': timestampFromFileName(name),
         });
       }
       final dest = r?['path'] as String?;
@@ -1007,6 +1009,7 @@ class SharedPhotoStorage {
     final newPath = await _channel.invokeMethod<String>('rename', {
       'path': from,
       'name': p.basename(to),
+      'dateTakenMs': timestampFromFileName(p.basename(to)),
     });
     if (newPath == null) {
       throw FileSystemException('Could not rename shared photo', from);
