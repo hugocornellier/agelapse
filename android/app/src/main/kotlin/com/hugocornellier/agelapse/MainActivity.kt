@@ -1,6 +1,7 @@
 package com.hugocornellier.agelapse
 
 import android.app.Activity
+import android.app.AppOpsManager
 import android.app.PendingIntent
 import android.content.ContentResolver
 import android.content.ContentUris
@@ -13,6 +14,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.os.StatFs
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
@@ -725,15 +727,31 @@ class MainActivity : FlutterActivity() {
         return askConsent(MediaStore.createWriteRequest(contentResolver, uris))
     }
 
-    /** Android 14 "Select photos": only some gallery photos are visible. */
+    /**
+     * Android 14 "Select photos": only some gallery photos are visible.
+     *
+     * When READ_MEDIA_IMAGES is requested on its own (as permission_handler
+     * does), "Select photos" still grants it in compat mode, with its app op
+     * set to ignore, so the permission check alone reads as full access. Full
+     * access needs the permission and an allowed app op.
+     */
     private fun isPartialAccess(): Boolean {
         if (Build.VERSION.SDK_INT < 34) return false
-        val full = checkSelfPermission(android.Manifest.permission.READ_MEDIA_IMAGES) ==
-            android.content.pm.PackageManager.PERMISSION_GRANTED
-        val partial = checkSelfPermission(
+        val granted = android.content.pm.PackageManager.PERMISSION_GRANTED
+        val images = android.Manifest.permission.READ_MEDIA_IMAGES
+        val imagesGranted = checkSelfPermission(images) == granted
+        val op = AppOpsManager.permissionToOp(images)
+        val opAllowed = op == null ||
+            getSystemService(AppOpsManager::class.java).unsafeCheckOpNoThrow(
+                op,
+                Process.myUid(),
+                packageName,
+            ) == AppOpsManager.MODE_ALLOWED
+        if (imagesGranted && opAllowed) return false
+        val selected = checkSelfPermission(
             android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
-        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        return !full && partial
+        ) == granted
+        return selected || imagesGranted
     }
 
     /**
