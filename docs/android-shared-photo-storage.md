@@ -402,6 +402,14 @@ by G (the first time with a dialog, later by the remembered choice). Then:
   never moved, so an import cannot take a photo out of the project that holds
   it (`planImport`, unit tested). Such photos are counted in the G2 "copied"
   number and need no write consent.
+- **Already in the project**: before the consent request, each picked photo
+  whose size equals the size of an active photo of the project is hashed; a
+  `size:sha256` match with an active row (the same check the import's own
+  duplicate skip uses) leaves it out of the move (`planImport`
+  `alreadyInProject`, `duplicateIds`, unit tested). The import skips it as a
+  duplicate anyway, so asking to modify it would be a consent for nothing.
+  Only photos of a matching size are read, so the check costs nothing on a
+  normal import.
 - A kill after a move but before the database insert leaves a file in the
   project folder that the database does not know. The folder scan finds it and
   offers to import it.

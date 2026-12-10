@@ -605,6 +605,8 @@ class MainActivity : FlutterActivity() {
                     MediaStore.MediaColumns.DATE_ADDED,
                     MediaStore.MediaColumns.DATE_TAKEN,
                     MediaStore.MediaColumns.RELATIVE_PATH,
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.DATA,
                 ),
                 "${MediaStore.MediaColumns._ID} IN ($marks)",
                 chunk.map { it.toString() }.toTypedArray(),
@@ -615,6 +617,8 @@ class MainActivity : FlutterActivity() {
                         "dateAdded" to c.getLong(1) * 1000L,
                         "dateTaken" to if (c.isNull(2)) null else c.getLong(2),
                         "relativePath" to c.getString(3),
+                        "size" to if (c.isNull(4)) null else c.getLong(4),
+                        "path" to c.getString(5),
                     )
                 }
             }

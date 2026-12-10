@@ -396,7 +396,37 @@ class PickedMedia {
   /// MediaStore `RELATIVE_PATH` of the photo, when known.
   final String? relativePath;
 
-  const PickedMedia(this.id, this.dateAddedMs, {this.relativePath});
+  /// File size in bytes and absolute path, when known.
+  final int? size;
+  final String? path;
+
+  const PickedMedia(
+    this.id,
+    this.dateAddedMs, {
+    this.relativePath,
+    this.size,
+    this.path,
+  });
+}
+
+/// The size part of a `size:sha256` photo fingerprint, or null.
+int? fingerprintSize(String fingerprint) {
+  final i = fingerprint.indexOf(':');
+  return i <= 0 ? null : int.tryParse(fingerprint.substring(0, i));
+}
+
+/// Picked photos that may already be in the project: those whose size equals
+/// the size of one of the project's [fingerprints]. Only these need hashing;
+/// a photo of any other size cannot match.
+List<PickedMedia> duplicateCandidates(
+  List<PickedMedia> picked,
+  Set<String> fingerprints,
+) {
+  final sizes = {for (final f in fingerprints) ?fingerprintSize(f)};
+  return [
+    for (final p in picked)
+      if (p.size != null && p.path != null && sizes.contains(p.size)) p,
+  ];
 }
 
 /// MediaStore `RELATIVE_PATH` prefix of the AgeLapse album.
@@ -420,10 +450,15 @@ class ImportPlan {
   /// project's folder, or this one's).
   final List<int> albumCopyIds;
 
+  /// Photos already in the project (same fingerprint): the import skips them,
+  /// so they are neither moved nor part of the consent request.
+  final List<int> duplicateIds;
+
   const ImportPlan(
     this.moveIds,
     this.recentCopyIds, [
     this.albumCopyIds = const [],
+    this.duplicateIds = const [],
   ]);
 
   static const ImportPlan copyAll = ImportPlan([], []);
@@ -431,19 +466,24 @@ class ImportPlan {
 
 /// Splits [picked] for an import where the user chose [move]. Recent photos
 /// (see [isRecentForBackup]) and photos already in the AgeLapse album (see
-/// [isInAgeLapseAlbum]) are always copied. With [move] false nothing is
-/// moved.
+/// [isInAgeLapseAlbum]) are always copied. Photos in [alreadyInProject] are
+/// duplicates the import will skip: never moved, never asked about. With
+/// [move] false nothing is moved.
 ImportPlan planImport({
   required bool move,
   required List<PickedMedia> picked,
   required int nowMs,
+  Set<int> alreadyInProject = const {},
 }) {
   if (!move) return ImportPlan.copyAll;
   final moveIds = <int>[];
   final recent = <int>[];
   final album = <int>[];
+  final dupes = <int>[];
   for (final p in picked) {
-    if (isInAgeLapseAlbum(p.relativePath)) {
+    if (alreadyInProject.contains(p.id)) {
+      dupes.add(p.id);
+    } else if (isInAgeLapseAlbum(p.relativePath)) {
       album.add(p.id);
     } else if (isRecentForBackup(p.dateAddedMs, nowMs)) {
       recent.add(p.id);
@@ -451,7 +491,7 @@ ImportPlan planImport({
       moveIds.add(p.id);
     }
   }
-  return ImportPlan(moveIds, recent, album);
+  return ImportPlan(moveIds, recent, album, dupes);
 }
 
 /// Duplicate matches whose gallery copy may be deleted now: recent gallery

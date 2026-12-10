@@ -808,6 +808,20 @@ class DB {
     return rows.isEmpty ? null : rows.first;
   }
 
+  /// Fingerprints of the *active* photos of [projectId] (the set
+  /// [findPhotoByFingerprint] matches against). Rows without one are left
+  /// out.
+  Future<Set<String>> activeFingerprints(int projectId) async {
+    final db = await database;
+    final rows = await db.query(
+      photoActiveView,
+      columns: ['fingerprint'],
+      where: 'projectID = ? AND fingerprint IS NOT NULL',
+      whereArgs: [projectId],
+    );
+    return {for (final r in rows) r['fingerprint'] as String};
+  }
+
   /// Sets `fingerprint` on the row identified by (timestamp, projectId),
   /// intended for opportunistic backfill of legacy rows that predate the
   /// column. Does not overwrite an existing non-null fingerprint.

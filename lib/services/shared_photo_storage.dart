@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../utils/dir_utils.dart';
+import '../utils/photo_fingerprint.dart';
 import '../utils/photo_folder_name.dart';
 import '../utils/test_mode.dart' as test_config;
 import 'database_helper.dart';
@@ -213,6 +214,8 @@ class SharedPhotoStorage {
           id,
           added != null && added > 0 ? added : null,
           relativePath: v['relativePath'] as String?,
+          size: (v['size'] as num?)?.toInt(),
+          path: v['path'] as String?,
         );
       });
       return out;
@@ -220,6 +223,28 @@ class SharedPhotoStorage {
       LogService.instance.log('[SharedPhotos] mediaInfo failed: $e');
       return const {};
     }
+  }
+
+  /// Ids of [picked] photos whose content is already an active photo of
+  /// [projectId] (same `size:sha256` fingerprint as the import's own
+  /// duplicate check). Only photos whose size matches a project photo are
+  /// read. A photo that cannot be read counts as new.
+  Future<Set<int>> alreadyInProject(
+    int projectId,
+    List<PickedMedia> picked,
+  ) async {
+    final fps = await DB.instance.activeFingerprints(projectId);
+    if (fps.isEmpty) return const {};
+    final out = <int>{};
+    for (final m in duplicateCandidates(picked, fps)) {
+      try {
+        final fp = await PhotoFingerprint.compute(m.path!);
+        if (fps.contains(fp)) out.add(m.id);
+      } catch (e) {
+        LogService.instance.log('[SharedPhotos] fingerprint failed: $e');
+      }
+    }
+    return out;
   }
 
   /// Opens [path] (a photo in Pictures) in the system photo viewer.

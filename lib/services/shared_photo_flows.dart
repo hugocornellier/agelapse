@@ -667,10 +667,13 @@ class SharedPhotoFlows {
     }
 
     final info = await _s.pickedMediaInfo(ids);
+    final picked = [for (final id in ids) info[id] ?? PickedMedia(id, null)];
     final plan = planImport(
       move: true,
-      picked: [for (final id in ids) info[id] ?? PickedMedia(id, null)],
+      picked: picked,
       nowMs: DateTime.now().millisecondsSinceEpoch,
+      // Photos the import will skip as duplicates are not asked about.
+      alreadyInProject: await _s.alreadyInProject(projectId, picked),
     );
     if (plan.moveIds.isEmpty) {
       return GalleryImportPrep(

@@ -329,6 +329,52 @@ void main() {
       expect(plan.albumCopyIds, [2, 3]);
     });
 
+    test('planImport leaves photos already in the project out of the move', () {
+      final picked = [
+        const PickedMedia(1, now - 10 * day),
+        const PickedMedia(2, now - 10 * day),
+        const PickedMedia(3, now - day),
+        const PickedMedia(
+          4,
+          now - 10 * day,
+          relativePath: 'Pictures/AgeLapse/L/',
+        ),
+      ];
+      final plan = planImport(
+        move: true,
+        picked: picked,
+        nowMs: now,
+        alreadyInProject: {2, 3, 4},
+      );
+      expect(plan.moveIds, [1]);
+      expect(plan.recentCopyIds, isEmpty);
+      expect(plan.albumCopyIds, isEmpty);
+      expect(plan.duplicateIds, [2, 3, 4]);
+      final all = planImport(
+        move: true,
+        picked: picked.sublist(1, 2),
+        nowMs: now,
+        alreadyInProject: {2},
+      );
+      expect(all.moveIds, isEmpty);
+    });
+
+    test('duplicateCandidates keeps only sizes the project has', () {
+      final fps = {'100:aa', '250:bb', 'garbage', ':cc'};
+      expect(fingerprintSize('100:aa'), 100);
+      expect(fingerprintSize('garbage'), isNull);
+      expect(fingerprintSize(':cc'), isNull);
+      final picked = [
+        const PickedMedia(1, null, size: 100, path: '/a'),
+        const PickedMedia(2, null, size: 101, path: '/b'),
+        const PickedMedia(3, null, size: 250),
+        const PickedMedia(4, null, path: '/d'),
+        const PickedMedia(5, null, size: 250, path: '/e'),
+      ];
+      expect([for (final m in duplicateCandidates(picked, fps)) m.id], [1, 5]);
+      expect(duplicateCandidates(picked, const {}), isEmpty);
+    });
+
     test('isInAgeLapseAlbum matches only the album prefix', () {
       expect(isInAgeLapseAlbum('Pictures/AgeLapse/Leo/'), isTrue);
       expect(isInAgeLapseAlbum('Pictures/AgeLapse/'), isTrue);
