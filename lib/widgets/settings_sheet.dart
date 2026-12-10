@@ -2011,6 +2011,29 @@ class SettingsSheetState extends State<SettingsSheet> {
             child: const Text('Retry'),
           ),
         ),
+      if (_sharedPhotos)
+        SettingListTile(
+          title: 'Add photos from the folder',
+          showInfo: true,
+          infoContent:
+              'Adds the photos in $where that are not in this project, for '
+              'example from before AgeLapse was reinstalled. They stay in the '
+              'folder (AgeLapse renames by date what is not named that way); '
+              'nothing is copied.',
+          contentWidget: TextButton(
+            key: const Key('setting_restore_from_folder'),
+            onPressed: () async {
+              await SharedPhotoFlows.restoreFromFolder(
+                context,
+                widget.projectId,
+                fromSettings: true,
+              );
+              await _loadSharedPhotoSettings();
+              setStateIfMounted(() {});
+            },
+            child: const Text('Check'),
+          ),
+        ),
       SettingListTile(
         title: 'Photos imported from the gallery',
         showInfo: true,

@@ -331,6 +331,79 @@ Future<T> runWithProgressDialog<T>(
 
 String _where(String folder) => SharedPhotoStorage.displayPath(folder);
 
+/// Note of the progress dialog while photos of the folder are added (R).
+const String kAdoptProgressNote =
+    'Keep AgeLapse open. If it is closed, the photos added so far stay '
+    'added, and the rest can be added later.';
+
+/// R: a new project's folder already exists under Pictures/AgeLapse. True
+/// means take it over and add its photos; false (and Back) starts a new
+/// folder.
+Future<bool> showUseExistingFolderDialog(
+  BuildContext context, {
+  required String folder,
+}) async {
+  final r = await showSharedChoiceDialog(
+    context,
+    key: const Key('shared_use_existing_folder'),
+    icon: Icons.restore_rounded,
+    title: 'Use the photos in ${_where(folder)}?',
+    body:
+        'This folder already exists, for example from before AgeLapse was '
+        'reinstalled. AgeLapse can add the photos in it to this project. '
+        'They stay in the folder, so nothing is copied. Android may ask you '
+        'to allow access to your photos.',
+    primaryLabel: 'Use these photos',
+    secondaryLabel: 'Start a new folder',
+  );
+  return r?.primary ?? false;
+}
+
+/// R from Settings: add the photos of the folder that are not in the
+/// project. True = add them.
+Future<bool> showRestorePhotosDialog(
+  BuildContext context, {
+  required int count,
+  required String folder,
+}) async {
+  final one = count == 1;
+  final r = await showSharedChoiceDialog(
+    context,
+    key: const Key('shared_restore_dialog'),
+    icon: Icons.restore_rounded,
+    title: 'Add ${one ? '1 photo' : '$count photos'} from ${_where(folder)}?',
+    body:
+        '${one ? 'This photo is' : 'These photos are'} in the project folder '
+        'but not in this project, for example from before AgeLapse was '
+        'reinstalled. ${one ? 'It stays' : 'They stay'} in the folder '
+        '(AgeLapse renames by date what is not named that way); nothing is '
+        'copied.',
+    primaryLabel: 'Add to project',
+    secondaryLabel: 'Not now',
+  );
+  return r?.primary ?? false;
+}
+
+/// R on Android 14 with "Select photos". True = ask again for all photos.
+Future<bool> showPartialAccessDialog(
+  BuildContext context, {
+  required String folder,
+}) async {
+  final r = await showSharedChoiceDialog(
+    context,
+    key: const Key('shared_partial_access'),
+    icon: Icons.photo_library_outlined,
+    title: 'AgeLapse can only see some photos',
+    body:
+        'You allowed access to selected photos only, so AgeLapse can add '
+        'only those from ${_where(folder)}. To add all of them, allow access '
+        'to all photos.',
+    primaryLabel: 'Allow all photos',
+    secondaryLabel: 'Continue',
+  );
+  return r?.primary ?? false;
+}
+
 /// C: move an existing project's photos to Pictures. [second] adds that the
 /// answer is remembered.
 Future<bool> showMovePrompt(

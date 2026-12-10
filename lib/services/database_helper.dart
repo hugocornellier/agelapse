@@ -607,9 +607,11 @@ class DB {
     // Android shared photo storage (per project): where the source photos
     // live ('internal' or 'shared'), the folder under Pictures/AgeLapse, and
     // the two ask-twice prompt states, names the user chose not to import,
-    // and the copy-on-import info (per project shown, global hidden).
+    // the copy-on-import info (per project shown, global hidden), and a
+    // restore of the photos already in the folder ('pending' until done).
     'photo_storage_mode': 'internal',
     'photo_storage_folder': '',
+    'photo_storage_restore': '',
     'photo_storage_offer': '',
     'gallery_cleanup_offer': '',
     'photo_storage_ignored': '[]',

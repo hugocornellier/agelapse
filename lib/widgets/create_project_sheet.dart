@@ -11,6 +11,7 @@ import '../utils/platform_utils.dart';
 import '../utils/test_mode.dart' as test_config;
 import '../utils/window_utils.dart';
 import 'main_navigation.dart';
+import 'shared_photo_dialogs.dart';
 
 class CreateProjectSheet extends StatefulWidget {
   final bool isDefaultProject;
@@ -325,9 +326,29 @@ class CreateProjectSheetState extends State<CreateProjectSheet> {
         if (shared && mounted) {
           shared = await SharedPhotoFlows.ensureWriteAccess(context);
         }
+        // R: Pictures/AgeLapse/<name> is still there (a reinstall, cleared
+        // app data, a deleted project whose photos were kept): offer to
+        // take it over instead of starting "<name> (2)".
+        String? existing;
+        if (shared) {
+          existing = await SharedPhotoStorage.instance.restorableFolder(
+            projectId,
+            projectName,
+          );
+          if (existing != null &&
+              (!mounted ||
+                  !await showUseExistingFolderDialog(
+                    context,
+                    folder: existing,
+                  ))) {
+            existing = null;
+          }
+        }
         await SharedPhotoStorage.instance.setUpNewProject(
           projectId,
           shared: shared,
+          folder: existing,
+          restore: existing != null,
         );
       }
     } catch (e) {

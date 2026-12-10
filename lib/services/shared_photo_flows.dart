@@ -9,6 +9,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../utils/dir_utils.dart';
 import '../utils/gallery_photo_operations.dart';
 import '../utils/gallery_utils.dart';
+import '../utils/photo_fingerprint.dart';
 import '../utils/project_utils.dart';
 import '../widgets/info_dialog.dart';
 import '../widgets/shared_photo_dialogs.dart';
@@ -47,6 +48,25 @@ class GalleryImportPrep {
   });
 
   static const copy = GalleryImportPrep();
+}
+
+/// What adding files of a project folder did ([SharedPhotoFlows]).
+class AdoptResult {
+  final int added;
+
+  /// Files whose photo is already in the project.
+  final List<String> duplicates;
+
+  /// Files that could not be read or imported.
+  final List<String> failed;
+  final bool cancelled;
+
+  const AdoptResult({
+    this.added = 0,
+    this.duplicates = const [],
+    this.failed = const [],
+    this.cancelled = false,
+  });
 }
 
 /// The UI side of Android shared photo storage (issue #29): prompts,
@@ -320,8 +340,8 @@ class SharedPhotoFlows {
   // ------------------------------------------------------------ project open
 
   /// Runs when a project is opened, after its photos load and before
-  /// stabilization starts: resumes an interrupted migration, then the
-  /// move prompt (C), then the outside-change check. Returns true when photo
+  /// stabilization starts: resumes an interrupted migration, then a pending
+  /// restore (R), else the move prompt (C) and the outside-change check. Returns true when photo
   /// paths changed (the caller reloads its list).
   static Future<bool> onProjectOpened(
     BuildContext context,
@@ -347,6 +367,14 @@ class SharedPhotoFlows {
         if (o != null && context.mounted) {
           await _reportOutcome(context, projectId, o, nowShared);
         }
+      }
+      if (!context.mounted) return changed;
+      if (await _s.restorePending(projectId)) {
+        // The restore handles the files in the folder; what it left (a
+        // refused rename) is offered by the folder check on the next open.
+        if (!context.mounted) return changed;
+        if (await restoreFromFolder(context, projectId)) changed = true;
+        return changed;
       }
       if (!context.mounted) return changed;
       if (await _maybeAskToMove(context, projectId)) changed = true;
@@ -474,78 +502,314 @@ class SharedPhotoFlows {
     return changed;
   }
 
-  /// Adds files found in the project folder to the project, renaming them
-  /// in place to `<timestamp><ext>`. Returns how many were added.
+  /// Adds files found in the project folder to the project, in place.
+  /// Returns how many were added.
   static Future<int> _importInPlace(
     BuildContext context,
     int projectId,
     String folder,
     List<String> names,
   ) async {
-    final dir = _s.sharedDirFor(folder);
-    final paths = [for (final n in names) p.join(dir, n)];
-    if (_s.usesMediaStore && !await _s.requestWritePaths(paths)) {
-      await _s.addIgnoredNames(projectId, names);
-      if (context.mounted) {
+    final rows = await DB.instance.getAllPhotoFilesIncludingDeleted(projectId);
+    final plan = planAdopt(
+      names,
+      knownNames: {
+        for (final r in rows) '${r['timestamp']}${r['fileExtension']}',
+      },
+    );
+    if (!context.mounted) return 0;
+    return _adoptPlan(context, projectId, folder, plan, title: 'Adding photos');
+  }
+
+  // ------------------------------------------------------------ R: restore
+
+  /// R: adds the photos already in the project's folder (from before a
+  /// reinstall or a clear of the app data) to the project, in place. Runs
+  /// on project open while a restore is pending (a new project took over an
+  /// existing folder), and from Settings ([fromSettings]: it then confirms
+  /// first and always answers). Resumable: what was added is in the project
+  /// and is not planned again. Returns true when photos were added.
+  static Future<bool> restoreFromFolder(
+    BuildContext context,
+    int projectId, {
+    bool fromSettings = false,
+  }) async {
+    if (!_s.isSupported || !await _s.isShared(projectId)) return false;
+    final busy = _busyReason();
+    if (busy != null) {
+      // A pending restore waits for the next open.
+      if (fromSettings && context.mounted) {
+        showStyledInfoDialog(context, busy, title: 'Not now');
+      }
+      return false;
+    }
+    final folder = await _s.folderOf(projectId);
+    final where = SharedPhotoStorage.displayPath(folder);
+    if (!context.mounted) return false;
+    // Reading photos AgeLapse did not save (all of them after a reinstall)
+    // needs the photos permission; Android 10 reads with the storage one.
+    final readable = _s.usesMediaStore
+        ? await _requestReadAccess()
+        : await ensureWriteAccess(context);
+    if (!readable) {
+      await _s.setRestorePending(projectId, false);
+      if (_s.usesMediaStore && context.mounted) {
         showStyledInfoDialog(
           context,
-          'Android did not allow AgeLapse to rename these photos, so they '
-          'were not added. You can import them from the gallery instead.',
-          title: 'Photos not added',
+          'AgeLapse needs access to your photos to add the photos in $where. '
+          'You can do this later in Settings, Projects, "Add photos from '
+          'the folder".',
+          title: 'Permission needed',
         );
       }
-      return 0;
+      return false;
     }
-    var added = 0;
+    if (await _s.isPartialAccess() && context.mounted) {
+      if (await showPartialAccessDialog(context, folder: folder)) {
+        await Permission.photos.request();
+      }
+    }
+    final plan = await _s.planFolderAdopt(projectId);
+    if (plan.isEmpty) {
+      await _s.setRestorePending(projectId, false);
+      final partial = await _s.isPartialAccess();
+      if (fromSettings && context.mounted) {
+        showStyledInfoDialog(
+          context,
+          partial
+              ? 'AgeLapse found no photos to add in $where among the photos '
+                    'you allowed it to see.'
+              : 'Every photo in $where is already in this project.',
+          title: 'No photos to add',
+        );
+      }
+      return false;
+    }
+    if (fromSettings) {
+      if (!context.mounted) return false;
+      final go = await showRestorePhotosDialog(
+        context,
+        count: plan.asIs.length + plan.rename.length,
+        folder: folder,
+      );
+      if (!go) return false;
+    }
+    if (!context.mounted) return false;
+    final added = await _adoptPlan(
+      context,
+      projectId,
+      folder,
+      plan,
+      title: 'Adding photos from $where',
+    );
+    await _s.setRestorePending(projectId, false);
+    return added > 0;
+  }
+
+  /// Adds the files of [plan] with a progress dialog, after one consent
+  /// dialog for the files that need a rename (Android 11+, files AgeLapse
+  /// does not own). When it is refused only the files that keep their name
+  /// are added; the others are offered again later. Returns how many were
+  /// added.
+  static Future<int> _adoptPlan(
+    BuildContext context,
+    int projectId,
+    String folder,
+    AdoptPlan plan, {
+    required String title,
+  }) async {
+    var names = plan.asIs;
+    var refused = 0;
+    if (plan.rename.isNotEmpty) {
+      final dir = _s.sharedDirFor(folder);
+      if (await _s.requestWritePaths([
+        for (final n in plan.rename) p.join(dir, n),
+      ])) {
+        names = plan.all;
+      } else {
+        refused = plan.rename.length;
+      }
+    }
+    if (!context.mounted) return 0;
+    var r = const AdoptResult();
+    if (names.isNotEmpty) {
+      await StabilizationService.instance.cancelAndWait();
+      if (!context.mounted) return 0;
+      try {
+        await WakelockPlus.enable();
+      } catch (_) {}
+      try {
+        r = await UserDataJobs.instance.track(
+          () => runWithProgressDialog<AdoptResult>(
+            context,
+            title: title,
+            note: kAdoptProgressNote,
+            cancellingLabel: 'Stopping...',
+            job: (onProgress, isCancelled) => _adoptFiles(
+              projectId,
+              folder,
+              names,
+              onProgress: onProgress,
+              isCancelled: isCancelled,
+            ),
+          ),
+        );
+      } catch (e) {
+        LogService.instance.log('[SharedPhotos] adopt failed: $e');
+      } finally {
+        try {
+          await WakelockPlus.disable();
+        } catch (_) {}
+      }
+      // Files whose photo is already in the project are not offered again.
+      // Failures are: the next folder check offers them once more.
+      if (r.duplicates.isNotEmpty) {
+        await _s.addIgnoredNames(projectId, r.duplicates);
+      }
+      await _s.reload(projectId);
+      _bump();
+    }
+    if (context.mounted) {
+      _reportAdopt(context, folder, r, refused);
+    }
+    return r.added;
+  }
+
+  static void _reportAdopt(
+    BuildContext context,
+    String folder,
+    AdoptResult r,
+    int refused,
+  ) {
+    final where = SharedPhotoStorage.displayPath(folder);
+    String n(int c) => c == 1 ? '1 photo' : '$c photos';
+    final lines = <String>[
+      r.added == 0
+          ? 'No photos were added.'
+          : 'Added ${n(r.added)} from $where.',
+      if (r.duplicates.isNotEmpty)
+        '${n(r.duplicates.length)} ${r.duplicates.length == 1 ? 'was' : 'were'} '
+            'already in this project.',
+      if (refused > 0)
+        '${n(refused)} ${refused == 1 ? 'was' : 'were'} not added because '
+            'Android did not allow AgeLapse to rename '
+            '${refused == 1 ? 'it' : 'them'}.',
+      if (r.failed.isNotEmpty) '${n(r.failed.length)} could not be added.',
+      if (r.cancelled) 'Stopped before the end.',
+    ];
+    if (lines.length == 1) {
+      _snack(context, lines.first);
+      return;
+    }
+    final again = refused > 0 || r.failed.isNotEmpty || r.cancelled;
+    showStyledInfoDialog(
+      context,
+      [
+        ...lines,
+        if (again)
+          'To add the rest, tap Check next to "Add photos from the folder" '
+              'in Settings, Projects.',
+      ].join(' '),
+      title: r.added == 0 ? 'Photos not added' : 'Photos added',
+    );
+  }
+
+  /// Adds the files [names] of the project folder to the project, in place:
+  /// each file becomes the photo (renamed to `<timestamp><ext>` where
+  /// needed), so nothing is copied. The timestamp comes from the file name,
+  /// else from EXIF, else from a date in the name, else from the file date.
+  static Future<AdoptResult> _adoptFiles(
+    int projectId,
+    String folder,
+    List<String> names, {
+    required void Function(int done, int total) onProgress,
+    required bool Function() isCancelled,
+  }) async {
+    final dir = _s.sharedDirFor(folder);
     final tmpRoot = Directory(
       p.join(await DirUtils.getTemporaryDirPath(), 'shared_adopt'),
     );
     await tmpRoot.create(recursive: true);
-    await UserDataJobs.instance.track(() async {
-      await StabilizationService.instance.cancelAndWait();
-      GalleryUtils.startImportBatch(paths.length);
-      final notifier = ValueNotifier<String>('');
-      for (final src in paths) {
-        final ts = timestampFromFileName(p.basename(src));
-        final tmp = p.join(tmpRoot.path, p.basename(src));
+    final fingerprints = await DB.instance.activeFingerprints(projectId);
+    var added = 0;
+    final duplicates = <String>[];
+    final failed = <String>[];
+    var cancelled = false;
+    GalleryUtils.startImportBatch(names.length);
+    final notifier = ValueNotifier<String>('');
+    try {
+      for (var i = 0; i < names.length; i++) {
+        if (isCancelled()) {
+          cancelled = true;
+          break;
+        }
+        onProgress(i, names.length);
+        final name = names[i];
+        final src = p.join(dir, name);
+        final tmp = p.join(tmpRoot.path, name);
         try {
+          final fp = await PhotoFingerprint.compute(src);
+          if (fingerprints.contains(fp)) {
+            duplicates.add(name);
+            continue;
+          }
           await File(src).copy(tmp);
+          try {
+            await File(tmp).setLastModified(await File(src).lastModified());
+          } catch (_) {}
           _s.registerInPlaceSource(tmp, src);
+          var ok = false;
           await GalleryUtils.processPickedImage(
             tmp,
             projectId,
             notifier,
             onImagesLoaded: () {},
-            timestamp: ts,
-            increaseSuccessfulImportCount: () => added++,
-            sourceFilename: p.basename(src),
+            timestamp: timestampFromFileName(name),
+            increaseSuccessfulImportCount: () => ok = true,
+            sourceFilename: name,
           );
+          if (ok) {
+            added++;
+            fingerprints.add(fp);
+            // Placed as a copy (the import changed the bytes, or a rename
+            // failed): the original is a duplicate now.
+            if (await File(src).exists() &&
+                !await _isProjectFile(projectId, name)) {
+              duplicates.add(name);
+            }
+          } else {
+            failed.add(name);
+          }
         } catch (e) {
-          LogService.instance.log('[SharedPhotos] adopt $src failed: $e');
+          LogService.instance.log('[SharedPhotos] adopt $name failed: $e');
+          failed.add(name);
         } finally {
           try {
             await File(tmp).delete();
           } catch (_) {}
         }
       }
+      if (!cancelled) onProgress(names.length, names.length);
+    } finally {
       notifier.dispose();
       _s.clearMoveSources();
-    });
-    // Whatever was not adopted (a duplicate, an unreadable file) is not
-    // offered again.
-    await _s.reload(projectId);
-    final left = <String>[];
-    for (final n in names) {
-      if (await File(p.join(dir, n)).exists()) left.add(n);
     }
-    if (left.isNotEmpty) await _s.addIgnoredNames(projectId, left);
-    if (context.mounted) {
-      _snack(
-        context,
-        'Added $added photos from ${SharedPhotoStorage.displayPath(folder)}.',
-      );
-    }
-    return added;
+    return AdoptResult(
+      added: added,
+      duplicates: duplicates,
+      failed: failed,
+      cancelled: cancelled,
+    );
+  }
+
+  static Future<bool> _isProjectFile(int projectId, String name) async {
+    final ts = timestampFromFileName(name);
+    if (ts == null) return false;
+    final rows = await DB.instance.getPhotosByTimestamp(
+      ts.toString(),
+      projectId,
+    );
+    return rows.any((r) => '${r['timestamp']}${r['fileExtension']}' == name);
   }
 
   // ------------------------------------------------------------ C2

@@ -34,6 +34,7 @@ class SharedPhotoKeys {
   static const importInfoShown = 'import_copy_info_shown';
   static const importInfoHidden = 'import_copy_info_hidden'; // global
   static const importMoveChoice = 'import_move_choice'; // global
+  static const restore = 'photo_storage_restore';
 }
 
 /// Result of a migration, for the UI.
@@ -678,11 +679,53 @@ class SharedPhotoStorage {
     return proposeFolderName(name, projectId: projectId);
   }
 
+  // ------------------------------------------------------------ R: restore
+
+  /// R: the folder under Pictures/AgeLapse a new project named
+  /// [projectName] can take over (see [matchRestorableFolder]), or null.
+  /// Without read access Android 11+ still lists the folders themselves.
+  Future<String?> restorableFolder(int projectId, String projectName) async {
+    if (!isSupported) return null;
+    return matchRestorableFolder(
+      projectName,
+      await listFoldersOnDisk(),
+      await _foldersOfOtherProjects(projectId),
+    );
+  }
+
+  /// Whether the photos already in the folder are still to be added (set
+  /// when a new project takes over a folder; cleared once they were).
+  Future<bool> restorePending(int projectId) async =>
+      isSupported &&
+      (await _get(SharedPhotoKeys.restore, projectId)) == 'pending';
+
+  Future<void> setRestorePending(int projectId, bool pending) =>
+      _set(SharedPhotoKeys.restore, pending ? 'pending' : '', projectId);
+
+  /// The image files of the project folder that are not in the project.
+  Future<AdoptPlan> planFolderAdopt(int projectId) async {
+    final folder = await folderOf(projectId);
+    if (folder.isEmpty) return const AdoptPlan([], [], 0);
+    final files = await listFolder(folder);
+    final rows = await DB.instance.getAllPhotoFilesIncludingDeleted(projectId);
+    return planAdopt(
+      [for (final f in files) f.name],
+      knownNames: {
+        for (final r in rows) '${r['timestamp']}${r['fileExtension']}',
+      },
+    );
+  }
+
+  /// Android 14 "Select photos": only the photos the user picked are
+  /// visible to AgeLapse.
+  Future<bool> isPartialAccess() => _isPartialAccess();
+
   /// Sets up a new project (no photos yet) in shared or internal mode.
   Future<void> setUpNewProject(
     int projectId, {
     required bool shared,
     String? folder,
+    bool restore = false,
   }) async {
     // The move prompt (C) is for projects made before 2.9.0. The cleanup
     // offer (C2) stays open: copies made on import can create duplicates.
@@ -699,6 +742,7 @@ class SharedPhotoStorage {
         PhotoStorageMode.shared.value,
         projectId,
       );
+      if (restore) await setRestorePending(projectId, true);
     } else {
       await _set(
         SharedPhotoKeys.mode,

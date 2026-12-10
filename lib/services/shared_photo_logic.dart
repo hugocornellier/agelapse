@@ -3,6 +3,8 @@
 /// rule here is unit tested on its own.
 library;
 
+import '../utils/photo_folder_name.dart';
+
 /// Where a project's source photo file lives.
 enum PhotoLocation { internal, shared }
 
@@ -533,4 +535,76 @@ int photosLeftBehind({
     if (where.contains(name)) n++;
   }
   return n;
+}
+
+// ------------------------------------------------------------ R: adopt files
+
+/// How the files of a project folder found outside AgeLapse are added to
+/// the project (restore after a reinstall, or files added to the folder).
+class AdoptPlan {
+  /// Already named `<timestamp><ext>` with a timestamp no photo uses: the
+  /// file becomes the photo as it is, so no rename and, on Android 11+, no
+  /// consent dialog even for a file AgeLapse does not own.
+  final List<String> asIs;
+
+  /// Other images: renamed to `<timestamp><ext>` when added, which needs
+  /// one consent dialog on Android 11+ for files AgeLapse does not own.
+  final List<String> rename;
+
+  /// Hidden files, non-images and names the project already uses.
+  final int skipped;
+
+  const AdoptPlan(this.asIs, this.rename, this.skipped);
+
+  List<String> get all => [...asIs, ...rename];
+
+  bool get isEmpty => asIs.isEmpty && rename.isEmpty;
+}
+
+/// Sorts the files [names] of a project folder for adoption. [knownNames]
+/// are the file names of the project's photos (trashed ones too): those
+/// files are already in the project. The import names a photo after its
+/// timestamp with the extension in lower case and moves a timestamp that is
+/// taken up by one, so only the first file per free timestamp, with a lower
+/// case extension, keeps its name.
+AdoptPlan planAdopt(
+  Iterable<String> names, {
+  Set<String> knownNames = const {},
+}) {
+  final usedTs = <int>{for (final n in knownNames) ?timestampFromFileName(n)};
+  final asIs = <String>[];
+  final rename = <String>[];
+  var skipped = 0;
+  final sorted = names.toList()..sort();
+  for (final n in sorted) {
+    if (n.startsWith('.') || !looksLikeImageName(n) || knownNames.contains(n)) {
+      skipped++;
+      continue;
+    }
+    final ts = timestampFromFileName(n);
+    final ext = n.substring(n.lastIndexOf('.'));
+    if (ts != null && ts > 0 && ext == ext.toLowerCase() && usedTs.add(ts)) {
+      asIs.add(n);
+    } else {
+      rename.add(n);
+    }
+  }
+  return AdoptPlan(asIs, rename, skipped);
+}
+
+/// R: the folder under Pictures/AgeLapse that a new project named
+/// [projectName] can take over: the one its name maps to, when it exists on
+/// disk ([onDisk]) and no other project uses it ([usedByOthers]). Shared
+/// storage ignores case, so names are compared ignoring case.
+String? matchRestorableFolder(
+  String projectName,
+  Iterable<String> onDisk,
+  Iterable<String> usedByOthers,
+) {
+  final want = PhotoFolderName.sanitize(projectName).toLowerCase();
+  if (PhotoFolderName.takenFrom(usedByOthers)(want)) return null;
+  for (final f in onDisk) {
+    if (f.toLowerCase() == want) return f;
+  }
+  return null;
 }

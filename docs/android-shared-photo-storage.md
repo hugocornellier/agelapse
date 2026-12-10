@@ -21,6 +21,7 @@ imported from the gallery exist twice on the phone.
 | D | **Import into a shared project moves by default**, with one consent per batch; "Copy instead" stays available. |
 | E | **Import into a non-shared project**: one-time info that photos are copied, suggesting shared storage. |
 | F | **Save to camera roll** is disabled for shared projects. |
+| R | **Restore after a reinstall or clear data**: a new project whose folder already exists in `Pictures/AgeLapse` can take it over and adds its photos in place. Also from Settings. |
 
 Platforms:
 
@@ -85,6 +86,7 @@ Per project:
 | `gallery_cleanup_offer` | prompt state for C2 | empty |
 | `photo_storage_ignored` | JSON list of file names in the shared folder the user chose not to import | `[]` |
 | `import_copy_info_shown` | `true` once E was shown for this project | `false` |
+| `photo_storage_restore` | `pending` while the photos of a folder the project took over are still to be added (R) | empty |
 
 Global: `import_copy_info_hidden` (`true` after "Don't show again" in E) and
 `import_move_choice` (`ask`, `move`, `copy`; see G).
@@ -181,6 +183,10 @@ Settings sheet, Projects section, Android 10+ (`_buildSharedPhotoSettings`):
 - **Store photos in Pictures** (info text names `Pictures/AgeLapse/<folder>`).
   Turning it on or off runs a migration with a progress dialog. Turning it off
   moves the photos back into the app.
+- **N photos not moved** [Retry]: only when a move left photos behind (see
+  Migration).
+- **Add photos from the folder** [Check]: shared projects only; adds the
+  photos in the folder that are not in the project (R).
 - **Photos imported from the gallery**: Ask each time / Move / Keep a copy
   (the G1 choice, global).
 - **Free space used by gallery duplicates**: Check runs C2 on demand (for a
@@ -572,17 +578,91 @@ C2 uses the same plain words:
 Files in `Pictures/AgeLapse` survive uninstall and clear data; the database does
 not. After a reinstall AgeLapse no longer owns them.
 
-- **Restore (deferred, not in 2.9.0)**: the planned flow is that creating a
-  project whose folder name already exists in `Pictures/AgeLapse` offers to
-  use those photos. It is not built. Today a new project gets a suffixed
-  folder (" (2)") so it never mixes with the old one, and the old photos can be
-  brought back with a normal gallery import (they show as the AgeLapse album).
+- **Restore**: see R below. A new project gets a suffixed folder (" (2)") only
+  when the user chooses "Start a new folder", so the old photos never mix
+  with new ones without asking.
 - **Enabling shared mode when the folder already has files**: the folder of a
   project that used it before is reused, and files there that match by size
   and hash are adopted. A folder that belongs to no project is never merged
   into silently: the name gets a suffix.
 - Changing non-owned files always goes through one consent per batch; if it is
   declined the operation is reported as not done and nothing is lost.
+
+### R. Restore from Pictures/AgeLapse
+
+Two ways in, both for shared projects on Android 10+:
+
+1. **Creating a project** (create sheet, shared on): when
+   `Pictures/AgeLapse/<sanitized name>` exists on disk (case-insensitive) and
+   no other project uses it (`matchRestorableFolder`, unit tested), a dialog
+   asks before the project is set up. Android 11+ lists the folders
+   themselves without any permission, so this needs none yet.
+
+   > **Use the photos in Pictures/AgeLapse/Leo?**
+   >
+   > This folder already exists, for example from before AgeLapse was
+   > reinstalled. AgeLapse can add the photos in it to this project. They stay
+   > in the folder, so nothing is copied. Android may ask you to allow access
+   > to your photos.
+   >
+   > [Start a new folder] [Use these photos]
+
+   "Use these photos" sets the project's folder to that folder and
+   `photo_storage_restore` to `pending`. "Start a new folder" (and Back) gives
+   the usual unique name (" (2)").
+2. **Settings, Projects, "Add photos from the folder"** [Check]: shown for a
+   shared project. It confirms with the count first ("Add N photos from
+   Pictures/AgeLapse/Leo?" [Not now] [Add to project]) and always answers
+   ("No photos to add" when every photo is already in the project). It is
+   also how the user adds what an earlier restore left (a refused consent, a
+   failure, a cancel).
+
+The restore itself (`SharedPhotoFlows.restoreFromFolder`) runs from the
+project open flow while `pending` (after a pending migration, before the move
+prompt; the outside-change check is skipped on that open), or from Settings:
+
+1. Access. Android 10: the storage permission (`ensureWriteAccess`). Android
+   11+: the photos permission (`READ_MEDIA_IMAGES` on 13+,
+   `READ_EXTERNAL_STORAGE` on 11 and 12), since after a reinstall AgeLapse owns
+   none of the files and cannot even list them without it. If it is refused,
+   `pending` is cleared and the user is told to use the Settings entry later.
+2. Android 14 "Select photos": a dialog says AgeLapse can only see the
+   selected photos, with [Continue] and [Allow all photos] (asks again).
+   Restore then adds what it can see; the rest can be added later.
+3. Plan (`planAdopt`, unit tested): the folder listing minus hidden files,
+   non-images (`.txt`, videos, `.nomedia`) and names the project already has
+   (trashed photos too). Images named `<timestamp><ext>` (lower-case
+   extension) whose timestamp is free are adopted **as is**: no rename, so no
+   consent even for files AgeLapse does not own. Every other image (camera
+   names, an upper-case extension, a second file with the same timestamp) is
+   **renamed** to `<timestamp><ext>`.
+4. One write consent (`createWriteRequest`) for the files to rename that
+   AgeLapse does not own (Android 11+). Refused: only the as-is files are
+   added; the others are not ignored and can be added later.
+5. Add (`_adoptFiles`, shared with "Added to the folder by the user" below),
+   inside a progress dialog with Cancel ("Stopping..."), the wake lock, and
+   stabilization paused. Per file: its fingerprint (size and SHA-256) is
+   checked against the project first, so a photo already in the project is a
+   duplicate and skipped; otherwise the normal import runs on a temporary
+   copy (whose modified time is set to the original's) and the original in
+   the folder becomes the photo (`registerInPlaceSource`), renamed if needed.
+   The timestamp comes from a `<timestamp><ext>` name, else EXIF, else a date
+   in the name, else the file's modified time, as for any import. If the
+   import changed the bytes or a rename failed, the import keeps a copy and
+   the original is treated as a duplicate.
+6. Report: "Added N photos from Pictures/AgeLapse/Leo." as a snackbar, or a
+   dialog when some were duplicates, refused, failed or the user cancelled,
+   ending with how to add the rest. Duplicates go into
+   `photo_storage_ignored`; failures do not, so they are offered again.
+   `pending` is cleared once the run ends (also when cancelled; the Settings
+   entry continues).
+
+Large folders and interruptions: progress is per file, and each added photo
+is in the database at once. If AgeLapse is closed or killed mid-way,
+`pending` is still set, and the next open plans again: what was added is
+known and skipped, so the restore continues where it stopped. Only photos are
+restored: settings, stabilization and manual edits of the old install are
+gone with its database.
 
 ## Project names and folders
 
@@ -598,7 +678,7 @@ not. After a reinstall AgeLapse no longer owns them.
   is still renamed but keeps its old folder.
 - Delete project: a shared project's delete dialog asks "Also delete N photos
   in Pictures/AgeLapse/<folder>?" with **Keep photos** as the default. Keeping
-  them leaves a folder the restore flow can adopt.
+  them leaves a folder the restore flow (R) can adopt.
 
 ## Changes made outside AgeLapse
 
@@ -618,13 +698,14 @@ already handles a missing or unreadable file.
   recorded at import; the stabilized output and thumbnail are reset so they
   are rebuilt. A same-size edit is not detected (known limit).
 - **Added to the folder by the user**: images whose name is not a known photo
-  are offered for import ("Add to project" / "Ignore"). Add adopts each file in
-  place: the normal import pipeline runs on a temporary copy, then the
-  original in the folder is renamed to `<timestamp><ext>` (one write consent
-  for files AgeLapse does not own) instead of a second copy being written.
-  The timestamp comes from a `<timestamp><ext>` name when there is one,
-  otherwise from EXIF as for any import. Declined names, and names whose
-  consent was refused, go into `photo_storage_ignored`.
+  are offered for import ("Add to project" / "Ignore"). Add uses the same
+  plan and adopt steps as R (3 to 6): files named `<timestamp><ext>` are
+  adopted as they are, the others renamed after one write consent for files
+  AgeLapse does not own, each through the normal import on a temporary copy,
+  so no second copy is written. "Ignore" puts the names into
+  `photo_storage_ignored`. After an Add only duplicates go there: a refused
+  consent or a failed file is offered again by the next check (or added from
+  Settings, "Add photos from the folder").
 - **Renamed in another app**: seen as one missing and one added photo. Remove
   then Add brings it back under a `<timestamp><ext>` name (checked on API 34).
   If the user keeps the missing entry, the new name is a fingerprint duplicate
@@ -683,8 +764,9 @@ internal thumbnails and never reads shared files.
 
 - A same-size edit made by another app is not detected.
 - After a reinstall, changing old files needs a consent dialog per batch.
-- Restoring from a folder (when it is built) restores the photos only, not settings or manual
-  stabilization edits.
+- Restoring from a folder (R) restores the photos only, not settings or manual
+  stabilization edits. Only a folder named like the new project is offered at
+  creation; any other folder can be brought back with a gallery import.
 - Photos moved in by D stay owned by the app that created them. On API 30+
   AgeLapse reads them through the read permission (READ_MEDIA_IMAGES /
   READ_EXTERNAL_STORAGE). If the user revokes it, or on Android 14 grants
@@ -693,4 +775,3 @@ internal thumbnails and never reads shared files.
   unreadable files, nothing crashes; the outside-changes scan does not report
   them as missing under partial access). Photos AgeLapse wrote itself (captures,
   migrations, copies) are owned and always readable.
-- The restore-from-folder flow at project creation is deferred (see Uninstall).

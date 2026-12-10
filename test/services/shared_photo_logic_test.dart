@@ -447,4 +447,81 @@ void main() {
       );
     });
   });
+
+  group('planAdopt (restore and files added to the folder)', () {
+    test('timestamp names keep their name, other images are renamed', () {
+      final plan = planAdopt([
+        '1700000000000.jpg',
+        'IMG_20240101_120000.jpg',
+        'Screenshot.png',
+        '1700000001000.heic',
+      ]);
+      expect(plan.asIs, ['1700000000000.jpg', '1700000001000.heic']);
+      expect(plan.rename, ['IMG_20240101_120000.jpg', 'Screenshot.png']);
+      expect(plan.skipped, 0);
+      expect(plan.isEmpty, isFalse);
+      expect(plan.all, hasLength(4));
+    });
+
+    test('skips hidden files, non-images and files already in the project', () {
+      final plan = planAdopt(
+        [
+          '.1700000000000.jpg.agelapse-tmp',
+          '.nomedia',
+          'notes.txt',
+          'video.mp4',
+          '1700000000000.jpg',
+          '1700000002000.jpg',
+        ],
+        knownNames: {'1700000000000.jpg'},
+      );
+      expect(plan.asIs, ['1700000002000.jpg']);
+      expect(plan.rename, isEmpty);
+      expect(plan.skipped, 5);
+    });
+
+    test('a timestamp the project or an earlier file uses needs a rename', () {
+      final plan = planAdopt(
+        ['1700000000000.png', '1700000005000.jpg', '1700000005000.png'],
+        knownNames: {'1700000000000.jpg'},
+      );
+      expect(plan.asIs, ['1700000005000.jpg']);
+      expect(plan.rename, ['1700000000000.png', '1700000005000.png']);
+    });
+
+    test('an upper case extension needs a rename', () {
+      final plan = planAdopt(['1700000000000.JPG']);
+      expect(plan.asIs, isEmpty);
+      expect(plan.rename, ['1700000000000.JPG']);
+    });
+
+    test('an empty or fully known folder plans nothing', () {
+      expect(planAdopt(const []).isEmpty, isTrue);
+      final plan = planAdopt(['1.jpg', 'a.txt'], knownNames: {'1.jpg'});
+      expect(plan.isEmpty, isTrue);
+      expect(plan.skipped, 2);
+    });
+  });
+
+  group('matchRestorableFolder', () {
+    test('finds the folder the project name maps to, ignoring case', () {
+      expect(matchRestorableFolder('Leo', ['leo', 'Other'], const []), 'leo');
+      expect(
+        matchRestorableFolder('Me: daily', ['Me  daily', 'Me daily'], const []),
+        'Me daily',
+      );
+    });
+
+    test('never a folder another project uses', () {
+      expect(matchRestorableFolder('Leo', ['Leo'], ['LEO']), isNull);
+    });
+
+    test('no folder with that name', () {
+      expect(
+        matchRestorableFolder('Leo', ['Leo (2)', 'Mia'], const []),
+        isNull,
+      );
+      expect(matchRestorableFolder('Leo', const [], const []), isNull);
+    });
+  });
 }
