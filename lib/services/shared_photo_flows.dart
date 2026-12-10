@@ -240,6 +240,12 @@ class SharedPhotoFlows {
     SnackBarAction? action,
     Duration duration = const Duration(seconds: 4),
   }) {
+    // A snackbar would sit behind a sheet or dialog (the settings sheet
+    // covers the screen), so show a dialog there instead.
+    if (action == null && ModalRoute.of(context) is PopupRoute) {
+      unawaited(showStyledInfoDialog(context, text));
+      return;
+    }
     final m = ScaffoldMessenger.maybeOf(context);
     m?.showSnackBar(
       SnackBar(content: Text(text), action: action, duration: duration),
@@ -637,7 +643,7 @@ class SharedPhotoFlows {
     final ok = await _s.requestWriteAccess(plan.moveIds);
     if (!ok) {
       if (context.mounted) {
-        showStyledInfoDialog(
+        await showStyledInfoDialog(
           context,
           'Photos were copied because AgeLapse was not allowed to move them. '
           'Your gallery still has the originals.',
