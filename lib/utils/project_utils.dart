@@ -55,12 +55,35 @@ class ProjectUtils {
   /// Deletes a project and all associated data.
   /// This includes: database records (Photos, Videos, Settings, Project),
   /// notifications, and all project files.
-  static Future<void> deleteProject(int projectId) =>
-      UserDataJobs.instance.track(() => _deleteProject(projectId));
+  ///
+  /// On Android 10+ a project stored in Pictures/AgeLapse keeps its photos
+  /// there unless [deleteSharedPhotos] is true (the user chose "Delete
+  /// photos" in the dialog; keeping them is the default).
+  static Future<void> deleteProject(
+    int projectId, {
+    bool deleteSharedPhotos = false,
+  }) => UserDataJobs.instance.track(
+    () => _deleteProject(projectId, deleteSharedPhotos: deleteSharedPhotos),
+  );
 
-  static Future<void> _deleteProject(int projectId) async {
+  static Future<void> _deleteProject(
+    int projectId, {
+    required bool deleteSharedPhotos,
+  }) async {
     // 1. Cancel any active stabilization FIRST (prevents race condition/crash)
     await StabilizationService.instance.cancelAndWait();
+
+    // 1b. Photos in Pictures/AgeLapse: delete them only when asked. This
+    // reads the project's storage state, so it runs before the cascade.
+    if (deleteSharedPhotos) {
+      try {
+        await SharedPhotoStorage.instance.deleteSharedFolder(projectId);
+      } catch (e) {
+        LogService.instance.log('Failed to delete shared photos: $e');
+      }
+    } else {
+      SharedPhotoStorage.instance.forget(projectId);
+    }
 
     // 2. Clear caches for this project
     ThumbnailService.instance.clearAllCache();

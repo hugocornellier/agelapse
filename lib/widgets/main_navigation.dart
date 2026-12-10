@@ -18,6 +18,7 @@ import '../services/log_service.dart';
 import '../services/project_folder_sync_service.dart';
 import '../services/reminder_scheduler.dart';
 import '../services/settings_cache.dart';
+import '../services/shared_photo_flows.dart';
 import '../services/stabilization_service.dart';
 import '../services/stabilization_progress.dart';
 import '../utils/project_utils.dart';
@@ -138,6 +139,7 @@ class MainNavigationState extends State<MainNavigation>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     UserDataJobs.instance.addCheck(_isWritingUserData);
+    SharedPhotoFlows.pathsChanged.addListener(_onSharedPathsChanged);
     projectIdStr = widget.projectId.toString();
     _selectedIndex = widget.index ?? 0;
     _selectedIndexNotifier.value = _selectedIndex;
@@ -250,6 +252,7 @@ class MainNavigationState extends State<MainNavigation>
   @override
   void dispose() {
     UserDataJobs.instance.removeCheck(_isWritingUserData);
+    SharedPhotoFlows.pathsChanged.removeListener(_onSharedPathsChanged);
     WidgetsBinding.instance.removeObserver(this);
     _stabSubscription?.cancel();
     _syncSubscription?.cancel();
@@ -276,6 +279,14 @@ class MainNavigationState extends State<MainNavigation>
       if (_wasInBackground) {
         _wasInBackground = false;
         unawaited(ReminderScheduler.instance.reconcile());
+        // Photos in Pictures/AgeLapse may have changed meanwhile.
+        unawaited(
+          SharedPhotoFlows.checkOutsideChanges(
+            context,
+            widget.projectId,
+            throttle: true,
+          ),
+        );
       }
       if (_settingsCache?.linkedSourceEnabled == true) {
         ProjectFolderSyncService.instance.scheduleDebouncedRescan();
@@ -316,7 +327,34 @@ class MainNavigationState extends State<MainNavigation>
     if (!mounted) return;
 
     await _checkPhotoTakenToday();
+    if (!mounted) return;
+
+    // Android shared photo storage: finish an interrupted move, ask about
+    // moving to Pictures, and check the folder for outside changes.
+    if (await SharedPhotoFlows.onProjectOpened(context, widget.projectId)) {
+      if (!mounted) return;
+      await loadPhotos();
+    }
+    if (!mounted) return;
     _startStabilization();
+    unawaited(_offerGalleryCleanupLater());
+  }
+
+  void _onSharedPathsChanged() {
+    if (mounted) loadPhotos();
+  }
+
+  /// Offers to free the space used by gallery duplicates (C2), a little
+  /// after the project opened so it does not stack on other prompts.
+  Future<void> _offerGalleryCleanupLater() async {
+    await Future.delayed(const Duration(seconds: 5));
+    if (!mounted || UserDataJobs.instance.isBusy) return;
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    await SharedPhotoFlows.offerCleanup(
+      context,
+      widget.projectId,
+      automatic: true,
+    );
   }
 
   Future<void> loadPhotos() async {

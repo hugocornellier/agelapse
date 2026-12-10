@@ -1,0 +1,752 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:permission_handler/permission_handler.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+import '../utils/dir_utils.dart';
+import '../utils/gallery_photo_operations.dart';
+import '../utils/gallery_utils.dart';
+import '../utils/project_utils.dart';
+import '../widgets/info_dialog.dart';
+import '../widgets/shared_photo_dialogs.dart';
+import 'database_helper.dart';
+import 'log_service.dart';
+import 'photo_migration.dart';
+import 'project_folder_sync_service.dart';
+import 'shared_photo_logic.dart';
+import 'shared_photo_storage.dart';
+import 'stabilization_service.dart';
+import 'user_data_jobs.dart';
+
+/// What [SharedPhotoFlows.beforeGalleryImport] decided for a gallery import.
+class GalleryImportPrep {
+  /// Media ids whose original is moved into the project folder.
+  final Set<int> moveIds;
+
+  /// The user (or the remembered choice) asked to move.
+  final bool moveRequested;
+
+  /// Recent photos copied instead of moved (G3).
+  final int recentCopies;
+
+  /// Consent refused or failed: everything is copied.
+  final bool consentDenied;
+
+  const GalleryImportPrep({
+    this.moveIds = const {},
+    this.moveRequested = false,
+    this.recentCopies = 0,
+    this.consentDenied = false,
+  });
+
+  static const copy = GalleryImportPrep();
+}
+
+/// The UI side of Android shared photo storage (issue #29): prompts,
+/// migrations with a progress dialog, import decisions and outside-change
+/// handling. All methods are no-ops where shared storage is not supported
+/// (iOS, desktop, Android 9 and older).
+class SharedPhotoFlows {
+  SharedPhotoFlows._();
+
+  static SharedPhotoStorage get _s => SharedPhotoStorage.instance;
+
+  /// Bumped whenever photo paths of a project changed (migration, rename,
+  /// outside changes); screens listen to reload their photo lists.
+  static final ValueNotifier<int> pathsChanged = ValueNotifier<int>(0);
+
+  static void _bump() => pathsChanged.value++;
+
+  // ------------------------------------------------------------ A
+
+  /// Why a migration cannot start now, or null.
+  static String? _busyReason() {
+    if (UserDataJobs.instance.isBusy) {
+      return 'Wait until the current import, export or project change '
+          'finishes, then try again.';
+    }
+    if (ProjectFolderSyncService.instance.isSyncing) {
+      return 'Wait until the linked folder sync finishes, then try again.';
+    }
+    return null;
+  }
+
+  /// On Android 10 files are written with file APIs, which need the storage
+  /// permission.
+  static Future<bool> ensureWriteAccess(BuildContext context) async {
+    if (_s.usesMediaStore || !_s.isSupported) return true;
+    final status = await Permission.storage.request();
+    if (status.isGranted) return true;
+    if (context.mounted) {
+      showStyledInfoDialog(
+        context,
+        'AgeLapse needs the storage permission to keep photos in Pictures. '
+        'Allow it in Android settings, then try again.',
+        title: 'Permission needed',
+      );
+    }
+    return false;
+  }
+
+  /// Turns shared storage on or off for [projectId] with a progress dialog.
+  /// Stabilization is paused for the move; [restartStabilization] runs
+  /// after. Returns true when the project ended in the requested mode.
+  static Future<bool> setShared(
+    BuildContext context,
+    int projectId,
+    bool shared, {
+    Future<void> Function()? restartStabilization,
+    bool offerCleanupAfter = true,
+  }) async {
+    if (!_s.isSupported) return false;
+    final busy = _busyReason();
+    if (busy != null) {
+      showStyledInfoDialog(context, busy, title: 'Not now');
+      return false;
+    }
+    if (!await ensureWriteAccess(context)) return false;
+    if (!context.mounted) return false;
+    final outcome = await _runMigration(
+      context,
+      projectId,
+      title: shared
+          ? 'Moving photos to Pictures'
+          : 'Moving photos back into AgeLapse',
+      run: (onProgress, isCancelled) => _s.migrate(
+        projectId,
+        shared ? MigrationDirection.toShared : MigrationDirection.toInternal,
+        isCancelled: isCancelled,
+        onProgress: onProgress,
+      ),
+    );
+    await _s.setOfferState(
+      projectId,
+      SharedPhotoKeys.moveOffer,
+      OfferState.done,
+    );
+    if (restartStabilization != null) unawaited(restartStabilization());
+    if (!context.mounted || outcome == null) return false;
+    final ok = await _reportOutcome(context, projectId, outcome, shared);
+    if (ok && shared && offerCleanupAfter && context.mounted) {
+      await offerCleanup(context, projectId, automatic: true);
+    }
+    return ok;
+  }
+
+  static Future<MigrationOutcome?> _runMigration(
+    BuildContext context,
+    int projectId, {
+    required String title,
+    required Future<MigrationOutcome?> Function(
+      void Function(int, int) onProgress,
+      bool Function() isCancelled,
+    )
+    run,
+  }) async {
+    await StabilizationService.instance.cancelAndWait();
+    if (!context.mounted) return null;
+    try {
+      await WakelockPlus.enable();
+    } catch (_) {}
+    try {
+      return await UserDataJobs.instance.track(
+        () => runWithProgressDialog<MigrationOutcome?>(
+          context,
+          title: title,
+          job: run,
+        ),
+      );
+    } catch (e) {
+      LogService.instance.log('[SharedPhotos] migration failed: $e');
+      return null;
+    } finally {
+      try {
+        await WakelockPlus.disable();
+      } catch (_) {}
+      _bump();
+    }
+  }
+
+  /// Shows what happened. Returns true for a complete migration.
+  static Future<bool> _reportOutcome(
+    BuildContext context,
+    int projectId,
+    MigrationOutcome o,
+    bool toShared,
+  ) async {
+    if (!o.started) {
+      final msg = switch (o.blockedReason) {
+        'no_space' =>
+          'Not enough free space. AgeLapse needs about '
+              '${formatBytes(o.bytesNeeded ?? 0)} free to move the photos '
+              'safely. Free some space and try again.',
+        'running' => 'Photos of this project are already being moved.',
+        'no_access' =>
+          'Android did not allow AgeLapse to change the photos, so nothing '
+              'was moved.',
+        _ => 'Photos cannot be moved on this device.',
+      };
+      showStyledInfoDialog(context, msg, title: 'Photos not moved');
+      return false;
+    }
+    if (o.rolledBack) {
+      showStyledInfoDialog(
+        context,
+        'Cancelled. All photos are back where they were.',
+        title: 'Move cancelled',
+      );
+      return false;
+    }
+    final r = o.result;
+    final parts = <String>[];
+    if (r.failed.isNotEmpty) {
+      parts.add(
+        '${r.failed.length} photos could not be moved and stay where they '
+        'were. They still work. Try again from Settings later.',
+      );
+    }
+    if (r.missing > 0) {
+      parts.add('${r.missing} photos were already missing.');
+    }
+    if (o.sourcesKept > 0) {
+      parts.add(
+        '${o.sourcesKept} extra copies stay in Pictures/AgeLapse because '
+        'Android did not allow AgeLapse to delete them. You can delete them '
+        'in your gallery.',
+      );
+    }
+    if (parts.isNotEmpty) {
+      showStyledInfoDialog(context, parts.join('\n\n'), title: 'Photos moved');
+    } else if (toShared) {
+      final folder = await _s.folderOf(projectId);
+      if (context.mounted) {
+        _snack(
+          context,
+          'Photos moved to ${SharedPhotoStorage.displayPath(folder)}.',
+        );
+      }
+    } else {
+      _snack(context, 'Photos moved back into AgeLapse.');
+    }
+    return r.failed.isEmpty;
+  }
+
+  static void _snack(
+    BuildContext context,
+    String text, {
+    SnackBarAction? action,
+    Duration duration = const Duration(seconds: 4),
+  }) {
+    final m = ScaffoldMessenger.maybeOf(context);
+    m?.showSnackBar(
+      SnackBar(content: Text(text), action: action, duration: duration),
+    );
+  }
+
+  // ------------------------------------------------------------ project open
+
+  /// Runs when a project is opened, after its photos load and before
+  /// stabilization starts: resumes an interrupted migration, then the
+  /// move prompt (C), then the outside-change check. Returns true when photo
+  /// paths changed (the caller reloads its list).
+  static Future<bool> onProjectOpened(
+    BuildContext context,
+    int projectId,
+  ) async {
+    if (!_s.isSupported) return false;
+    var changed = false;
+    try {
+      if (await _s.hasPendingMigration(projectId)) {
+        if (!context.mounted) return changed;
+        final o = await _runMigration(
+          context,
+          projectId,
+          title: 'Finishing moving photos',
+          run: (onProgress, isCancelled) => _s.resumePending(
+            projectId,
+            isCancelled: isCancelled,
+            onProgress: onProgress,
+          ),
+        );
+        changed = true;
+        final nowShared = await _s.isShared(projectId);
+        if (o != null && context.mounted) {
+          await _reportOutcome(context, projectId, o, nowShared);
+        }
+      }
+      if (!context.mounted) return changed;
+      if (await _maybeAskToMove(context, projectId)) changed = true;
+      if (!context.mounted) return changed;
+      if (await checkOutsideChanges(context, projectId)) changed = true;
+    } catch (e) {
+      LogService.instance.log('[SharedPhotos] project open flow failed: $e');
+    }
+    return changed;
+  }
+
+  /// C: ask (twice at most) to move an existing project's photos.
+  static Future<bool> _maybeAskToMove(
+    BuildContext context,
+    int projectId,
+  ) async {
+    if (await _s.modeOf(projectId) == PhotoStorageMode.shared) return false;
+    final state = await _s.offerState(projectId, SharedPhotoKeys.moveOffer);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (!state.shouldShow(now)) return false;
+    final photos = await DB.instance.getPhotosByProjectID(projectId);
+    if (photos.isEmpty) return false;
+    if (UserDataJobs.instance.isBusy) return false;
+    final folder = await _s.folderForEnable(projectId);
+    if (!context.mounted) return false;
+    final move = await showMovePrompt(
+      context,
+      folder: folder,
+      second: state.kind == 'later',
+    );
+    if (!move) {
+      await _s.setOfferState(
+        projectId,
+        SharedPhotoKeys.moveOffer,
+        state.afterNotNow(now),
+      );
+      return false;
+    }
+    if (!context.mounted) return false;
+    await setShared(context, projectId, true);
+    return true;
+  }
+
+  // ------------------------------------------------------------ outside changes
+
+  /// Compares the shared folder with the project and handles what changed
+  /// outside AgeLapse. [throttle] limits it to once a minute (app resume).
+  static Future<bool> checkOutsideChanges(
+    BuildContext context,
+    int projectId, {
+    bool throttle = false,
+  }) async {
+    if (!_s.isSupported || UserDataJobs.instance.isBusy) return false;
+    final scan = await _s.scanFolderChanges(projectId, throttle: throttle);
+    if (scan == null || scan.isEmpty || !context.mounted) return false;
+    final folder = await _s.folderOf(projectId);
+    var changed = false;
+
+    if (scan.changed.isNotEmpty) {
+      // Edited in another app: rebuild the stabilized photo.
+      for (final name in scan.changed) {
+        try {
+          await GalleryPhotoOperations.retryStabilization(
+            imagePath: p.join(_s.sharedDirFor(folder), name),
+            projectId: projectId,
+          );
+        } catch (e) {
+          LogService.instance.log('[SharedPhotos] reset $name failed: $e');
+        }
+      }
+      changed = true;
+    }
+
+    if (scan.missing.isNotEmpty && context.mounted) {
+      final remove = await showMissingPhotosDialog(
+        context,
+        count: scan.missing.length,
+        folder: folder,
+      );
+      if (remove) {
+        await UserDataJobs.instance.track(() async {
+          await StabilizationService.instance.cancelAndWait();
+          for (final name in scan.missing) {
+            final ext = p.extension(name);
+            final ts = p.basenameWithoutExtension(name);
+            final path =
+                await DirUtils.getRawPhotoPathFromTimestampAndProjectId(
+                  ts,
+                  projectId,
+                  fileExtension: ext,
+                );
+            await ProjectUtils.permanentlyDeleteImage(
+              File(path),
+              projectId,
+              interactive: false,
+            );
+          }
+        });
+      } else {
+        // Keep: they stay listed, and are not reported again.
+        await _s.addIgnoredNames(projectId, scan.missing);
+      }
+      changed = true;
+    }
+
+    if (scan.added.isNotEmpty && context.mounted) {
+      final add = await showAddedPhotosDialog(
+        context,
+        count: scan.added.length,
+        folder: folder,
+      );
+      if (add && context.mounted) {
+        final n = await _importInPlace(context, projectId, folder, scan.added);
+        if (n > 0) changed = true;
+      } else {
+        await _s.addIgnoredNames(projectId, scan.added);
+      }
+    }
+    if (changed) _bump();
+    return changed;
+  }
+
+  /// Adds files found in the project folder to the project, renaming them
+  /// in place to `<timestamp><ext>`. Returns how many were added.
+  static Future<int> _importInPlace(
+    BuildContext context,
+    int projectId,
+    String folder,
+    List<String> names,
+  ) async {
+    final dir = _s.sharedDirFor(folder);
+    final paths = [for (final n in names) p.join(dir, n)];
+    if (_s.usesMediaStore && !await _s.requestWritePaths(paths)) {
+      await _s.addIgnoredNames(projectId, names);
+      if (context.mounted) {
+        showStyledInfoDialog(
+          context,
+          'Android did not allow AgeLapse to rename these photos, so they '
+          'were not added. You can import them from the gallery instead.',
+          title: 'Photos not added',
+        );
+      }
+      return 0;
+    }
+    var added = 0;
+    final tmpRoot = Directory(
+      p.join(await DirUtils.getTemporaryDirPath(), 'shared_adopt'),
+    );
+    await tmpRoot.create(recursive: true);
+    await UserDataJobs.instance.track(() async {
+      await StabilizationService.instance.cancelAndWait();
+      GalleryUtils.startImportBatch(paths.length);
+      final notifier = ValueNotifier<String>('');
+      for (final src in paths) {
+        final ts = timestampFromFileName(p.basename(src));
+        final tmp = p.join(tmpRoot.path, p.basename(src));
+        try {
+          await File(src).copy(tmp);
+          _s.registerInPlaceSource(tmp, src);
+          await GalleryUtils.processPickedImage(
+            tmp,
+            projectId,
+            notifier,
+            onImagesLoaded: () {},
+            timestamp: ts,
+            increaseSuccessfulImportCount: () => added++,
+            sourceFilename: p.basename(src),
+          );
+        } catch (e) {
+          LogService.instance.log('[SharedPhotos] adopt $src failed: $e');
+        } finally {
+          try {
+            await File(tmp).delete();
+          } catch (_) {}
+        }
+      }
+      notifier.dispose();
+      _s.clearMoveSources();
+    });
+    // Whatever was not adopted (a duplicate, an unreadable file) is not
+    // offered again.
+    await _s.reload(projectId);
+    final left = <String>[];
+    for (final n in names) {
+      if (await File(p.join(dir, n)).exists()) left.add(n);
+    }
+    if (left.isNotEmpty) await _s.addIgnoredNames(projectId, left);
+    if (context.mounted) {
+      _snack(
+        context,
+        'Added $added photos from ${SharedPhotoStorage.displayPath(folder)}.',
+      );
+    }
+    return added;
+  }
+
+  // ------------------------------------------------------------ C2
+
+  /// C2: finds gallery photos that are also in the project and offers to
+  /// delete the gallery copy. [automatic] applies the ask-twice rule and
+  /// stays silent when nothing is found; from settings it always answers.
+  static Future<void> offerCleanup(
+    BuildContext context,
+    int projectId, {
+    bool automatic = false,
+  }) async {
+    if (!_s.isSupported) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final state = await _s.offerState(projectId, SharedPhotoKeys.cleanupOffer);
+    if (automatic && !state.shouldShow(now)) return;
+    if (automatic) {
+      if (!await _hasReadAccess()) return;
+    } else if (!await _requestReadAccess()) {
+      if (context.mounted) {
+        showStyledInfoDialog(
+          context,
+          'AgeLapse needs access to your photos to find the copies in your '
+          'gallery.',
+          title: 'Permission needed',
+        );
+      }
+      return;
+    }
+    final shared = await _s.isShared(projectId);
+    // A project kept inside AgeLapse gets the move prompt (C) instead; the
+    // cleanup is offered there only from settings.
+    if (automatic && !shared) return;
+    final matches = await _s.findGalleryDuplicates(projectId);
+    if (!context.mounted) return;
+    if (matches.isEmpty) {
+      if (!automatic) {
+        showStyledInfoDialog(
+          context,
+          'No photos of this project are also in your gallery. Photos added '
+          'in the last ${kRecentPhotoBackupWindow.inDays} days are not '
+          'checked, so your backup app can save them first.',
+          title: 'Nothing to free',
+        );
+      }
+      return;
+    }
+    final folder = shared
+        ? await _s.folderOf(projectId)
+        : await _s.folderForEnable(projectId);
+    if (!context.mounted) return;
+    final go = await showCleanupDialog(
+      context,
+      count: matches.length,
+      bytes: bytesFreed(matches),
+      folder: folder,
+      shared: shared,
+      second: automatic && state.kind == 'later',
+    );
+    if (!go) {
+      if (automatic) {
+        await _s.setOfferState(
+          projectId,
+          SharedPhotoKeys.cleanupOffer,
+          state.afterNotNow(now),
+        );
+      }
+      return;
+    }
+    await _s.setOfferState(
+      projectId,
+      SharedPhotoKeys.cleanupOffer,
+      OfferState.done,
+    );
+    var toClean = matches;
+    if (!shared) {
+      if (!context.mounted) return;
+      final ok = await setShared(
+        context,
+        projectId,
+        true,
+        offerCleanupAfter: false,
+      );
+      if (!ok) return;
+      // Paths changed: match again against the photos now in Pictures.
+      toClean = await _s.findGalleryDuplicates(projectId);
+    }
+    final r = await _s.removeGalleryDuplicates(projectId, toClean);
+    if (!context.mounted) return;
+    _snack(
+      context,
+      r.count > 0
+          ? 'Freed ${formatBytes(r.bytes)}: removed ${r.count} gallery copies. '
+                'Each photo stays in the AgeLapse album.'
+          : 'Nothing was removed. Your gallery is unchanged.',
+    );
+  }
+
+  static Future<bool> _hasReadAccess() async {
+    if (_s.sdkInt >= 33) return Permission.photos.isGranted;
+    return Permission.storage.isGranted;
+  }
+
+  static Future<bool> _requestReadAccess() async {
+    if (_s.sdkInt >= 33) {
+      final st = await Permission.photos.request();
+      return st.isGranted || st.isLimited;
+    }
+    return (await Permission.storage.request()).isGranted;
+  }
+
+  // ------------------------------------------------------------ D / E / G
+
+  /// Before a gallery import of [mediaIds] (MediaStore ids; null for an
+  /// asset without one). Shows E for a non-shared project, and G1 / the
+  /// consent for a shared one. Null means the user cancelled the import.
+  static Future<GalleryImportPrep?> beforeGalleryImport(
+    BuildContext context,
+    int projectId,
+    List<int?> mediaIds,
+  ) async {
+    if (!_s.isSupported) return GalleryImportPrep.copy;
+    if (!await _s.isShared(projectId)) {
+      if (!context.mounted) return null;
+      final storeNow = await _maybeShowCopyInfo(context, projectId);
+      if (storeNow == null) return null;
+      if (!storeNow || !context.mounted) return GalleryImportPrep.copy;
+      final ok = await setShared(
+        context,
+        projectId,
+        true,
+        offerCleanupAfter: false,
+      );
+      if (!ok || !context.mounted) return GalleryImportPrep.copy;
+    }
+    final ids = [for (final id in mediaIds) ?id];
+    if (ids.isEmpty) return GalleryImportPrep.copy;
+
+    var choice = await _s.importMoveChoice();
+    if (choice.needsDialog) {
+      final folder = await _s.folderOf(projectId);
+      if (!context.mounted) return null;
+      final r = await showMoveImportDialog(context, folder: folder);
+      if (r == null) return null;
+      final next = choice.afterDialog(move: r.move, remember: r.remember);
+      if (next != choice) await _s.setImportMoveChoice(next);
+      if (!r.move) return GalleryImportPrep.copy;
+      choice = ImportMoveChoice.move;
+    } else if (choice == ImportMoveChoice.copy) {
+      return GalleryImportPrep.copy;
+    }
+
+    final added = await _s.mediaDateAdded(ids);
+    final plan = planImport(
+      move: true,
+      picked: [for (final id in ids) PickedMedia(id, added[id])],
+      nowMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    if (plan.moveIds.isEmpty) {
+      return GalleryImportPrep(
+        moveRequested: true,
+        recentCopies: plan.recentCopyIds.length,
+      );
+    }
+    final ok = await _s.requestWriteAccess(plan.moveIds);
+    if (!ok) {
+      if (context.mounted) {
+        showStyledInfoDialog(
+          context,
+          'Photos were copied because AgeLapse was not allowed to move them. '
+          'Your gallery still has the originals.',
+          title: 'Photos copied',
+        );
+      }
+      return const GalleryImportPrep(moveRequested: true, consentDenied: true);
+    }
+    return GalleryImportPrep(
+      moveIds: plan.moveIds.toSet(),
+      moveRequested: true,
+      recentCopies: plan.recentCopyIds.length,
+    );
+  }
+
+  /// E. Returns null to cancel, true to store the project in Pictures first,
+  /// false to import by copy.
+  static Future<bool?> _maybeShowCopyInfo(
+    BuildContext context,
+    int projectId,
+  ) async {
+    if (await _s.importInfoHidden() || await _s.importInfoShown(projectId)) {
+      return false;
+    }
+    if (!context.mounted) return false;
+    final r = await showImportCopyInfo(context);
+    if (r == null) return null;
+    await _s.setImportInfoShown(projectId);
+    if (r.dontShowAgain) await _s.setImportInfoHidden();
+    return r.storeInPictures;
+  }
+
+  /// G2: after a gallery import that asked to move.
+  static void afterGalleryImport(BuildContext context, GalleryImportPrep prep) {
+    if (!prep.moveRequested) return;
+    final moved = _s.importMoved;
+    final copied = _s.importCopiedInsteadOfMoved + prep.recentCopies;
+    final msg = moveImportMessage(moved: moved, copied: copied);
+    final first = _s.firstMovedPath;
+    if (msg != null) {
+      _snack(
+        context,
+        msg,
+        duration: const Duration(seconds: 8),
+        action: first == null
+            ? null
+            : SnackBarAction(
+                label: 'View',
+                onPressed: () => unawaited(_s.viewInGallery(first)),
+              ),
+      );
+    } else if (prep.recentCopies > 0 && !prep.consentDenied) {
+      _snack(
+        context,
+        'Copied ${prep.recentCopies} recent photos instead of moving them, '
+        'so your backup app can save them first.',
+        duration: const Duration(seconds: 6),
+      );
+    }
+  }
+
+  // ------------------------------------------------------------ rename/delete
+
+  /// After a project rename: moves the shared folder to the new name.
+  static Future<void> afterRename(
+    BuildContext context,
+    int projectId,
+    String newName,
+  ) async {
+    if (!_s.isSupported) return;
+    if (UserDataJobs.instance.isBusy) {
+      // The folder keeps its old name until the next rename; nothing breaks.
+      return;
+    }
+    final o = await _runMigration(
+      context,
+      projectId,
+      title: 'Renaming the photo folder',
+      run: (onProgress, _) =>
+          _s.onProjectRenamed(projectId, newName, onProgress: onProgress),
+    );
+    if (o != null &&
+        context.mounted &&
+        (!o.started || o.result.failed.isNotEmpty)) {
+      showStyledInfoDialog(
+        context,
+        o.blockedReason == 'no_access'
+            ? 'Android did not allow AgeLapse to move the photos, so the '
+                  'folder in Pictures/AgeLapse keeps its old name. The project '
+                  'still works.'
+            : 'Some photos stay in the old folder in Pictures/AgeLapse. The '
+                  'project still finds them, and AgeLapse tries again the next '
+                  'time you open it.',
+        title: 'Folder not renamed',
+      );
+    }
+  }
+
+  /// Before a project delete: for a project with photos in Pictures, asks
+  /// whether to delete them too (default keep). Returns null when there is
+  /// nothing in Pictures.
+  static Future<bool?> askDeleteSharedPhotos(
+    BuildContext context,
+    int projectId,
+  ) async {
+    if (!_s.isSupported) return null;
+    final count = await _s.sharedFileCount(projectId);
+    final folder = await _s.folderOf(projectId);
+    if (count == 0 || !context.mounted) return null;
+    return showDeleteSharedPhotosDialog(context, count: count, folder: folder);
+  }
+}

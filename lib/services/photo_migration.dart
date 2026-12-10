@@ -96,10 +96,7 @@ class MigrationJournal {
   ) async {
     final file = File(path);
     await file.parent.create(recursive: true);
-    await file.writeAsString(
-      '${jsonEncode(header.toJson())}\n',
-      flush: true,
-    );
+    await file.writeAsString('${jsonEncode(header.toJson())}\n', flush: true);
     return MigrationJournal._(file, header);
   }
 
@@ -163,11 +160,7 @@ class MigrationJournal {
     final line = clean == null || clean.isEmpty
         ? '$state $timestamp'
         : '$state $timestamp $clean';
-    await file.writeAsString(
-      '$line\n',
-      mode: FileMode.append,
-      flush: true,
-    );
+    await file.writeAsString('$line\n', mode: FileMode.append, flush: true);
     _apply(line);
   }
 

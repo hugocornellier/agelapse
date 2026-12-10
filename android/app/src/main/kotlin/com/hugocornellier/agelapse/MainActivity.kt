@@ -89,6 +89,8 @@ class MainActivity : FlutterActivity() {
         )
         "deleteMedia" -> deleteMedia(call.argument<List<Number>>("ids")!!.map { it.toLong() })
         "pathForId" -> pathForId(call.argument<Number>("id")!!.toLong())
+        "mediaInfo" -> mediaInfo(call.argument<List<Number>>("ids")!!.map { it.toLong() })
+        "viewMedia" -> viewMedia(call.argument<String>("path")!!)
         "moveToFolder" -> moveToFolder(
             call.argument<List<String>>("paths")!!,
             call.argument<String>("folder")!!,
@@ -560,6 +562,7 @@ class MainActivity : FlutterActivity() {
             MediaStore.MediaColumns._ID,
             MediaStore.MediaColumns.DATA,
             MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_ADDED,
             ownerCol,
         ).toTypedArray()
         contentResolver.query(
@@ -576,12 +579,64 @@ class MainActivity : FlutterActivity() {
                         "id" to c.getLong(0),
                         "path" to path,
                         "size" to c.getLong(2),
-                        "owned" to (ownerCol == null || c.getString(3) == packageName),
+                        // DATE_ADDED is in seconds.
+                        "dateAdded" to c.getLong(3) * 1000L,
+                        "owned" to (ownerCol == null || c.getString(4) == packageName),
                     ),
                 )
             }
         }
         return out
+    }
+
+    /**
+     * For each id: when MediaStore first saw the photo (ms), when it was taken
+     * and the folder it is in. Used to leave recent photos for backup apps.
+     */
+    private fun mediaInfo(ids: List<Long>): Map<String, Map<String, Any?>> {
+        val out = mutableMapOf<String, Map<String, Any?>>()
+        for (chunk in ids.chunked(500)) {
+            val marks = chunk.joinToString(",") { "?" }
+            contentResolver.query(
+                collection(),
+                arrayOf(
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DATE_ADDED,
+                    MediaStore.MediaColumns.DATE_TAKEN,
+                    MediaStore.MediaColumns.RELATIVE_PATH,
+                ),
+                "${MediaStore.MediaColumns._ID} IN ($marks)",
+                chunk.map { it.toString() }.toTypedArray(),
+                null,
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    out[c.getLong(0).toString()] = mapOf(
+                        "dateAdded" to c.getLong(1) * 1000L,
+                        "dateTaken" to if (c.isNull(2)) null else c.getLong(2),
+                        "relativePath" to c.getString(3),
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    /** Opens a photo in the system viewer. */
+    private fun viewMedia(path: String): Boolean {
+        val id = idForPath(path) ?: return false
+        val uri = ContentUris.withAppendedId(collection(), id)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, contentResolver.getType(uri) ?: "image/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        mainHandler.post {
+            try {
+                startActivity(intent)
+            } catch (_: Exception) {
+                // No viewer installed: nothing to open.
+            }
+        }
+        return true
     }
 
     private fun pathForId(id: Long): String? {

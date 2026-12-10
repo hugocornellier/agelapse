@@ -3,7 +3,10 @@ import '../services/database_helper.dart';
 import '../services/log_service.dart';
 import '../models/reminder_time.dart';
 import '../services/reminder_scheduler.dart';
+import '../services/shared_photo_flows.dart';
+import '../services/shared_photo_storage.dart';
 import '../styles/styles.dart';
+import '../utils/photo_folder_name.dart';
 import '../utils/platform_utils.dart';
 import '../utils/test_mode.dart' as test_config;
 import '../utils/window_utils.dart';
@@ -29,6 +32,21 @@ class CreateProjectSheetState extends State<CreateProjectSheet> {
   final TextEditingController _nameController = TextEditingController();
   String _selectedType = 'face';
 
+  /// Keep photos in `Pictures/AgeLapse/<name>` (Android 10+ only, B).
+  bool _storeInPictures = kSharedPhotoStorageDefaultForNewProjects;
+
+  bool get _offerPictures => SharedPhotoStorage.instance.isSupported;
+
+  @override
+  void initState() {
+    super.initState();
+    _nameController.addListener(_onNameChanged);
+  }
+
+  void _onNameChanged() {
+    if (_offerPictures && mounted) setState(() {});
+  }
+
   static const _projectTypes = [
     ('face', 'Face'),
     ('cat', 'Cat'),
@@ -39,6 +57,7 @@ class CreateProjectSheetState extends State<CreateProjectSheet> {
 
   @override
   void dispose() {
+    _nameController.removeListener(_onNameChanged);
     _nameController.dispose();
     super.dispose();
   }
@@ -93,6 +112,7 @@ class CreateProjectSheetState extends State<CreateProjectSheet> {
                       const SizedBox(height: 32),
                       _buildNameLabel(),
                       _buildTextField(),
+                      _buildStorageSwitch(),
                       const Spacer(),
                       _buildActionButton(),
                       const SizedBox(height: 48),
@@ -123,6 +143,7 @@ class CreateProjectSheetState extends State<CreateProjectSheet> {
                   const SizedBox(height: 16),
                   _buildNameLabel(),
                   _buildTextField(),
+                  _buildStorageSwitch(),
                   _buildActionButton(),
                 ],
               ),
@@ -161,6 +182,40 @@ class CreateProjectSheetState extends State<CreateProjectSheet> {
                 ],
               ),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// "Photos are saved to `Pictures/AgeLapse/<Project>`" with a switch (B).
+  Widget _buildStorageSwitch() {
+    if (!_offerPictures) return const SizedBox.shrink();
+    final typed = _nameController.text.trim();
+    final where = SharedPhotoStorage.displayPath(
+      typed.isEmpty ? '<Project>' : PhotoFolderName.sanitize(typed),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16.0),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              _storeInPictures
+                  ? 'Photos are saved to $where, so they also show in your gallery.'
+                  : 'Photos are kept inside AgeLapse only.',
+              style: TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: AppTypography.sm,
+                height: 1.35,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Switch(
+            key: const Key('create_project_store_in_pictures'),
+            value: _storeInPictures,
+            onChanged: (v) => setState(() => _storeInPictures = v),
           ),
         ],
       ),
@@ -260,6 +315,24 @@ class CreateProjectSheetState extends State<CreateProjectSheet> {
       _selectedType,
       DateTime.now().millisecondsSinceEpoch,
     );
+
+    try {
+      if (_offerPictures) {
+        var shared = _storeInPictures;
+        // Android 10 writes to Pictures with the storage permission; if it
+        // is refused the project starts inside AgeLapse (it can be turned
+        // on later in settings).
+        if (shared && mounted) {
+          shared = await SharedPhotoFlows.ensureWriteAccess(context);
+        }
+        await SharedPhotoStorage.instance.setUpNewProject(
+          projectId,
+          shared: shared,
+        );
+      }
+    } catch (e) {
+      LogService.instance.log("Error while setting up photo storage: $e");
+    }
 
     try {
       final String defaultProject = await DB.instance.getSettingValueByTitle(

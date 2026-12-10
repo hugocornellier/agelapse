@@ -9,6 +9,9 @@ import 'package:permission_handler/permission_handler.dart'
     show openAppSettings;
 import 'package:provider/provider.dart';
 import '../screens/set_eye_position_page.dart';
+import '../services/shared_photo_flows.dart';
+import '../services/shared_photo_logic.dart';
+import '../services/shared_photo_storage.dart';
 import '../services/custom_font_manager.dart';
 import '../services/database_helper.dart';
 import '../services/log_service.dart';
@@ -115,6 +118,12 @@ class SettingsSheetState extends State<SettingsSheet> {
   int _selectedSectionIndex = 0;
 
   bool _isDefaultProject = false;
+
+  // Android shared photo storage (issue #29).
+  bool _sharedSupported = false;
+  bool _sharedPhotos = false;
+  String _sharedFolder = '';
+  ImportMoveChoice _importMoveChoice = ImportMoveChoice.ask;
   bool _linkedSourceEnabled = false;
   String _linkedSourceDisplayPath = '';
   TimeOfDay _selectedTime = const TimeOfDay(hour: 17, minute: 0);
@@ -296,7 +305,19 @@ class SettingsSheetState extends State<SettingsSheet> {
     }
     _linkedSourceEnabled = linkedConfig.enabled;
     _linkedSourceDisplayPath = linkedConfig.displayPath;
+    await _loadSharedPhotoSettings();
     setStateIfMounted(() {});
+  }
+
+  Future<void> _loadSharedPhotoSettings() async {
+    final s = SharedPhotoStorage.instance;
+    _sharedSupported = s.isSupported;
+    if (!_sharedSupported) return;
+    _sharedPhotos = await s.isShared(widget.projectId);
+    _sharedFolder = _sharedPhotos
+        ? await s.folderOf(widget.projectId)
+        : await s.folderForEnable(widget.projectId);
+    _importMoveChoice = await s.importMoveChoice();
   }
 
   Future<Map<String, bool>> _initializeData() async {
@@ -1859,8 +1880,16 @@ class SettingsSheetState extends State<SettingsSheet> {
     );
 
     if (confirmed == true && mounted) {
+      // Photos in Pictures/AgeLapse: keep (default) or delete them too.
+      final deleteShared = await SharedPhotoFlows.askDeleteSharedPhotos(
+        context,
+        widget.projectId,
+      );
       // Perform deletion
-      await ProjectUtils.deleteProject(widget.projectId);
+      await ProjectUtils.deleteProject(
+        widget.projectId,
+        deleteSharedPhotos: deleteShared == true,
+      );
 
       if (mounted) {
         Navigator.of(context).pushAndRemoveUntil(
@@ -1920,10 +1949,92 @@ class SettingsSheetState extends State<SettingsSheet> {
             );
           },
         ),
+        if (_sharedSupported) ..._buildSharedPhotoSettings(),
         const SizedBox(height: 8),
         _buildLinkedSourceSettings(),
       ],
     );
+  }
+
+  List<Widget> _buildSharedPhotoSettings() {
+    final where = SharedPhotoStorage.displayPath(_sharedFolder);
+    return [
+      BoolSettingSwitch(
+        key: const Key('setting_store_in_pictures'),
+        title: 'Store photos in Pictures',
+        initialValue: _sharedPhotos,
+        showInfo: true,
+        infoContent: _sharedPhotos
+            ? "This project's photos are in $where. They show up as an "
+                  'album in your gallery and stay on your phone if AgeLapse '
+                  'is uninstalled. Turn this off to move them back inside '
+                  'AgeLapse. Stabilized photos and videos always stay inside '
+                  'AgeLapse.'
+            : "Move this project's photos to $where. They show up as an "
+                  'album in your gallery and stay on your phone if AgeLapse '
+                  'is uninstalled. Stabilized photos and videos stay inside '
+                  'AgeLapse.',
+        onChanged: (bool value) async {
+          setState(() => _sharedPhotos = value);
+          await SharedPhotoFlows.setShared(
+            context,
+            widget.projectId,
+            value,
+            restartStabilization: widget.stabCallback,
+          );
+          await _loadSharedPhotoSettings();
+          setStateIfMounted(() {});
+        },
+      ),
+      SettingListTile(
+        title: 'Photos imported from the gallery',
+        showInfo: true,
+        infoContent:
+            'For projects stored in Pictures. Move: the photo leaves Camera '
+            '(or its album) and goes to the AgeLapse album, so it is stored '
+            'once. Keep a copy: the gallery keeps its photo and AgeLapse '
+            'stores another copy. Photos added in the last '
+            '${kRecentPhotoBackupWindow.inDays} days are always copied, so '
+            'your backup app can save them first.',
+        contentWidget: CustomDropdownButton<ImportMoveChoice>(
+          value: _importMoveChoice,
+          items: const [
+            DropdownMenuItem(
+              value: ImportMoveChoice.ask,
+              child: Text('Ask each time'),
+            ),
+            DropdownMenuItem(value: ImportMoveChoice.move, child: Text('Move')),
+            DropdownMenuItem(
+              value: ImportMoveChoice.copy,
+              child: Text('Keep a copy'),
+            ),
+          ],
+          onChanged: (ImportMoveChoice? v) async {
+            if (v == null) return;
+            setState(() => _importMoveChoice = v);
+            await SharedPhotoStorage.instance.setImportMoveChoice(v);
+          },
+        ),
+      ),
+      SettingListTile(
+        title: 'Free space used by gallery duplicates',
+        showInfo: true,
+        infoContent:
+            'Finds photos of this project that are also in your gallery '
+            '(same bytes, checked byte for byte) and deletes the extra copy, '
+            'keeping one copy of each photo in the AgeLapse album. Android '
+            'asks before anything is deleted.',
+        contentWidget: TextButton(
+          key: const Key('setting_free_duplicates'),
+          onPressed: () async {
+            await SharedPhotoFlows.offerCleanup(context, widget.projectId);
+            await _loadSharedPhotoSettings();
+            setStateIfMounted(() {});
+          },
+          child: const Text('Check'),
+        ),
+      ),
+    ];
   }
 
   Widget _buildLinkedSourceSettings() {
@@ -3587,6 +3698,22 @@ class SettingsSheetState extends State<SettingsSheet> {
   }
 
   Widget _buildSaveToCameraRollSwitch(bool saveToCameraRoll) {
+    if (_sharedPhotos) {
+      // F: a shared project's photos are already in the gallery.
+      return SettingListTile(
+        title: 'Save to camera roll',
+        showDivider: true,
+        disabled: true,
+        showInfo: true,
+        infoContent:
+            "Not needed: this project's photos are already in "
+            'Pictures/AgeLapse.',
+        contentWidget: Text(
+          'In Pictures',
+          style: TextStyle(color: AppColors.textSecondary),
+        ),
+      );
+    }
     return BoolSettingSwitch(
       title: 'Save to camera roll',
       initialValue: saveToCameraRoll,

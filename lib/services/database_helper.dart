@@ -615,6 +615,9 @@ class DB {
     'photo_storage_ignored': '[]',
     'import_copy_info_shown': 'false',
     'import_copy_info_hidden': 'false',
+    // Global: move or copy gallery imports into shared projects
+    // ('ask', 'move', 'copy').
+    'import_move_choice': 'ask',
     // Desktop updater (global): whether to check, the last newer release
     // found ("none" or JSON), and the version whose banner was dismissed.
     'check_for_updates': 'true',

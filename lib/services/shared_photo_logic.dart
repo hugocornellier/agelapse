@@ -240,7 +240,10 @@ class GalleryFile {
   final String path;
   final int size;
 
-  const GalleryFile(this.id, this.path, this.size);
+  /// When MediaStore first saw the file (ms), null if unknown.
+  final int? dateAddedMs;
+
+  const GalleryFile(this.id, this.path, this.size, [this.dateAddedMs]);
 }
 
 /// A verified duplicate: [gallery] has exactly the bytes of [project].
@@ -338,4 +341,108 @@ int? timestampFromFileName(String name) {
   final base = dot > 0 ? name.substring(0, dot) : name;
   if (!RegExp(r'^\d{10,16}$').hasMatch(base)) return null;
   return int.tryParse(base);
+}
+
+/// Photos added to the phone less than this long ago are never moved or
+/// deleted by AgeLapse: a backup app may not have saved them yet (G3).
+const Duration kRecentPhotoBackupWindow = Duration(days: 3);
+
+/// Whether a photo first seen by MediaStore at [dateAddedMs] is still inside
+/// [kRecentPhotoBackupWindow] at [nowMs]. An unknown or future date counts as
+/// recent, so the safe path is taken.
+bool isRecentForBackup(int? dateAddedMs, int nowMs) {
+  if (dateAddedMs == null || dateAddedMs <= 0) return true;
+  final age = nowMs - dateAddedMs;
+  return age < 0 || age < kRecentPhotoBackupWindow.inMilliseconds;
+}
+
+/// The remembered answer to "move or copy" for gallery imports into shared
+/// projects (`import_move_choice`).
+enum ImportMoveChoice {
+  ask,
+  move,
+  copy;
+
+  static ImportMoveChoice parse(String? value) {
+    switch ((value ?? '').trim()) {
+      case 'move':
+        return ImportMoveChoice.move;
+      case 'copy':
+        return ImportMoveChoice.copy;
+      default:
+        return ImportMoveChoice.ask;
+    }
+  }
+
+  String get value => name;
+
+  /// Whether the G1 dialog must be shown before an import.
+  bool get needsDialog => this == ImportMoveChoice.ask;
+
+  /// The stored choice after the dialog was answered with [move].
+  ImportMoveChoice afterDialog({required bool move, required bool remember}) {
+    if (!remember) return this;
+    return move ? ImportMoveChoice.move : ImportMoveChoice.copy;
+  }
+}
+
+/// A photo picked from the gallery for import.
+class PickedMedia {
+  final int id;
+  final int? dateAddedMs;
+
+  const PickedMedia(this.id, this.dateAddedMs);
+}
+
+/// Which picked photos are moved and which are copied.
+class ImportPlan {
+  /// Photos to move (after consent).
+  final List<int> moveIds;
+
+  /// Photos copied although the user chose move, because they are recent.
+  final List<int> recentCopyIds;
+
+  const ImportPlan(this.moveIds, this.recentCopyIds);
+
+  static const ImportPlan copyAll = ImportPlan([], []);
+}
+
+/// Splits [picked] for an import where the user chose [move]. Recent photos
+/// (see [isRecentForBackup]) are always copied. With [move] false nothing is
+/// moved.
+ImportPlan planImport({
+  required bool move,
+  required List<PickedMedia> picked,
+  required int nowMs,
+}) {
+  if (!move) return ImportPlan.copyAll;
+  final moveIds = <int>[];
+  final recent = <int>[];
+  for (final p in picked) {
+    if (isRecentForBackup(p.dateAddedMs, nowMs)) {
+      recent.add(p.id);
+    } else {
+      moveIds.add(p.id);
+    }
+  }
+  return ImportPlan(moveIds, recent);
+}
+
+/// Duplicate matches whose gallery copy may be deleted now: recent gallery
+/// photos are left for the backup app.
+List<DuplicateMatch> withoutRecentGalleryCopies(
+  List<DuplicateMatch> matches,
+  int nowMs,
+) => [
+  for (final m in matches)
+    if (!isRecentForBackup(m.gallery.dateAddedMs, nowMs)) m,
+];
+
+/// Snackbar text after an import that moved photos (G2), or null when no
+/// photo was moved.
+String? moveImportMessage({required int moved, required int copied}) {
+  if (moved <= 0) return null;
+  final noun = moved == 1 ? 'photo' : 'photos';
+  final extra = copied > 0 ? ' ($copied copied)' : '';
+  return 'Moved $moved $noun to the AgeLapse album$extra.';
 }

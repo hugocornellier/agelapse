@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as path;
 import '../screens/create_project_page.dart';
+import '../services/shared_photo_flows.dart';
 import '../services/database_helper.dart';
 import '../services/shared_photo_storage.dart';
 import '../styles/styles.dart';
@@ -650,6 +651,15 @@ class ProjectSelectionSheetState extends State<ProjectSelectionSheet> {
                     _getProjects();
                     if (!context.mounted) return;
                     Navigator.pop(context);
+                    // Rename the project's Pictures/AgeLapse folder too.
+                    final pageContext = this.context;
+                    if (pageContext.mounted) {
+                      await SharedPhotoFlows.afterRename(
+                        pageContext,
+                        project['id'],
+                        newName,
+                      );
+                    }
                   },
                 ),
                 const SizedBox(height: 8),
@@ -673,7 +683,17 @@ class ProjectSelectionSheetState extends State<ProjectSelectionSheet> {
 
     if (confirmed == true) {
       final deletedProjectId = project['id'];
-      await ProjectUtils.deleteProject(deletedProjectId);
+      // Photos in Pictures/AgeLapse: keep (default) or delete them too.
+      final deleteShared = context.mounted
+          ? await SharedPhotoFlows.askDeleteSharedPhotos(
+              context,
+              deletedProjectId,
+            )
+          : null;
+      await ProjectUtils.deleteProject(
+        deletedProjectId,
+        deleteSharedPhotos: deleteShared == true,
+      );
 
       // If we deleted the currently active project, navigate to ProjectsPage
       if (widget.currentProjectId != null &&

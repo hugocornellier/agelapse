@@ -350,8 +350,9 @@ class CameraUtils {
           );
 
           // Shared projects keep the file in Pictures/AgeLapse (Android 10+).
-          final bool sharedProject = await SharedPhotoStorage.instance
-              .isShared(projectId);
+          final bool sharedProject = await SharedPhotoStorage.instance.isShared(
+            projectId,
+          );
           await SharedPhotoStorage.instance.placeNewPhoto(
             projectId,
             rawPhotoPath,
