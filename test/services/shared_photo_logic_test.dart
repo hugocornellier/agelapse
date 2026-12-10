@@ -402,4 +402,49 @@ void main() {
       expect(timestampFromFileName('123.jpg'), isNull);
     });
   });
+  group('photosLeftBehind', () {
+    const project = ['1.jpg', '2.jpg', '3.png', '4.jpg'];
+    test('shared mode counts project photos still inside the app', () {
+      expect(
+        photosLeftBehind(
+          mode: PhotoStorageMode.shared,
+          projectNames: project,
+          internalNames: {'2.jpg', '3.png', 'tmp.jpg'},
+          sharedNames: {'1.jpg', '4.jpg', '2.jpg'},
+        ),
+        2,
+      );
+    });
+    test('internal mode counts project photos still in the folder', () {
+      expect(
+        photosLeftBehind(
+          mode: PhotoStorageMode.internal,
+          projectNames: project,
+          internalNames: {'1.jpg', '2.jpg', '3.png'},
+          sharedNames: {'4.jpg', 'IMG_0001.jpg', 'notes.txt'},
+        ),
+        1,
+      );
+    });
+    test('nothing left behind after a complete move', () {
+      expect(
+        photosLeftBehind(
+          mode: PhotoStorageMode.shared,
+          projectNames: project,
+          internalNames: const {},
+          sharedNames: project.toSet(),
+        ),
+        0,
+      );
+      expect(
+        photosLeftBehind(
+          mode: PhotoStorageMode.internal,
+          projectNames: const [],
+          internalNames: const {},
+          sharedNames: {'x.jpg'},
+        ),
+        0,
+      );
+    });
+  });
 }

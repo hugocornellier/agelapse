@@ -50,6 +50,9 @@ class MigrationOutcome {
   /// Every photo failed and none moved, so the project kept its old mode.
   final bool unchanged;
 
+  /// A retry was cancelled: what moved stays moved, the rest stays behind.
+  final bool stopped;
+
   const MigrationOutcome({
     required this.result,
     this.started = true,
@@ -58,6 +61,7 @@ class MigrationOutcome {
     this.rolledBack = false,
     this.sourcesKept = 0,
     this.unchanged = false,
+    this.stopped = false,
   });
 
   factory MigrationOutcome.blocked(String reason, {int? bytesNeeded}) =>
@@ -380,6 +384,22 @@ class SharedPhotoStorage {
 
   Future<String> _journalPath(int projectId) async =>
       p.join(await DirUtils.getProjectDirPath(projectId), journalName);
+
+  /// How many photos a retry of the last move would move (see
+  /// [photosLeftBehind]). Zero while a move is pending (it resumes on its
+  /// own) and where shared storage is not supported.
+  Future<int> photosLeftBehindCount(int projectId) async {
+    if (!isSupported || await hasPendingMigration(projectId)) return 0;
+    await reload(projectId);
+    final st = await _state(projectId);
+    final items = await _items(projectId);
+    return photosLeftBehind(
+      mode: st.mode,
+      projectNames: [for (final i in items) i.fileName],
+      internalNames: st.internalNames,
+      sharedNames: st.sharedNames,
+    );
+  }
 
   Future<bool> hasPendingMigration(int projectId) async {
     if (!isSupported) return false;
@@ -1113,6 +1133,7 @@ class SharedPhotoStorage {
     MigrationDirection direction, {
     String? newFolder,
     bool retryFailed = false,
+    bool retry = false,
     bool Function()? isCancelled,
     void Function(int done, int total)? onProgress,
   }) async {
@@ -1163,6 +1184,7 @@ class SharedPhotoStorage {
           folder: folder,
           fromFolder: fromFolder,
           startedMs: DateTime.now().millisecondsSinceEpoch,
+          retry: retry,
         ),
       );
       await reload(projectId);
@@ -1247,6 +1269,18 @@ class SharedPhotoStorage {
     if (ops.deferredDeletes.isNotEmpty) {
       final r = await deleteShared(ops.deferredDeletes, consent: true);
       kept -= r.deleted.length;
+    }
+
+    if (result.cancelled && h.retry) {
+      // A retry: the project is already in the target mode and the photos
+      // moved now are where they belong. Stop without a rollback.
+      await journal.delete();
+      await reload(projectId);
+      return MigrationOutcome(
+        result: result,
+        stopped: true,
+        sourcesKept: kept < 0 ? 0 : kept,
+      );
     }
 
     if (result.cancelled && !isRollback) {

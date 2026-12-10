@@ -124,6 +124,7 @@ class SettingsSheetState extends State<SettingsSheet> {
   bool _sharedPhotos = false;
   String _sharedFolder = '';
   ImportMoveChoice _importMoveChoice = ImportMoveChoice.ask;
+  int _photosLeftBehind = 0;
   bool _linkedSourceEnabled = false;
   String _linkedSourceDisplayPath = '';
   TimeOfDay _selectedTime = const TimeOfDay(hour: 17, minute: 0);
@@ -318,6 +319,7 @@ class SettingsSheetState extends State<SettingsSheet> {
         ? await s.folderOf(widget.projectId)
         : await s.folderForEnable(widget.projectId);
     _importMoveChoice = await s.importMoveChoice();
+    _photosLeftBehind = await s.photosLeftBehindCount(widget.projectId);
   }
 
   Future<Map<String, bool>> _initializeData() async {
@@ -1986,6 +1988,29 @@ class SettingsSheetState extends State<SettingsSheet> {
           setStateIfMounted(() {});
         },
       ),
+      if (_photosLeftBehind > 0)
+        SettingListTile(
+          title: _photosLeftBehind == 1
+              ? '1 photo not moved'
+              : '$_photosLeftBehind photos not moved',
+          showInfo: true,
+          infoContent: _sharedPhotos
+              ? 'These photos could not be moved to $where the last time, '
+                    'so they are still inside AgeLapse. They work normally. '
+                    'Retry moves them now.'
+              : 'These photos could not be moved back into AgeLapse the '
+                    'last time, so they are still in $where. They work '
+                    'normally. Retry moves them now.',
+          contentWidget: TextButton(
+            key: const Key('setting_retry_move'),
+            onPressed: () async {
+              await SharedPhotoFlows.retryMove(context, widget.projectId);
+              await _loadSharedPhotoSettings();
+              setStateIfMounted(() {});
+            },
+            child: const Text('Retry'),
+          ),
+        ),
       SettingListTile(
         title: 'Photos imported from the gallery',
         showInfo: true,

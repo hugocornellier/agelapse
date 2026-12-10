@@ -512,3 +512,25 @@ String? moveImportMessage({required int moved, required int copied}) {
   final extra = copied > 0 ? ' ($copied copied)' : '';
   return 'Moved $moved $noun to the AgeLapse album$extra.';
 }
+
+/// Photos of a project that are not where its mode says they should be:
+/// after a partial move (some photos failed), or a capture whose placement in
+/// Pictures failed. In shared mode those are project photos still inside the
+/// app ([internalNames]); in internal mode, project photos still in the
+/// shared folder ([sharedNames]). [projectNames] are the `<ts><ext>` names
+/// of every photo of the project (trash included), so files in the folder
+/// that are not project photos never count. Settings offers "Retry moving
+/// photos" when this is above zero.
+int photosLeftBehind({
+  required PhotoStorageMode mode,
+  required Iterable<String> projectNames,
+  required Set<String> internalNames,
+  required Set<String> sharedNames,
+}) {
+  final where = mode == PhotoStorageMode.shared ? internalNames : sharedNames;
+  var n = 0;
+  for (final name in projectNames) {
+    if (where.contains(name)) n++;
+  }
+  return n;
+}

@@ -46,12 +46,18 @@ class MigrationHeader {
   /// True when this migration puts back a cancelled one.
   final bool rollback;
 
+  /// True for a retry of photos a finished move left behind (Settings,
+  /// "Photos not moved"): the project is already in the target mode, so a
+  /// cancel keeps what moved instead of rolling the whole project back.
+  final bool retry;
+
   const MigrationHeader({
     required this.direction,
     required this.folder,
     this.fromFolder,
     required this.startedMs,
     this.rollback = false,
+    this.retry = false,
   });
 
   Map<String, dynamic> toJson() => {
@@ -61,6 +67,7 @@ class MigrationHeader {
     if (fromFolder != null) 'fromFolder': fromFolder,
     'started': startedMs,
     if (rollback) 'rollback': true,
+    if (retry) 'retry': true,
   };
 
   static MigrationHeader? fromJson(Map<String, dynamic> json) {
@@ -74,6 +81,7 @@ class MigrationHeader {
       fromFolder: json['fromFolder'] as String?,
       startedMs: (json['started'] as num?)?.toInt() ?? 0,
       rollback: json['rollback'] == true,
+      retry: json['retry'] == true,
     );
   }
 }

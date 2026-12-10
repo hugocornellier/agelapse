@@ -301,4 +301,24 @@ void main() {
     }
     expect((await MigrationJournal.load(journalPath))!.header.rollback, isTrue);
   });
+  test('the retry flag survives a reload of the journal', () async {
+    await MigrationJournal.create(
+      journalPath,
+      const MigrationHeader(
+        direction: MigrationDirection.toShared,
+        folder: 'Leo',
+        startedMs: 5,
+        retry: true,
+      ),
+    );
+    final h = (await MigrationJournal.load(journalPath))!.header;
+    expect(h.retry, isTrue);
+    expect(h.rollback, isFalse);
+    expect(h.toJson().containsKey('retry'), isTrue);
+    await File(journalPath).delete();
+    await newJournal();
+    final plain = (await MigrationJournal.load(journalPath))!.header;
+    expect(plain.retry, isFalse);
+    expect(plain.toJson().containsKey('retry'), isFalse);
+  });
 }

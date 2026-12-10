@@ -104,6 +104,7 @@ class SharedPhotoFlows {
     bool shared, {
     Future<void> Function()? restartStabilization,
     bool offerCleanupAfter = true,
+    bool retry = false,
   }) async {
     if (!_s.isSupported) return false;
     final busy = _busyReason();
@@ -119,9 +120,11 @@ class SharedPhotoFlows {
       title: shared
           ? 'Moving photos to Pictures'
           : 'Moving photos back into AgeLapse',
+      cancellingLabel: retry ? 'Stopping...' : null,
       run: (onProgress, isCancelled) => _s.migrate(
         projectId,
         shared ? MigrationDirection.toShared : MigrationDirection.toInternal,
+        retry: retry,
         isCancelled: isCancelled,
         onProgress: onProgress,
       ),
@@ -149,6 +152,7 @@ class SharedPhotoFlows {
       bool Function() isCancelled,
     )
     run,
+    String? cancellingLabel,
   }) async {
     await StabilizationService.instance.cancelAndWait();
     if (!context.mounted) return null;
@@ -161,6 +165,7 @@ class SharedPhotoFlows {
           context,
           title: title,
           job: run,
+          cancellingLabel: cancellingLabel ?? 'Putting photos back...',
         ),
       );
     } catch (e) {
@@ -172,6 +177,22 @@ class SharedPhotoFlows {
       } catch (_) {}
       _bump();
     }
+  }
+
+  /// Settings "Photos not moved: Retry": runs the move to the project's
+  /// current mode again. The engine skips photos already in place, so only
+  /// the photos left behind move. Returns true when none is left.
+  static Future<bool> retryMove(BuildContext context, int projectId) async {
+    if (!_s.isSupported) return false;
+    final shared = await _s.isShared(projectId);
+    if (!context.mounted) return false;
+    return setShared(
+      context,
+      projectId,
+      shared,
+      offerCleanupAfter: false,
+      retry: true,
+    );
   }
 
   /// Shows what happened. Returns true for a complete migration.
@@ -194,6 +215,15 @@ class SharedPhotoFlows {
         _ => 'Photos cannot be moved on this device.',
       };
       showStyledInfoDialog(context, msg, title: 'Photos not moved');
+      return false;
+    }
+    if (o.stopped) {
+      showStyledInfoDialog(
+        context,
+        'Stopped. Photos moved so far stay moved; the others stay where they '
+        'were and still work.',
+        title: 'Move stopped',
+      );
       return false;
     }
     if (o.rolledBack) {
@@ -222,9 +252,11 @@ class SharedPhotoFlows {
       parts.add(
         r.failed.length == 1
             ? '1 photo could not be moved and stays where it was. It still '
-                  'works. Try again from Settings later.'
+                  'works. To try again, tap Retry next to "1 photo not moved" '
+                  'in Settings.'
             : '${r.failed.length} photos could not be moved and stay where '
-                  'they were. They still work. Try again from Settings later.',
+                  'they were. They still work. To try again, tap Retry next '
+                  'to "${r.failed.length} photos not moved" in Settings.',
       );
     }
     if (r.missing > 0) {

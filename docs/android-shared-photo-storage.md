@@ -233,7 +233,21 @@ so a folder with anything left in it (a declined deletion, a user's own file)
 stays. The folder name stays in the settings, so turning shared mode on again
 reuses it. A project delete with "Delete photos" does the same after deleting
 the files. Photos that failed stay where they were and are still found; the
-result dialog lists them with a Retry (the migration is idempotent).
+result dialog says how many and points to Settings.
+
+Retry ("N photos not moved" in Settings, `SharedPhotoFlows.retryMove`): the
+settings sheet counts the photos a finished move left behind
+(`photosLeftBehind`, pure, unit tested: in shared mode the project photos still
+inside the app, in internal mode the project photos still in the folder; files
+in the folder that are not project photos never count; zero while a journal is
+pending, since that resumes on its own). When the count is above zero a tile
+"N photos not moved" with a Retry button is shown. Retry runs the same move
+again to the current mode with `retry: true` in the journal header. The engine
+skips photos already in place (destination there, source gone), so only the
+photos left behind move. Placement failures of captures and imports (below)
+show up in the same count. Cancelling a retry does not roll back: the project
+is already in the target mode, so what moved stays moved, the journal is
+deleted and the dialog "Move stopped" says so.
 If every photo failed and none was moved (counting photos an earlier, resumed
 run already moved), the mode is NOT changed: the journal is deleted and the
 dialog "Photos not moved" says nothing changed and the photos still work.
@@ -252,13 +266,18 @@ Journal:
   - `start`: the copy may be partial; remove it and redo;
   - `copied`: verify again, then delete the source;
   - `done`, `failed`, `missing`: skip (Retry clears `failed`).
-- Cancel: the user can cancel; the photo in progress is finished, then the
+- Cancel (not a retry): the user can cancel; the photo in progress is finished, then the
   photos already moved are moved back with the same engine in the other
   direction (rollback), so the project ends in the mode it started in. The
   rollback has its own journal and is resumable the same way.
 
-Progress dialog: photo n of N, Cancel, not dismissable, screen kept on
-(`wakelock_plus`).
+Progress dialog (`runWithProgressDialog`): photo n of N, Cancel, not
+dismissable, screen kept on (`wakelock_plus`). It stays up at least 2 seconds:
+a job that ends sooner (typically a resume after a kill with a few photos
+left) shows a full bar and "Done" for the rest of that time instead of
+flashing past unreadably, then the result (snackbar or dialog) follows. Its
+note and cancelling label are parameters, so restore and retry word them for
+what they do.
 
 ### Captures and imports in shared mode
 
@@ -267,8 +286,8 @@ mirroring, conversion and modified-time handling unchanged). Then
 `SharedPhotoStorage.placeNewPhoto` copies the file into the shared folder,
 verifies it and deletes the staging copy, before the thumbnail, fingerprint and
 database insert run. If placement fails (no space, name in use, mime refused)
-the photo stays internal and is still found by the resolver; a later migration
-Retry moves it. An import never fails because of placement.
+the photo stays internal and is still found by the resolver; it is counted in
+"N photos not moved" in Settings, whose Retry moves it. An import never fails because of placement.
 
 ## B. Default on for new projects
 
