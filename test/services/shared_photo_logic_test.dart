@@ -1,0 +1,315 @@
+import 'package:agelapse/services/shared_photo_logic.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  const day = 24 * 60 * 60 * 1000;
+  const now = 1765400000000; // 2025-12-10
+
+  group('PhotoStorageMode', () {
+    test('parses unknown and missing values as internal', () {
+      expect(PhotoStorageMode.parse(null), PhotoStorageMode.internal);
+      expect(PhotoStorageMode.parse(''), PhotoStorageMode.internal);
+      expect(PhotoStorageMode.parse('junk'), PhotoStorageMode.internal);
+      expect(PhotoStorageMode.parse('shared'), PhotoStorageMode.shared);
+      expect(PhotoStorageMode.shared.value, 'shared');
+    });
+  });
+
+  group('resolveLocation', () {
+    PhotoLocation r(
+      PhotoStorageMode mode, {
+      PhotoLocation? target,
+      Set<String> internal = const {},
+      Set<String> shared = const {},
+    }) => resolveLocation(
+      mode: mode,
+      migrationTarget: target,
+      fileName: '1.jpg',
+      internalNames: internal,
+      sharedNames: shared,
+    );
+
+    test('a file in the mode location wins', () {
+      expect(
+        r(PhotoStorageMode.shared, internal: {'1.jpg'}, shared: {'1.jpg'}),
+        PhotoLocation.shared,
+      );
+      expect(
+        r(PhotoStorageMode.internal, internal: {'1.jpg'}, shared: {'1.jpg'}),
+        PhotoLocation.internal,
+      );
+    });
+
+    test('falls back to the other location when only there', () {
+      expect(
+        r(PhotoStorageMode.shared, internal: {'1.jpg'}),
+        PhotoLocation.internal,
+      );
+      expect(
+        r(PhotoStorageMode.internal, shared: {'1.jpg'}),
+        PhotoLocation.shared,
+      );
+    });
+
+    test('an unknown file resolves to the preferred location', () {
+      expect(r(PhotoStorageMode.shared), PhotoLocation.shared);
+      expect(r(PhotoStorageMode.internal), PhotoLocation.internal);
+    });
+
+    test('a running migration target overrides the mode', () {
+      expect(
+        r(
+          PhotoStorageMode.internal,
+          target: PhotoLocation.shared,
+          internal: {'1.jpg'},
+          shared: {'1.jpg'},
+        ),
+        PhotoLocation.shared,
+      );
+      expect(
+        r(PhotoStorageMode.internal, target: PhotoLocation.shared),
+        PhotoLocation.shared,
+      );
+      expect(
+        r(
+          PhotoStorageMode.shared,
+          target: PhotoLocation.internal,
+          shared: {'1.jpg'},
+        ),
+        PhotoLocation.shared,
+      );
+    });
+  });
+
+  group('OfferState (ask twice)', () {
+    test('unseen shows now', () {
+      final s = OfferState.parse(null);
+      expect(s, OfferState.unseen);
+      expect(s.shouldShow(now), isTrue);
+    });
+
+    test('first Not now waits 24 hours, second makes it never', () {
+      var s = OfferState.unseen.afterNotNow(now);
+      expect(s.serialize(), 'later:$now');
+      expect(s.shouldShow(now), isFalse);
+      expect(s.shouldShow(now + day - 1), isFalse);
+      expect(s.shouldShow(now + day), isTrue);
+      s = OfferState.parse(s.serialize()).afterNotNow(now + day);
+      expect(s, OfferState.never);
+      expect(s.shouldShow(now + 100 * day), isFalse);
+      expect(s.isFinal, isTrue);
+    });
+
+    test('accept at any time is final', () {
+      expect(OfferState.unseen.afterAccept(), OfferState.done);
+      expect(OfferState.later(now).afterAccept(), OfferState.done);
+      expect(OfferState.done.shouldShow(now), isFalse);
+      expect(OfferState.done.afterNotNow(now), OfferState.done);
+      expect(OfferState.never.afterNotNow(now), OfferState.never);
+    });
+
+    test('round-trips and tolerates junk', () {
+      for (final s in [
+        OfferState.unseen,
+        OfferState.never,
+        OfferState.done,
+        OfferState.later(now),
+      ]) {
+        expect(OfferState.parse(s.serialize()), s);
+      }
+      expect(OfferState.parse('later:abc').shouldShow(now), isTrue);
+      expect(OfferState.parse('weird'), OfferState.unseen);
+    });
+
+    test('a clock moved backwards does not re-show early', () {
+      final s = OfferState.later(now);
+      expect(s.shouldShow(now - day), isFalse);
+    });
+  });
+
+  group('scanFolder', () {
+    test('finds missing, changed and added files', () {
+      final r = scanFolder(
+        expected: const [
+          ExpectedPhoto('1.jpg', size: 10),
+          ExpectedPhoto('2.jpg', size: 20),
+          ExpectedPhoto('3.jpg', size: 30),
+          ExpectedPhoto('4.jpg', size: 40, expectShared: false),
+        ],
+        folder: const [
+          FolderFile('1.jpg', 10),
+          FolderFile('2.jpg', 21),
+          FolderFile('5.jpg', 50),
+          FolderFile('notes.txt', 5),
+          FolderFile('.pending-6.jpg', 5),
+          FolderFile('7.png', 7),
+        ],
+        ignored: const {'7.png'},
+      );
+      expect(r.missing, ['3.jpg']);
+      expect(r.changed, ['2.jpg']);
+      expect(r.added, ['5.jpg']);
+    });
+
+    test('partial access only reports owned files as missing', () {
+      final r = scanFolder(
+        expected: const [ExpectedPhoto('1.jpg'), ExpectedPhoto('2.jpg')],
+        folder: const [],
+        partialAccess: true,
+        ownedNamesIfPartial: const {'2.jpg'},
+      );
+      expect(r.missing, ['2.jpg']);
+    });
+
+    test('files known elsewhere are not missing', () {
+      final r = scanFolder(
+        expected: const [ExpectedPhoto('1.jpg')],
+        folder: const [],
+        knownElsewhere: const {'1.jpg'},
+      );
+      expect(r.isEmpty, isTrue);
+    });
+  });
+
+  group('duplicate matching', () {
+    const p1 = ProjectPhotoFile('1', '/app/1.jpg', 100);
+    const p2 = ProjectPhotoFile('2', '/app/2.jpg', 200);
+    const g1 = GalleryFile(11, '/dcim/a.jpg', 100, now - 10 * day);
+    const g2 = GalleryFile(12, '/dcim/b.jpg', 100, now - 10 * day);
+    const g3 = GalleryFile(13, '/dcim/c.jpg', 300, now - 10 * day);
+    const gSelf = GalleryFile(14, '/app/2.jpg', 200, now - 10 * day);
+
+    test('size candidates use size only and skip the project files', () {
+      final c = sizeCandidates([p1, p2], [g1, g2, g3, gSelf]);
+      expect(c.map((m) => m.gallery.id), [11, 12]);
+      expect(c.every((m) => m.project == p1), isTrue);
+    });
+
+    test('empty files never match', () {
+      expect(
+        sizeCandidates(
+          [const ProjectPhotoFile('1', '/app/1.jpg', 0)],
+          [const GalleryFile(1, '/dcim/x.jpg', 0)],
+        ),
+        isEmpty,
+      );
+    });
+
+    test(
+      'hash confirms, each file is hashed once, unreadable never matches',
+      () async {
+        final hashes = {
+          '/app/1.jpg': 'h1',
+          '/dcim/a.jpg': 'h1',
+          '/dcim/b.jpg': 'other',
+        };
+        final calls = <String>[];
+        final c = sizeCandidates([p1], [g1, g2, g3]);
+        final m = await confirmDuplicates(c, (path) async {
+          calls.add(path);
+          return hashes[path];
+        });
+        expect(m.map((x) => x.gallery.id), [11]);
+        expect(calls.where((p) => p == '/app/1.jpg').length, 1);
+
+        final none = await confirmDuplicates(c, (path) async {
+          if (path.startsWith('/dcim')) throw Exception('denied');
+          return 'h1';
+        });
+        expect(none, isEmpty);
+      },
+    );
+
+    test('a gallery file matches one project photo at most', () async {
+      const p1b = ProjectPhotoFile('3', '/app/3.jpg', 100);
+      final c = sizeCandidates([p1, p1b], [g1]);
+      expect(c.length, 2);
+      final m = await confirmDuplicates(c, (_) async => 'same');
+      expect(m.length, 1);
+      expect(bytesFreed(m), 100);
+    });
+
+    test('recent gallery copies are left for the backup app', () {
+      const recent = GalleryFile(20, '/dcim/r.jpg', 100, now - day);
+      const unknown = GalleryFile(21, '/dcim/u.jpg', 100);
+      final m = [
+        const DuplicateMatch(p1, g1),
+        const DuplicateMatch(p1, recent),
+        const DuplicateMatch(p1, unknown),
+      ];
+      expect(withoutRecentGalleryCopies(m, now).map((x) => x.gallery.id), [11]);
+    });
+
+    test('formatBytes', () {
+      expect(formatBytes(500), '500 B');
+      expect(formatBytes(2048), '2 KB');
+      expect(formatBytes(350 * 1024 * 1024), '350 MB');
+      expect(formatBytes(1503238554), '1.4 GB');
+    });
+  });
+
+  group('move or copy on import', () {
+    test('ImportMoveChoice parse and dialog', () {
+      expect(ImportMoveChoice.parse(null), ImportMoveChoice.ask);
+      expect(ImportMoveChoice.parse('move'), ImportMoveChoice.move);
+      expect(ImportMoveChoice.parse('copy'), ImportMoveChoice.copy);
+      expect(ImportMoveChoice.parse('x'), ImportMoveChoice.ask);
+      expect(ImportMoveChoice.ask.needsDialog, isTrue);
+      expect(ImportMoveChoice.move.needsDialog, isFalse);
+      expect(
+        ImportMoveChoice.ask.afterDialog(move: true, remember: true),
+        ImportMoveChoice.move,
+      );
+      expect(
+        ImportMoveChoice.ask.afterDialog(move: false, remember: true),
+        ImportMoveChoice.copy,
+      );
+      expect(
+        ImportMoveChoice.ask.afterDialog(move: true, remember: false),
+        ImportMoveChoice.ask,
+      );
+    });
+
+    test('isRecentForBackup', () {
+      expect(isRecentForBackup(null, now), isTrue);
+      expect(isRecentForBackup(0, now), isTrue);
+      expect(isRecentForBackup(now + day, now), isTrue);
+      expect(isRecentForBackup(now - 3 * day + 1, now), isTrue);
+      expect(isRecentForBackup(now - 3 * day, now), isFalse);
+      expect(isRecentForBackup(now - 30 * day, now), isFalse);
+    });
+
+    test('planImport copies recent photos and everything on copy', () {
+      final picked = [
+        const PickedMedia(1, now - 10 * day),
+        const PickedMedia(2, now - day),
+        const PickedMedia(3, null),
+        const PickedMedia(4, now - 4 * day),
+      ];
+      final plan = planImport(move: true, picked: picked, nowMs: now);
+      expect(plan.moveIds, [1, 4]);
+      expect(plan.recentCopyIds, [2, 3]);
+      final copy = planImport(move: false, picked: picked, nowMs: now);
+      expect(copy.moveIds, isEmpty);
+      expect(copy.recentCopyIds, isEmpty);
+    });
+
+    test('moveImportMessage', () {
+      expect(moveImportMessage(moved: 0, copied: 3), isNull);
+      expect(
+        moveImportMessage(moved: 1, copied: 0),
+        'Moved 1 photo to the AgeLapse album.',
+      );
+      expect(
+        moveImportMessage(moved: 5, copied: 2),
+        'Moved 5 photos to the AgeLapse album (2 copied).',
+      );
+    });
+
+    test('timestampFromFileName', () {
+      expect(timestampFromFileName('1765400000000.jpg'), 1765400000000);
+      expect(timestampFromFileName('IMG_2024.jpg'), isNull);
+      expect(timestampFromFileName('123.jpg'), isNull);
+    });
+  });
+}
