@@ -1,355 +1,507 @@
 # Android shared photo storage
 
-Status: design for 2.9.0 (GitHub issue #29). Android only.
+Status: design for 2.9.0 (GitHub issue #29). Android 10 and later only.
 
 ## Problem
 
 Every import or capture copies the source photo into app-private storage
 (`<app docs>/<projectId>/photos_raw/<timestamp><ext>`). On Android the app grows
 to many GB, the photos are invisible to the phone gallery and to backup apps,
-and they are lost when the app is uninstalled or its data is cleared.
+and they are lost when the app is uninstalled or its data is cleared. Photos
+imported from the gallery exist twice on the phone.
 
-## What changes
+## Scope
 
-A per-project Android setting, **Store photos in Pictures/AgeLapse**, moves the
-project's source photos (the `photos_raw` files only) to
-`Pictures/AgeLapse/<Project folder>/` on the primary shared volume
-(`/storage/emulated/0`). There is exactly one copy of each source photo. AgeLapse
-reads it from there; the gallery and backup apps see it.
+| part | what |
+| --- | --- |
+| A | Per-project **shared storage mode**: the project's source photos (`photos_raw` only) live in `Pictures/AgeLapse/<Project folder>/` through MediaStore. Setting in the Projects section of the settings sheet. Turning it off migrates the photos back. |
+| B | **On by default for new projects** on Android 10+. The create-project sheet shows where photos go, with a switch to turn it off. |
+| C | **Existing projects are never migrated silently.** A prompt per project, asked at most twice. |
+| C2 | **Gallery duplicate cleanup**: photos that also exist in the phone gallery, verified by hash, removed so exactly one copy remains. |
+| D | **Import into a shared project moves by default**, with one consent per batch; "Copy instead" stays available. |
+| E | **Import into a non-shared project**: one-time info that photos are copied, suggesting shared storage. |
+| F | **Save to camera roll** is disabled for shared projects. |
 
-Everything else stays internal: stabilized images, thumbnails, the database,
-videos, watermark, exports, the transform cache, logs.
+Platforms:
 
-- Default for existing projects: off. They migrate only when the user turns the
-  setting on.
-- Default for new projects: one constant,
-  `kSharedPhotoStorageDefaultForNewProjects` in
-  `lib/services/shared_photo_storage.dart`. It ships as `false` in 2.9.0 (see
-  "Open questions").
-- iOS: out of scope, setting hidden. Desktop: unchanged, setting hidden.
+- **Android 10+ (API 29+)**: everything above.
+- **Android 9 (API 28)**: unchanged. No setting, no prompt, no new UI. Every
+  project stays internal and every code path returns exactly what it did in
+  2.8.0.
+- **iOS and desktop**: unchanged, nothing shown.
 - `MANAGE_EXTERNAL_STORAGE` is never requested.
+
+Stabilized images, thumbnails, the database, videos, watermark, exports, the
+transform cache and logs stay in app-private storage in every mode.
 
 ## Building blocks
 
-### One resolver
+### SharedPhotoStorage and the resolver
+
+`lib/services/shared_photo_storage.dart` holds the feature. It is inert
+(`isSupported == false`) on iOS, desktop, API 28 and in unit tests.
 
 `DirUtils.getRawPhotoPathFromTimestampAndProjectId` stays the single entry point
-for "where is this photo's source file". It now asks
-`SharedPhotoStorage.instance.resolveRawPath(projectId, timestamp, ext)`:
+for "where is this photo's source file". It asks
+`SharedPhotoStorage.instance.resolveRawPath(projectId, timestamp, ext)`, which
+uses a per-project in-memory state:
 
-- Project mode `internal`: `<project>/photos_raw/<ts><ext>` (unchanged).
-- Project mode `shared`: `<Pictures>/AgeLapse/<folder>/<ts><ext>`.
-- Exceptions: a per-project in-memory set of timestamps whose file lives in the
-  *other* location (a photo that failed to move, or a migration that is half
-  done). It is rebuilt from a directory listing of the other location when the
-  project is loaded and updated as each photo moves, so the resolver never has
-  to probe the disk per photo.
+- `mode` (`internal` or `shared`) and `folder` (from settings),
+- `internalNames` and `sharedNames`: the file names present in the internal
+  `photos_raw` directory and in the shared folder, built from one directory
+  listing each when the project is loaded and kept up to date by every
+  write, move and delete AgeLapse does.
 
-`DirUtils.getRawPhotoDirPath` keeps its meaning (the internal directory). It is
-the write staging area for new captures and imports and the internal location.
-The few callers that built a raw path by hand from it (stabilization
-re-stabilize, camera capture, project thumbnail fallback, extension repair) now
-go through the resolver.
+Rule (pure function `resolveLocation`, unit tested):
 
-Code that guessed "is this a raw path" or derived the thumbnail path from a raw
-path by string replacement (`contains('photos_raw')`,
-`replaceAll(photosRawDirname, thumbnailDirname)`, `contains('stabilized')`) now
-uses `DirUtils.isRawPhotoPath(path)` and
-`DirUtils.thumbnailPathForRaw(rawPath)`, which also understand shared paths. A
-project folder named "Stabilized" can no longer confuse them because the checks
-look at the path relative to the known roots, not at substrings.
+1. Preferred location: the migration target while a migration journal exists,
+   otherwise the project mode.
+2. If the file name is in the preferred location, use it.
+3. Else, if it is in the other location, use that (a photo that failed to move,
+   a half-done migration, a photo in Recently Deleted).
+4. Else the preferred location (a new photo, or a missing one).
 
-On iOS, desktop and in tests `SharedPhotoStorage` is inert: every project is
-`internal` and the resolver returns exactly what it returned before.
+For a project with no shared state (mode `internal` and no shared files) the
+resolver returns today's path without looking at anything else.
 
-### Settings (per project, `setting` table)
+`DirUtils.getRawPhotoDirPath` keeps its meaning (the internal directory, which
+is also the staging area for new captures and imports). The callers that built a
+raw path by hand from it now use the resolver. Code that tested "is this a raw
+path" or derived the thumbnail path by string replacement
+(`contains('photos_raw')`, `replaceAll(photosRawDirname, thumbnailDirname)`)
+uses `DirUtils.isRawPhotoPath(path)` and `DirUtils.thumbnailPathForRaw(path)`,
+which understand shared paths and look at the path relative to known roots, so
+a project named "Stabilized" or "photos_raw" cannot confuse them.
+
+### Settings (`setting` table)
+
+Per project:
 
 | key | values | default |
 | --- | --- | --- |
-| `photo_storage_mode` | `internal` or `shared` | `internal` |
-| `photo_storage_folder` | folder name under `Pictures/AgeLapse`, empty if never enabled | `` |
+| `photo_storage_mode` | `internal`, `shared` | `internal` (new projects on API 29+: see B) |
+| `photo_storage_folder` | folder name under `Pictures/AgeLapse`, empty until first used | empty |
+| `photo_storage_offer` | prompt state for C (see "Ask twice") | empty |
+| `gallery_cleanup_offer` | prompt state for C2 | empty |
+| `photo_storage_ignored` | JSON list of file names in the shared folder the user chose not to import | `[]` |
+| `import_copy_info_shown` | `true` once E was shown for this project | `false` |
 
-The folder name is chosen once, when the setting is first turned on, and only
-changes on rename. It is kept after the setting is turned off so photos left
-behind can still be found.
+Global: `import_copy_info_hidden` (`true` after "Don't show again" in E).
 
-### Native side: one Kotlin channel
+The folder name is chosen when shared mode is first turned on and changes only
+on rename. It is kept when the mode is turned off, so leftovers can be found.
 
-`com.hugocornellier.agelapse/shared_photos` in `MainActivity.kt`:
+The default for new projects is one constant,
+`kSharedPhotoStorageDefaultForNewProjects = true`, in
+`shared_photo_storage.dart`.
 
-| method | API 28 and 29 | API 30+ |
+### Native channel
+
+`com.hugocornellier.agelapse/shared_photos` in `MainActivity.kt`, on a single
+background thread.
+
+| method | API 29 (legacy storage) | API 30+ |
 | --- | --- | --- |
-| `getInfo` | sdkInt, Pictures root path | same |
-| `copyIn(src, folder, name, dateTakenMs)` | `File` copy to a hidden temp name, `renameTo`, `setLastModified`, `MediaScannerConnection.scanFile` | `MediaStore.Images` insert with `RELATIVE_PATH`, `DISPLAY_NAME`, `MIME_TYPE`, `DATE_TAKEN`, `IS_PENDING=1`; stream copy; `IS_PENDING=0` |
-| `delete(paths)` | `File.delete` + scan | `ContentResolver.delete` for rows we own; `createDeleteRequest` consent for the rest |
-| `moveToFolder(paths, folder)` | `File.renameTo` + scan of old and new path | update `RELATIVE_PATH` for owned rows; `createWriteRequest` consent first for the rest |
-| `listFolder(folder)` | directory listing (name, size, mtime) | MediaStore query on `RELATIVE_PATH` (name, size, mtime, owner, pending) |
-| `requestWriteAccess(paths)` | not needed | `createWriteRequest` |
-| `freeBytes` | `StatFs` on the primary volume | same |
+| `getInfo` | sdkInt, Pictures root | same |
+| `copyIn(src, folder, name, mime, dateTakenMs, modifiedMs)` | `File` copy to a hidden temp name, `renameTo`, `setLastModified`, media scan | `MediaStore.Images` insert with `RELATIVE_PATH`, `DISPLAY_NAME`, `MIME_TYPE`, `DATE_TAKEN`, `IS_PENDING=1`; stream copy; `IS_PENDING=0` |
+| `delete(paths, consent)` | `File.delete` + scan | `ContentResolver.delete` for owned rows; the rest in one `createDeleteRequest` when `consent` is true, else reported as failed |
+| `moveToFolder(paths, folder)` | `File.renameTo` + scan of both paths | `RELATIVE_PATH` update; one `createWriteRequest` first for non-owned rows |
+| `rename(path, name)` | `File.renameTo` + scan | `DISPLAY_NAME` update |
+| `listFolder(folder)` | directory listing | MediaStore query on `RELATIVE_PATH`: name, size, modified time, owned |
+| `queryGallery()` | MediaStore query of all images on the primary volume outside `Pictures/AgeLapse/`: id, path, size | same |
+| `requestWrite(ids)` | no-op, granted | one `createWriteRequest` for the non-owned ids |
+| `moveMedia(id, folder, name)` | `File.renameTo` + scan | `RELATIVE_PATH` + `DISPLAY_NAME` update of that row |
+| `deleteMedia(ids)` | `File.delete` + scan | one `createDeleteRequest` |
+| `freeBytes` | `StatFs` of the primary volume | same |
 
-Why our own channel and not the existing plugins:
+Why a channel and not the existing plugins: `saver_gallery` cannot return the
+destination path, delete or move; `photo_manager` always shows a consent dialog
+for deletes on API 30+ even for owned files, and cannot set `RELATIVE_PATH` or
+`IS_PENDING`. The channel adds no dependency.
 
-- `saver_gallery` copies into the gallery but does not return the destination
-  path, cannot delete or move, and always creates a new file name.
-- `photo_manager` (pulled in by `wechat_assets_picker`) can save and delete, but
-  its delete always shows a system consent dialog on API 30+, even for files the
-  app owns. It cannot change `RELATIVE_PATH` and does not handle pending rows.
-- The channel is about 300 lines of Kotlin with no new dependency, and gives us
-  the destination path back, silent deletion of our own files, the folder move,
-  and control of `IS_PENDING` and `DATE_TAKEN`.
-
-Reads never go through the channel: every Dart reader (stabilizer, decoders,
-thumbnails, export) keeps using plain file paths. That works for files the app
-owns on API 30+ (FUSE), and on API 28 and 29 with the storage permission.
+Reads never go through the channel. Every Dart reader (stabilizer, decoders,
+thumbnails, export) keeps opening plain file paths, which works for owned files
+on API 30+ (FUSE), for non-owned files with read permission, and on API 29 with
+legacy storage.
 
 ## Android versions
 
 minSdk is 28.
 
-- **API 28 (Android 9)**: no scoped storage. Needs `WRITE_EXTERNAL_STORAGE`
-  (already in the manifest). Turning the setting on requests it; if it is denied
-  the setting stays off and the user is told why. Files are written with `File`
-  and announced to the gallery with `MediaScannerConnection.scanFile`.
-- **API 29 (Android 10)**: scoped storage exists but the manifest now sets
+- **API 28 (Android 9)**: feature off (see Scope).
+- **API 29 (Android 10)**: scoped storage exists but has no
+  `createWriteRequest` and no FUSE path access. The manifest sets
   `android:requestLegacyExternalStorage="true"`, which Android 10 honors for any
-  target SDK. With the storage permission the app uses the same `File` path as on
-  API 28. Without it, the setting is unavailable (same message as API 28).
+  target SDK, so with `WRITE_EXTERNAL_STORAGE` granted the app reads and writes
+  `Pictures/AgeLapse` with plain `File` calls and announces changes with
+  `MediaScannerConnection.scanFile`. Shared mode on API 29 needs that grant:
+  turning it on (or a new project with the default on, or the C prompt) asks for
+  it. If it is refused, the project stays internal and the user is told why.
+  `RecoverableSecurityException` is not used: with legacy storage there is
+  nothing to recover from, and without it Dart could not read the files by path.
 - **API 30+ (Android 11+)**: `requestLegacyExternalStorage` is ignored. Writes go
-  through MediaStore, so the app owns every file it creates and needs no
-  permission to read, write or delete its own files by path (FUSE).
-- **API 33+ (Android 13+)**: reading files the app does *not* own (after a
-  reinstall or "clear data", or files another app added) needs
-  `READ_MEDIA_IMAGES`. It is requested only in the restore flow and when the
-  folder scan finds files it cannot read.
-- **API 34+ (Android 14+)**: partial photo access
-  (`READ_MEDIA_VISUAL_USER_SELECTED`). If the user picks "Select photos", only
-  the chosen files are visible. The restore flow detects this (the permission is
-  granted but `READ_MEDIA_IMAGES` is not) and asks for "Allow all" with an
-  explanation; it does not import a partial project silently.
+  through MediaStore; AgeLapse owns what it creates and reads, writes and deletes
+  those files by path with no permission (FUSE). Changing files AgeLapse does
+  not own needs a consent dialog (`createWriteRequest` /
+  `createDeleteRequest`), always one per batch, never per photo.
+- **API 33+ (Android 13+)**: reading files AgeLapse does not own (gallery
+  originals for C2 and D, files after a reinstall) needs `READ_MEDIA_IMAGES`.
+  It is asked only when the user starts something that needs it.
+- **API 34+ (Android 14+)**: partial access (`READ_MEDIA_VISUAL_USER_SELECTED`).
+  With "Select photos" only the chosen files are visible. The C2 scan then only
+  sees those and says so ("AgeLapse can only see the photos you selected"); D
+  works on whatever was picked; the folder scan of a shared project only sees
+  owned files plus the selected ones, so non-owned files it cannot see are
+  never reported as missing (see "Changes made outside AgeLapse").
 
-## Migration (both directions)
+Risk: `requestLegacyExternalStorage` also changes how the photo picker plugins
+behave on Android 10. `photo_manager` supports it (it is the mode it expects on
+29); this is covered by the API 29 emulator run.
 
-`SharedPhotoStorage.migrate(projectId, toShared: true|false)`.
+## A. Shared storage mode
 
-### Preconditions
+Settings sheet, Projects section, Android 10+: **Store photos in Pictures**,
+subtitle `Pictures/AgeLapse/<folder>`. Turning it on or off runs a migration
+with a progress dialog. Turning it off moves the photos back into the app.
 
-- Refused while `StabilizationService.isActive`, a video compile, an import, a
-  linked-folder sync, an export, or any other `UserDataJobs` job runs. The user
-  is asked to wait and try again.
-- While a migration runs it is itself a `UserDataJobs` job, so the updater and
-  every other writer see the app as busy; `StabilizationService.startStabilization`
-  returns early while `SharedPhotoStorage.isMigrating(projectId)` is true;
-  capture and import wait on the same flag.
-- Free space check up front:
-  - to shared: free bytes on the primary volume must be at least the largest
-    photo plus a 200 MB reserve (the internal copy is deleted after each photo,
-    so space need is one photo at a time; app-private storage and Pictures are
-    on the same volume).
-  - to internal: free bytes must be at least the sum of all source photos plus
-    200 MB, because in this direction the user may not own the shared copies any
-    more and deletion can be refused, so worst case both copies exist.
-  If the check fails, nothing starts and the dialog shows how much is needed.
-- API 28/29: storage permission granted (see above).
+### Migration (both directions and folder moves)
 
-### Steps per photo
+`SharedPhotoStorage.migrate(projectId, direction)`, using the pure-Dart engine
+in `lib/services/photo_migration.dart`.
 
-All photos of the project are processed, including soft-deleted ones (Recently
-Deleted) so a restore still finds its file.
+Preconditions:
 
-1. Journal `start <ts>`.
-2. Copy source to destination (shared: `copyIn`; internal: `File.copy`).
-   Modified time is preserved (`setLastModified`), and on the shared side
-   `DATE_TAKEN` is set from the photo timestamp.
-3. Verify: size equal and SHA-256 equal (read back from the destination path).
-4. Journal `copied <ts>`.
-5. Update the exception set (the resolver now returns the destination).
-6. Delete the source.
-7. Journal `done <ts>`.
+- Blocked while an import, export, linked-folder sync, video compile, project
+  delete or other `UserDataJobs` job runs: "Wait until <job> finishes". A
+  running stabilization is paused (cancelled; it resumes on its own afterwards
+  because stabilization is resumable) instead of blocking, since it runs most of
+  the time a project is open.
+- While a migration runs it is itself a `UserDataJobs` job; stabilization does
+  not start, and capture and import are not offered (the progress dialog is
+  modal).
+- Free space, checked up front with `freeBytes`:
+  - to shared: largest photo + 200 MB (each internal copy is deleted right after
+    its shared copy is verified, both are on the same volume);
+  - to internal: largest photo + 200 MB + the size of every shared photo
+    AgeLapse does not own (those are deleted in one batch at the end, so they
+    coexist until then).
+  If it fails, nothing starts and the dialog says how much is needed.
+- API 29: `WRITE_EXTERNAL_STORAGE` granted.
 
-A photo that fails at 2 or 3 is journaled `failed <ts> <reason>`, the bad copy
-is deleted, and the source stays where it is. It is never deleted before a
-verified copy exists. The resolver keeps pointing at the source.
+Steps per photo (every photo of the project, including those in Recently
+Deleted):
 
-When the last photo is processed, `photo_storage_mode` is set to the target
-mode and the journal is deleted. Failed photos remain in the old location as
-exceptions; the resolver still finds them; the settings page shows "N photos
-could not be moved" with a Retry button that simply runs the migration again
-(it is idempotent: photos already in the destination are skipped).
+1. journal `start <ts>`
+2. copy (`copyIn` to shared, `File.copy` to internal; modified time preserved,
+   `DATE_TAKEN` set from the photo timestamp)
+3. verify: same size and same SHA-256, read back from the destination
+4. journal `copied <ts>`; the resolver now points at the destination
+5. delete the source
+6. journal `done <ts>`
 
-### Journal and resume
+A photo that fails at 2 or 3 is journaled `failed <ts> <reason>`, its partial
+copy is removed, and the source stays. Nothing is deleted before a verified copy
+exists. Sources that cannot be deleted without consent (non-owned shared files
+when moving back) are journaled `done ... source_kept` and deleted together at
+the end with one `createDeleteRequest`. If that is declined, the extra copies
+stay in Pictures and the result says so; the project still works (the resolver
+prefers the target location).
 
-- File: `<app docs>/<projectId>/photo_storage_migration.log`, internal storage
-  (a text file cannot live in `Pictures` on API 30+, and it must survive while
-  the shared folder is changing).
-- First line is a JSON header: version, direction, folder, start time. Then one
-  line per event, appended and flushed (`FileMode.append`, `flush: true`), so a
-  kill or power loss loses at most the last line.
-- Resume: on app start (`main.dart`) and when a project is opened
-  (`MainNavigation`, before stabilization starts) the journal is read. If one
-  exists the migration resumes with a progress dialog before anything else
-  touches the project. For each photo the last event decides:
-  - none: process normally. If the destination already exists with the same
-    size and hash (a copy finished but was not journaled, or the photo was
-    already there), it is adopted. If it exists with different content, it is
-    not ours to overwrite: the photo is marked failed with "name in use".
-  - `start`: the copy may be partial; delete the destination copy and redo.
-  - `copied`: verify again, then delete the source.
-  - `done` / `failed`: skip (a manual Retry clears `failed`).
-- Rollback: cancelling a migration (Cancel button, or the user turns the
-  setting back before it finished) runs the reverse migration for every photo
-  already `copied` or `done`, using the same engine with direction swapped.
-  Nothing is lost either way because every step is copy, verify, delete.
+When every photo is processed the mode is set to the target and the journal is
+deleted. Photos that failed stay where they were and are still found; the
+result dialog lists them with a Retry (the migration is idempotent).
 
-### Progress and UI
+Journal:
 
-A modal progress dialog (photo n of N, current file, Cancel). It cannot be
-dismissed by back or tap outside. The screen is kept on (`wakelock_plus` is
-already a dependency) while it runs.
+- `<app docs>/<projectId>/photo_storage_migration.log`, internal storage.
+- First line: JSON header (version, direction, folder, from-folder, start time).
+  Then one line per event, appended and flushed, so a kill or power loss loses
+  at most the line being written; a torn last line is ignored.
+- Resume: when a project is opened (`MainNavigation`, before stabilization
+  starts) a journal means a migration was interrupted. It resumes at once in the
+  progress dialog. Per photo the last event decides:
+  - none: normal; a destination that already exists is adopted if size and hash
+    match, otherwise the photo fails with `name_in_use` (never overwritten);
+  - `start`: the copy may be partial; remove it and redo;
+  - `copied`: verify again, then delete the source;
+  - `done`, `failed`, `missing`: skip (Retry clears `failed`).
+- Cancel: the user can cancel; the photo in progress is finished, then the
+  photos already moved are moved back with the same engine in the other
+  direction (rollback), so the project ends in the mode it started in. The
+  rollback has its own journal and is resumable the same way.
 
-## Captures and imports in shared mode
+Progress dialog: photo n of N, Cancel, not dismissable, screen kept on
+(`wakelock_plus`).
 
-Both write the file to the internal `photos_raw` staging directory exactly as
-today (rotation, mirroring, AVIF conversion and modified-time preservation are
-unchanged), then `SharedPhotoStorage.placeNewPhoto` copies it into the shared
-folder, verifies, and deletes the staging copy *before* the thumbnail,
-fingerprint and database insert use the path. If placement fails (no space,
-MediaStore refused the mime type, name in use), the photo stays internal as an
-exception and is retried by the next migration Retry. The import is never
-failed because of placement.
+### Captures and imports in shared mode
 
-Zip import goes through the same import path, so it is covered.
+Both write to the internal staging directory exactly as today (rotation,
+mirroring, conversion and modified-time handling unchanged). Then
+`SharedPhotoStorage.placeNewPhoto` copies the file into the shared folder,
+verifies it and deletes the staging copy, before the thumbnail, fingerprint and
+database insert run. If placement fails (no space, name in use, mime refused)
+the photo stays internal and is still found by the resolver; a later migration
+Retry moves it. An import never fails because of placement.
 
-## Ownership after uninstall, reinstall or "clear data"
+## B. Default on for new projects
 
-Files in `Pictures/AgeLapse` survive uninstall. After a reinstall or "clear
-data" the new install does not own them (MediaStore `OWNER_PACKAGE_NAME` is
-cleared on uninstall).
+On Android 10+, the create-project sheet shows under the name field:
+"Photos are saved to Pictures/AgeLapse/<name>" with a switch (on by default,
+from `kSharedPhotoStorageDefaultForNewProjects`). The folder shown follows the
+name as it is typed (sanitized, with a suffix if taken). On create:
 
-- **Restore a project**: the create-project sheet on Android shows "Restore from
-  Pictures/AgeLapse" when that folder has subfolders not used by any project. The
-  user picks a folder; AgeLapse requests read access (see API 33/34 above),
-  creates a project in shared mode bound to that folder, and adopts the files in
-  place: files named `<timestamp><ext>` keep their timestamp, other images get
-  their timestamp from EXIF like a normal import. No copy is made. Thumbnails and
-  stabilization are rebuilt as for an import.
-- **Writing or deleting non-owned files**: delete and move go through
-  `createDeleteRequest` / `createWriteRequest`, which shows one system consent
-  dialog per batch. If the user declines, the operation is reported as not done
-  and the files are left as they are.
-- **Enabling the setting when the folder already has files**: AgeLapse never
-  merges into an existing folder. The folder name gets a suffix (" (2)", " (3)")
-  until it is unused on disk and by every other project. Adopting an existing
-  folder is what the restore flow is for.
+- switch on: mode `shared`, folder fixed; on API 29 the storage permission is
+  asked first and if refused the project is created internal with a note;
+- switch off: mode `internal`;
+- both prompts (C, C2) are marked `done` for the new project; it never sees
+  them.
+
+## C. Prompt for existing projects
+
+Shown for a project that is `internal` with at least one photo, on Android 10+,
+when its prompt state allows it (below). Moment: when the project is opened
+(app launch or switching project), after its photos load and before
+stabilization starts, so the migration does not race the stabilizer.
+
+Copy:
+
+> **Move photos to Pictures/AgeLapse/<Project>?**
+> Your photos will show up as an album in your gallery, and they stay on your
+> phone even if AgeLapse is uninstalled. Moving does not free space by itself:
+> AgeLapse can remove copies that are also in your gallery afterwards.
+>
+> [Not now] [Move]
+
+Move runs the migration (A). Not now, back and tapping outside all count as
+Not now.
+
+### Ask twice (prompt state machine)
+
+Pure Dart (`OfferState`, unit tested), stored per project:
+
+| state | meaning | shown when |
+| --- | --- | --- |
+| empty | never shown | next project open |
+| `later:<ms>` | dismissed once at `<ms>` | next project open at least 24 hours later |
+| `never` | dismissed twice | never |
+| `done` | accepted, or decided in settings, or a new project | never |
+
+- First Not now: `later:<now>`. Second Not now: `never`.
+- Accepting, or changing the setting by hand, sets `done`.
+- The second ask is at a project open at least 24 hours after the first, so it
+  is never two prompts in one session and the user has used the app in between.
+- C2 uses the same machine with its own key.
+
+## C2. Gallery duplicate cleanup
+
+Many photos were imported from the gallery, so the gallery original and the
+AgeLapse copy both exist.
+
+Finding duplicates (pure Dart matcher plus native query, unit tested):
+
+1. `queryGallery` lists images outside `Pictures/AgeLapse/` (all AgeLapse
+   project folders are excluded, so a photo shared by two projects is never
+   touched). The "AgeLapse Exports" album from save to camera roll is included;
+   its raw copies are exactly the duplicates to remove.
+2. Candidates: gallery files whose size equals the size of a project photo.
+   Names are never used.
+3. For each candidate, SHA-256 of the gallery file is compared with the
+   project photo's fingerprint (`<size>:<sha256>`, computed from the file if the
+   row has none).
+4. Before anything is deleted, the project copy is hashed again from disk and
+   must equal the gallery file. A photo whose AgeLapse copy differs (rotated,
+   converted on import) is not a duplicate.
+
+Offer: "N photos are also in your gallery. Free X GB", where X is the summed
+size of the gallery copies that would go.
+
+Which copy stays:
+
+- **Shared projects: AgeLapse keeps its copy in Pictures/AgeLapse/<Project> and
+  the gallery original is deleted** (one `createDeleteRequest` for the batch on
+  API 30+; `File.delete` on API 29 after the in-app confirmation). This is the
+  safer path: it is one system operation that only removes files proven
+  identical to a copy that is not touched; the remaining copy is owned by
+  AgeLapse, so later moves, renames and deletes need no consent; nothing is
+  half-moved if it is interrupted. The alternative (moving the original into
+  the project folder and deleting AgeLapse's copy) changes the file AgeLapse
+  depends on and leaves a non-owned file in its place.
+- **Non-shared projects**: the AgeLapse copy is inside the app, invisible to the
+  gallery and lost on uninstall, so AgeLapse never deletes the gallery copy in
+  its favour. The offer explains: "To free space, AgeLapse first moves this
+  project's photos to Pictures/AgeLapse/<Project>, then removes the gallery
+  copies. One copy of each photo remains, visible in your gallery." The button
+  runs the migration and then the cleanup. It is not shown automatically for
+  non-shared projects (the C prompt comes first); it is in settings.
+
+Google Photos cloud copies are not affected (deleting a local file that is
+backed up keeps the cloud copy; Google Photos may ask about it).
+
+When: for shared projects, the scan runs in the background after a project
+opens if `gallery_cleanup_offer` allows it, read permission is already granted,
+and the C prompt is resolved. It also runs right after a successful C or A
+migration. If it finds nothing, the offer state is not used up. A
+"Free space used by gallery duplicates" entry in settings runs it on demand,
+asking for read permission if needed. Same ask-twice rule.
+
+## D. Importing from the gallery into a shared project
+
+Picked photos have a MediaStore id. After picking, the user sees:
+
+> **Move N photos to Pictures/AgeLapse/<Project>?**
+> They will be moved out of their current album, so there is only one copy.
+>
+> [Copy instead] [Move]
+
+- **Move, API 30+**: one `createWriteRequest` for the batch ("Allow AgeLapse to
+  modify these photos?"). Then the normal import runs. At placement, if the
+  staged bytes are identical (SHA-256) to the original, the original row is
+  moved (`RELATIVE_PATH` to the project folder, `DISPLAY_NAME` to
+  `<timestamp><ext>`), verified at its new path, and the staging copy is
+  deleted. If the bytes differ (the import rotated or converted it) the photo is
+  copied instead and the original is left alone. Moved files stay owned by the
+  app that made them; later changes to them need consent.
+- **Move, API 29**: no system consent exists; the in-app Move button is the
+  consent. The original is moved with `File.renameTo` under legacy storage and
+  both paths are rescanned. Any failure falls back to copy for that photo.
+- **Consent denied** (or the dialog fails): the whole batch is imported by copy
+  and a message says "Photos were copied because AgeLapse was not allowed to
+  move them. Your gallery still has the originals."
+- **Copy instead**: today's import plus `placeNewPhoto`.
+- A kill after a move but before the database insert leaves a file in the
+  project folder that the database does not know. The folder scan finds it and
+  offers to import it.
+
+Other import sources (files app, zip, share sheet, drag and drop) are copies
+(there is no MediaStore id); in a shared project they are placed in Pictures
+like a capture.
+
+## E. Importing into a non-shared project
+
+Android 10+ only. On the first import into a project that is not shared (per
+project, unless hidden globally):
+
+> **Imported photos are copied**
+> AgeLapse keeps its own copy of each photo, which uses extra space. Store this
+> project's photos in Pictures/AgeLapse instead, so they also show in your
+> gallery?
+>
+> [ ] Don't show again
+> [Store in Pictures] [Continue]
+
+Store in Pictures runs the migration (A) and the import then continues into the
+shared project (so D applies). "Don't show again" sets the global flag.
+
+## F. Save to camera roll
+
+For a shared project the capture never calls `saveImageToGallery` (it would be
+a second copy in the gallery). The switch in settings is disabled with
+"Not needed: this project's photos are already in Pictures/AgeLapse". The
+global setting itself is unchanged, so other projects keep it.
+
+## Uninstall, reinstall, clear data
+
+Files in `Pictures/AgeLapse` survive uninstall and clear data; the database does
+not. After a reinstall AgeLapse no longer owns them.
+
+- **Restore**: creating a project whose folder name already exists in
+  `Pictures/AgeLapse` with photos not used by any project shows "Pictures/
+  AgeLapse/<name> already has N photos. Use them for this project?" Use runs
+  the D import over those files with Move into that same folder (one consent on
+  API 30+, read permission first): files named `<timestamp><ext>` keep their
+  timestamp, others get it from EXIF. Declining gives the new project a
+  suffixed folder (" (2)").
+- **Enabling shared mode when the folder already has files**: the folder of a
+  project that used it before is reused, and files there that match by size
+  and hash are adopted. A folder that belongs to no project is never merged
+  into silently: the name gets a suffix.
+- Changing non-owned files always goes through one consent per batch; if it is
+  declined the operation is reported as not done and nothing is lost.
 
 ## Project names and folders
 
-- Sanitize: remove `/ \ : * ? " < > |`, control characters and leading or
-  trailing dots and spaces; collapse runs of spaces; an empty result becomes
-  "Project". Unicode letters, emoji and spaces are kept (FAT-style restrictions
-  do not apply to the emulated primary volume, which is ext4/f2fs behind FUSE).
-- Length: at most 100 UTF-8 bytes for the folder name, cut on a character
-  boundary (path components are limited to 255 bytes; this leaves room for the
-  " (n)" suffix and keeps paths readable).
-- Duplicates: two projects named "Baby" get `Baby` and `Baby (2)`.
-- Rename: when a shared project is renamed, its photos are moved to the folder
-  for the new name with `moveToFolder` (a `RELATIVE_PATH` update on API 30+,
-  `File.renameTo` on 28/29). It is a migration with direction "move", journaled
-  and resumable the same way; the resolver reads both folders until it
-  finishes. If the new folder name is taken, it gets a suffix. If moving is
-  refused (non-owned files and the user declines consent), the project keeps
-  its old folder name and the rename of the project itself still happens.
-- Delete project: for a shared project the delete dialog asks whether to keep
-  the photos in `Pictures/AgeLapse/<folder>` (default: keep) or delete them too.
-  Keeping them leaves a folder the restore flow can adopt later.
+- Sanitize (`PhotoFolderName.sanitize`, unit tested): remove
+  `/ \ : * ? " < > |` and control characters, collapse whitespace, trim spaces
+  and dots, at most 100 UTF-8 bytes cut on a character boundary; an empty
+  result becomes "Project". Unicode and emoji are kept.
+- Duplicates: case-insensitive against every other project's folder and the
+  folders on disk; " (2)", " (3)" and so on.
+- Rename: the shared folder is moved to the folder for the new name
+  (`moveToFolder`, a journaled "move" migration, resumable). If the new name is
+  taken it gets a suffix. If non-owned files are refused consent, the project
+  is still renamed but keeps its old folder.
+- Delete project: a shared project's delete dialog asks "Also delete N photos
+  in Pictures/AgeLapse/<folder>?" with **Keep photos** as the default. Keeping
+  them leaves a folder the restore flow can adopt.
 
 ## Changes made outside AgeLapse
 
-On project open and on app resume, a shared project's folder is listed once
-(`listFolder`) and compared with the database (`SharedPhotoStorage.scanFolder`,
-pure Dart, unit tested):
+When a shared project is opened and when the app resumes (at most once a
+minute), the shared folder is listed once and compared with the database
+(`scanFolder`, pure Dart, unit tested). Nothing here can crash: every reader
+already handles a missing or unreadable file.
 
-- **Photo deleted in the gallery**: listed as missing. Nothing crashes: the
-  gallery shows the internal thumbnail; opening the full photo shows the
-  existing "could not load" state; stabilization marks it failed. A dialog offers
-  "Remove N missing photos from the project" (removes rows, thumbnails and
-  stabilized output) or "Keep" (asked again next time something changes).
-- **Google Photos "Free up space"**: removes the local file, so it looks exactly
-  like a gallery delete and is handled the same way. The dialog text mentions it.
-  AgeLapse cannot read photos that exist only in the cloud.
-- **Photo edited or rotated in another app**: detected by a size change against
-  `imageLength` recorded at import. The stabilized output and thumbnail of those
-  photos are reset so they are rebuilt from the edited file on the next
-  stabilization pass. (A same-size edit is not detected; this is noted as a
-  limit.)
-- **Photos added to the folder by the user**: images in the folder whose name is
-  not a known photo are offered for import ("Import N new photos found in
-  Pictures/AgeLapse/<folder>"). Import adopts them in place as in the restore
-  flow, keeping the file where it is. Declined files are remembered so the user
-  is not asked again.
+- **Deleted in the gallery, or by Google Photos "Free up space"**: listed as
+  missing. The gallery keeps showing the internal thumbnail; the full photo
+  shows the existing "could not load" state; stabilization skips it. A dialog
+  offers "Remove N missing photos from the project" or "Keep". The text names
+  Google Photos Free up space as a likely cause. On API 34 partial access,
+  files AgeLapse does not own and cannot see are not counted as missing.
+- **Edited in another app**: detected by a size change against the size
+  recorded at import; the stabilized output and thumbnail are reset so they
+  are rebuilt. A same-size edit is not detected (known limit).
+- **Added to the folder by the user**: images whose name is not a known photo
+  are offered for import (adopted in place as in restore). Declined names go
+  into `photo_storage_ignored`.
 
 ## Filenames and metadata
 
-- The file name stays `<timestamp><ext>` with a lower-case extension. Much of the
-  app derives the timestamp from the basename, so this is not negotiable.
-- Collisions: MediaStore silently renames on a name clash ("x (1).jpg"). After
-  `copyIn` the channel checks the final display name; if it differs, the new row
-  is deleted and the photo is reported as "name in use" (kept internal), unless
-  the existing file has the same content, in which case it is adopted.
-- `DATE_TAKEN` is set from the photo timestamp so the gallery sorts it by when
-  it was taken, not when it was moved. `IS_PENDING` hides the file while it is
-  being written (API 30+); a stale pending row from a killed copy is removed by
-  the next `copyIn` of the same name and expires on its own after 7 days.
-- EXIF is untouched (bytes are copied verbatim, verified by hash). Modified time
-  is preserved with `setLastModified`.
-- Mime type from the extension: jpg/jpeg `image/jpeg`, png `image/png`, webp
-  `image/webp`, heic/heif `image/heic`/`image/heif`, avif `image/avif`, dng
-  `image/x-adobe-dng`, tif/tiff `image/tiff`, other RAW formats their
-  `image/x-...` type from `MimeTypeMap`, unknown `image/*`. If MediaStore still
-  refuses the type, the photo stays internal (exception) and is counted.
+- The file name stays `<timestamp><ext>`, lower-case extension. Much of the app
+  derives the timestamp from the basename.
+- Name clash: MediaStore silently renames ("x (1).jpg"). `copyIn` detects it,
+  deletes the new row and reports `name_in_use`, unless the existing file has
+  identical content, which is adopted.
+- `DATE_TAKEN` from the photo timestamp, so the gallery sorts by capture time.
+  `IS_PENDING` hides a file while it is written; a stale pending row from a
+  killed copy is removed by the next `copyIn` of that name and expires on its
+  own after 7 days.
+- EXIF untouched (verbatim bytes, verified by hash). Modified time preserved.
+- Mime from extension: jpeg, png, webp, heic/heif, avif, dng, tiff, other RAW
+  via `MimeTypeMap`. If MediaStore refuses the type the photo stays internal.
 
-## Interactions with other features
+## Interactions
 
-- **Save to camera roll**: the copy it makes would be a duplicate. For shared
-  projects it is skipped, and the switch shows "Not needed: this project's photos
-  are already in Pictures/AgeLapse".
-- **Zip export**: reads raw files by the resolved path, so it works unchanged.
-- **Zip import**: goes through the normal import path, covered above.
-- **Desktop linked-source sync**: desktop only; no interaction.
-- **`raw_photo_extension_repair`**: only touches the internal `photos_raw`
-  directory. In shared mode new files are always written with a lower-case
-  extension, so there is nothing to repair there.
-- **In-app delete (to Recently Deleted)**: the source file is moved back to
-  internal storage so it disappears from the gallery while in the trash; Restore
-  places it in the shared folder again. If the move is not possible (non-owned
-  file), it stays where it is. Permanent delete removes the shared file through
-  the channel (consent dialog only for non-owned files).
-- **`.nomedia`**: not used. The point is for the photos to be visible.
-- **SD card**: only the primary volume (`MediaStore.VOLUME_EXTERNAL_PRIMARY`).
-- **Android Auto Backup**: unchanged. It covers app-private files up to its 25 MB
-  quota, which AgeLapse exceeds with photos anyway. Photos in Pictures are
-  backed up by the user's photo backup app instead, which is the point of the
-  feature.
-- **Change photo date**: renames the raw file. In shared mode the rename goes
-  through the same move helper (own files rename via FUSE on API 30+).
+- **Zip export**: reads raw files through the resolver.
+- **Zip import**: normal import path (copy, then placement).
+- **`raw_photo_extension_repair`**: only renames inside the internal
+  `photos_raw`; shared files are always written with a lower-case extension.
+- **In-app delete (Recently Deleted)**: the photo's source file is moved back to
+  internal storage (copy, verify, delete; for a non-owned file one consent for
+  the selection), so it leaves the gallery while in the trash. Restore places it
+  in Pictures again. Permanent delete and the 30-day purge then work on the
+  internal file as today. If the move is refused, the file stays in Pictures
+  and permanent delete removes it through the channel (consent if needed; the
+  background purge never shows a dialog, it removes the row and adds the name to
+  `photo_storage_ignored`).
+- **Change photo date**: renames the source file; shared files use the channel
+  `rename`.
+- **Desktop linked-folder sync**: desktop only; no interaction.
+- **Android Auto Backup**: unchanged (photos were always far over its quota).
+  Photos in Pictures are backed up by the user's photo backup app.
+- **`.nomedia`**: never written; the photos are meant to be visible.
+- **Volumes**: primary only (`VOLUME_EXTERNAL_PRIMARY`); no SD card.
 
 ## Performance
 
-FUSE reads of owned files on API 30+ go through the MediaProvider daemon;
-Android 12+ has FUSE passthrough for most reads, Android 11 does not. Reading a
-3 to 10 MB photo is still a few milliseconds, small next to face detection and
-warping (hundreds of milliseconds per photo), so stabilization is not visibly
-affected. The gallery shows internal thumbnails, so it does not read shared
-files at all. Measured numbers are in the 2.9.0 test notes.
+On API 30+ reads of shared files go through FUSE. Android 12+ has FUSE
+passthrough; Android 11 does not, but reading a 3 to 10 MB photo is still a few
+milliseconds, small next to face detection and warping. The gallery grid uses
+internal thumbnails and never reads shared files.
 
 ## Known limits
 
 - A same-size edit made by another app is not detected.
-- After a reinstall every write or delete of old files needs a consent dialog.
-- Restoring a project from a folder restores the photos only, not settings,
-  manual stabilization edits or face choices (those lived in the database).
-
-## Open questions
-
-- Default for new projects (`kSharedPhotoStorageDefaultForNewProjects`):
-  recommended `true` for 2.10 once 2.9.0 has been in users' hands, `false` in
-  2.9.0 so the first release is opt-in.
+- After a reinstall, changing old files needs a consent dialog per batch.
+- Restoring from a folder restores the photos only, not settings or manual
+  stabilization edits.
+- Photos moved in by D stay owned by the app that created them.
