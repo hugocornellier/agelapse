@@ -46,6 +46,9 @@ class MigrationOutcome {
   /// Sources that could not be deleted (a refused consent dialog).
   final int sourcesKept;
 
+  /// Every photo failed and none moved, so the project kept its old mode.
+  final bool unchanged;
+
   const MigrationOutcome({
     required this.result,
     this.started = true,
@@ -53,6 +56,7 @@ class MigrationOutcome {
     this.bytesNeeded,
     this.rolledBack = false,
     this.sourcesKept = 0,
+    this.unchanged = false,
   });
 
   factory MigrationOutcome.blocked(String reason, {int? bytesNeeded}) =>
@@ -1185,6 +1189,16 @@ class SharedPhotoStorage {
       onProgress: (i, total, _) => onProgress?.call(i, total),
     );
     onProgress?.call(items.length, items.length);
+    if (result.failed.isNotEmpty) {
+      final sample = result.failed.entries
+          .take(3)
+          .map((e) => '${e.key}: ${e.value}')
+          .join('; ');
+      LogService.instance.log(
+        '[SharedPhotos] ${h.direction.name}: ${result.failed.length} '
+        'photos not moved ($sample)',
+      );
+    }
 
     var kept = result.sourceKept;
     if (ops.deferredDeletes.isNotEmpty) {
@@ -1224,6 +1238,25 @@ class SharedPhotoStorage {
       await rj.delete();
       await reload(projectId);
       return MigrationOutcome(result: rr, rolledBack: true);
+    }
+
+    // Nothing moved at all (no write access, a broken storage): the project
+    // keeps its old mode instead of claiming a move that did not happen.
+    final unchanged =
+        !result.cancelled &&
+        h.direction != MigrationDirection.move &&
+        result.failed.isNotEmpty &&
+        result.moved == 0 &&
+        result.alreadyThere == 0 &&
+        !items.any((it) {
+          // A resumed run skips photos an earlier run already moved.
+          final st = journal.stateOf(it.timestamp);
+          return st == MigrationState.done || st == MigrationState.copied;
+        });
+    if (unchanged) {
+      await journal.delete();
+      await reload(projectId);
+      return MigrationOutcome(result: result, unchanged: true);
     }
 
     if (!result.cancelled) {

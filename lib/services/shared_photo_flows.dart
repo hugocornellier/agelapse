@@ -205,6 +205,18 @@ class SharedPhotoFlows {
       return false;
     }
     final r = o.result;
+    if (o.unchanged) {
+      showStyledInfoDialog(
+        context,
+        r.failed.length == 1
+            ? 'The photo could not be moved, so nothing changed. It still '
+                  'works. Try again later.'
+            : 'None of the ${r.failed.length} photos could be moved, so '
+                  'nothing changed. They still work. Try again later.',
+        title: 'Photos not moved',
+      );
+      return false;
+    }
     final parts = <String>[];
     if (r.failed.isNotEmpty) {
       parts.add(
