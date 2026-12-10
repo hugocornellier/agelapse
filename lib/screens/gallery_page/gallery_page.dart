@@ -2779,9 +2779,9 @@ class GalleryPageState extends State<GalleryPage>
               audioStatus.isGranted) {
             return;
           }
-          if (imagesStatus.isPermanentlyDenied ||
-              videosStatus.isPermanentlyDenied ||
-              audioStatus.isPermanentlyDenied) {
+          // Only photos are needed to import. A refused video or audio
+          // permission must not send the user to the system settings.
+          if (imagesStatus.isPermanentlyDenied) {
             await openAppSettings();
           }
         } else {
