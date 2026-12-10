@@ -708,10 +708,13 @@ class SharedPhotoStorage {
     if (folder.isEmpty) return const AdoptPlan([], [], 0);
     final files = await listFolder(folder);
     final rows = await DB.instance.getAllPhotoFilesIncludingDeleted(projectId);
+    // Ignored names (duplicates found by an earlier run) are not offered
+    // again. They stay in the folder, so their timestamps stay taken.
     return planAdopt(
       [for (final f in files) f.name],
       knownNames: {
         for (final r in rows) '${r['timestamp']}${r['fileExtension']}',
+        ...await ignoredNames(projectId),
       },
     );
   }

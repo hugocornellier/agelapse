@@ -501,6 +501,18 @@ void main() {
       expect(plan.isEmpty, isTrue);
       expect(plan.skipped, 2);
     });
+
+    test('a known camera-named duplicate is skipped, not renamed', () {
+      // planFolderAdopt passes the ignored names (duplicates found by an
+      // earlier run) as known names.
+      final plan = planAdopt(
+        ['IMG_20250107_090000.jpg', 'IMG_20250102_090000.jpg'],
+        knownNames: {'IMG_20250107_090000.jpg'},
+      );
+      expect(plan.asIs, isEmpty);
+      expect(plan.rename, ['IMG_20250102_090000.jpg']);
+      expect(plan.skipped, 1);
+    });
   });
 
   group('matchRestorableFolder', () {

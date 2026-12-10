@@ -638,8 +638,9 @@ prompt; the outside-change check is skipped on that open), or from Settings:
    again through `requestFullPhotoAccess`).
    Restore then adds what it can see; the rest can be added later.
 3. Plan (`planAdopt`, unit tested): the folder listing minus hidden files,
-   non-images (`.txt`, videos, `.nomedia`) and names the project already has
-   (trashed photos too). Images named `<timestamp><ext>` (lower-case
+   non-images (`.txt`, videos, `.nomedia`), names the project already has
+   (trashed photos too) and names in `photo_storage_ignored` (duplicates an
+   earlier run found, so they are not offered again). Images named `<timestamp><ext>` (lower-case
    extension) whose timestamp is free are adopted **as is**: no rename, so no
    consent even for files AgeLapse does not own. Every other image (camera
    names, an upper-case extension, a second file with the same timestamp) is
