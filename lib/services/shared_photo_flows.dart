@@ -566,7 +566,7 @@ class SharedPhotoFlows {
     }
     if (await _s.isPartialAccess() && context.mounted) {
       if (await showPartialAccessDialog(context, folder: folder)) {
-        await Permission.photos.request();
+        await _s.requestFullPhotoAccess();
       }
     }
     final plan = await _s.planFolderAdopt(projectId);

@@ -171,6 +171,13 @@ minSdk is 28.
   works on whatever was picked; the folder scan of a shared project only sees
   owned files plus the selected ones, so non-owned files it cannot see are
   never reported as missing (see "Changes made outside AgeLapse").
+  Detecting it: `Permission.photos` asks for `READ_MEDIA_IMAGES` alone, and
+  with "Select photos" Android then grants that permission in compat mode with
+  its app op set to ignore. So partial access is "the permission is granted
+  but its app op is not allowed" (or only `READ_MEDIA_VISUAL_USER_SELECTED` is
+  granted), and asking for full access goes through the channel
+  (`requestFullPhotoAccess`, which asks for both permissions), since
+  permission_handler sees the permission as granted and does not ask.
 
 Risk: `requestLegacyExternalStorage` also changes how the photo picker plugins
 behave on Android 10. `photo_manager` supports it (it is the mode it expects on
@@ -627,7 +634,8 @@ prompt; the outside-change check is skipped on that open), or from Settings:
    none of the files and cannot even list them without it. If it is refused,
    `pending` is cleared and the user is told to use the Settings entry later.
 2. Android 14 "Select photos": a dialog says AgeLapse can only see the
-   selected photos, with [Continue] and [Allow all photos] (asks again).
+   selected photos, with [Continue] and [Allow all photos] (asks the system
+   again through `requestFullPhotoAccess`).
    Restore then adds what it can see; the rest can be added later.
 3. Plan (`planAdopt`, unit tested): the folder listing minus hidden files,
    non-images (`.txt`, videos, `.nomedia`) and names the project already has

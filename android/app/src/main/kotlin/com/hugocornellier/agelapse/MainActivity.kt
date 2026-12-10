@@ -42,9 +42,11 @@ class MainActivity : FlutterActivity() {
     private val worker = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val consentRequestCode = 7301
+    private val photoAccessRequestCode = 7302
 
     @Volatile private var consentLatch: CountDownLatch? = null
     @Volatile private var consentGranted = false
+    @Volatile private var photoAccessLatch: CountDownLatch? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -101,6 +103,7 @@ class MainActivity : FlutterActivity() {
         )
         "requestWritePaths" -> requestWritePaths(call.argument<List<String>>("paths")!!)
         "isPartialAccess" -> isPartialAccess()
+        "requestFullPhotoAccess" -> requestFullPhotoAccess()
         "rename" -> rename(
             call.argument<String>("path")!!,
             call.argument<String>("name")!!,
@@ -340,6 +343,46 @@ class MainActivity : FlutterActivity() {
         }
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+    }
+
+    /**
+     * Asks the system again for photo access, so a user who chose "Select
+     * photos" can pick "Allow all". permission_handler cannot do this: it
+     * sees READ_MEDIA_IMAGES as granted in compat mode and does not ask.
+     * Blocks the worker thread until the user answers. True = full access.
+     */
+    private fun requestFullPhotoAccess(): Boolean {
+        if (Build.VERSION.SDK_INT < 34) return !isPartialAccess()
+        val latch = CountDownLatch(1)
+        photoAccessLatch = latch
+        mainHandler.post {
+            try {
+                requestPermissions(
+                    arrayOf(
+                        android.Manifest.permission.READ_MEDIA_IMAGES,
+                        android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+                    ),
+                    photoAccessRequestCode,
+                )
+            } catch (e: Exception) {
+                latch.countDown()
+            }
+        }
+        latch.await(10, TimeUnit.MINUTES)
+        photoAccessLatch = null
+        return !isPartialAccess()
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        if (requestCode == photoAccessRequestCode) {
+            photoAccessLatch?.countDown()
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
     // ---------------------------------------------------------------- delete

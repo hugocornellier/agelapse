@@ -720,6 +720,18 @@ class SharedPhotoStorage {
   /// visible to AgeLapse.
   Future<bool> isPartialAccess() => _isPartialAccess();
 
+  /// Android 14 "Select photos": asks the system again so the user can pick
+  /// "Allow all". True when AgeLapse can now see all photos.
+  Future<bool> requestFullPhotoAccess() async {
+    if (sdkInt < 34) return true;
+    try {
+      return await _channel.invokeMethod<bool>('requestFullPhotoAccess') ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Sets up a new project (no photos yet) in shared or internal mode.
   Future<void> setUpNewProject(
     int projectId, {
