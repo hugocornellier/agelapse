@@ -743,7 +743,7 @@ class GalleryPageState extends State<GalleryPage>
         }
       };
       try {
-        await _showImportPreview(tempPaths);
+        await _showImportPreview(tempPaths, fromGallery: true);
       } finally {
         _afterImportCompleteDialog = null;
         shared.clearMoveSources();
@@ -1268,7 +1268,13 @@ class GalleryPageState extends State<GalleryPage>
 
   /// Shows the import preview dialog, then runs the actual import if confirmed.
   /// All user-initiated import paths should route through this.
-  Future<void> _showImportPreview(List<String> filePaths) async {
+  ///
+  /// [fromGallery] is set by the gallery picker, which already showed the
+  /// Android shared-storage prompts (issue #29) before the photos were read.
+  Future<void> _showImportPreview(
+    List<String> filePaths, {
+    bool fromGallery = false,
+  }) async {
     if (!mounted) return;
     // Keep images and zip archives (zips are extracted on import)
     final validPaths = filePaths
@@ -1287,6 +1293,14 @@ class GalleryPageState extends State<GalleryPage>
       }
       return;
     }
+
+    // Android 10+: imports from Files or a zip are copies; E offers to
+    // store the project in Pictures/AgeLapse first.
+    if (!fromGallery &&
+        !await SharedPhotoFlows.beforeFileImport(context, projectId)) {
+      return;
+    }
+    if (!mounted) return;
 
     // Show preview dialog
     final List<ImportPreviewItem>? result = await showImportPreviewDialog(

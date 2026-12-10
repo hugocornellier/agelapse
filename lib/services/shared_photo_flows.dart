@@ -699,6 +699,23 @@ class SharedPhotoFlows {
     );
   }
 
+  /// Before an import from Files, a zip or a drop: shows E for a non-shared
+  /// project (imports from anywhere are copies). False means the user
+  /// cancelled the import.
+  static Future<bool> beforeFileImport(
+    BuildContext context,
+    int projectId,
+  ) async {
+    if (!_s.isSupported || await _s.isShared(projectId)) return true;
+    if (!context.mounted) return false;
+    final storeNow = await _maybeShowCopyInfo(context, projectId);
+    if (storeNow == null) return false;
+    if (storeNow && context.mounted) {
+      await setShared(context, projectId, true, offerCleanupAfter: false);
+    }
+    return context.mounted;
+  }
+
   /// E. Returns null to cancel, true to store the project in Pictures first,
   /// false to import by copy.
   static Future<bool?> _maybeShowCopyInfo(

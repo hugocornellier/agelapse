@@ -404,7 +404,12 @@ like a capture.
 ## E. Importing into a non-shared project
 
 Android 10+ only. On the first import into a project that is not shared (per
-project, unless hidden globally):
+project, unless hidden globally), from any source: the gallery picker, Files,
+a zip, or a drop. Every import goes through `_showImportPreview` in
+`gallery_page.dart`; the gallery picker shows E in `beforeGalleryImport`
+(before it reads the photos), the others in `beforeFileImport` (before the
+preview). The "shown" flag is per project, so E appears once per project
+whatever the source:
 
 > **Imported photos are copied**
 > AgeLapse keeps its own copy of each photo, which uses extra space. Store this
@@ -415,7 +420,9 @@ project, unless hidden globally):
 > [Store in Pictures] [Continue]
 
 Store in Pictures runs the migration (A) and the import then continues into the
-shared project (so D applies). "Don't show again" sets the global flag.
+shared project (so D applies to gallery picks; files and zip entries are
+copied into the folder like a capture). "Don't show again" sets the global
+flag. Back or tapping outside cancels the import.
 
 ## F. Save to camera roll
 
