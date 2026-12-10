@@ -86,7 +86,8 @@ Per project:
 | `photo_storage_ignored` | JSON list of file names in the shared folder the user chose not to import | `[]` |
 | `import_copy_info_shown` | `true` once E was shown for this project | `false` |
 
-Global: `import_copy_info_hidden` (`true` after "Don't show again" in E).
+Global: `import_copy_info_hidden` (`true` after "Don't show again" in E) and
+`import_move_choice` (`ask`, `move`, `copy`; see G).
 
 The folder name is chosen when shared mode is first turned on and changes only
 on rename. It is kept when the mode is turned off, so leftovers can be found.
@@ -113,6 +114,8 @@ background thread.
 | `moveMedia(id, folder, name)` | `File.renameTo` + scan | `RELATIVE_PATH` + `DISPLAY_NAME` update of that row |
 | `deleteMedia(ids)` | `File.delete` + scan | one `createDeleteRequest` |
 | `freeBytes` | `StatFs` of the primary volume | same |
+| `mediaInfo(ids)` | MediaStore query: `DATE_ADDED`, `DATE_TAKEN`, `RELATIVE_PATH` per id (G3) | same |
+| `viewMedia(path)` | `ACTION_VIEW` on the photo's MediaStore uri (G2) | same |
 
 Why a channel and not the existing plugins: `saver_gallery` cannot return the
 destination path, delete or move; `photo_manager` always shows a consent dialog
@@ -346,28 +349,26 @@ asking for read permission if needed. Same ask-twice rule.
 
 ## D. Importing from the gallery into a shared project
 
-Picked photos have a MediaStore id. After picking, the user sees:
-
-> **Move N photos to Pictures/AgeLapse/<Project>?**
-> They will be moved out of their current album, so there is only one copy.
->
-> [Copy instead] [Move]
+Picked photos have a MediaStore id. Whether they are moved or copied is decided
+by G (the first time with a dialog, later by the remembered choice). Then:
 
 - **Move, API 30+**: one `createWriteRequest` for the batch ("Allow AgeLapse to
-  modify these photos?"). Then the normal import runs. At placement, if the
-  staged bytes are identical (SHA-256) to the original, the original row is
-  moved (`RELATIVE_PATH` to the project folder, `DISPLAY_NAME` to
-  `<timestamp><ext>`), verified at its new path, and the staging copy is
-  deleted. If the bytes differ (the import rotated or converted it) the photo is
-  copied instead and the original is left alone. Moved files stay owned by the
-  app that made them; later changes to them need consent.
-- **Move, API 29**: no system consent exists; the in-app Move button is the
-  consent. The original is moved with `File.renameTo` under legacy storage and
-  both paths are rescanned. Any failure falls back to copy for that photo.
+  modify these photos?"), shown after the AgeLapse dialog of G. Then the normal
+  import runs. At placement, if the staged bytes are identical (SHA-256) to the
+  original, the original row is moved (`RELATIVE_PATH` to the project folder,
+  `DISPLAY_NAME` to `<timestamp><ext>`), verified at its new path, and the
+  staging copy is deleted. If the bytes differ (the import rotated or converted
+  it) the photo is copied instead and the original is left alone. Moved files
+  stay owned by the app that made them; later changes to them need consent.
+- **Move, API 29**: there is no `createWriteRequest`. The AgeLapse dialog of G
+  is the consent. The original is moved with `File.renameTo` under legacy
+  storage and both paths are rescanned. `RecoverableSecurityException` is not
+  used (it would mean one system dialog per photo); any failure falls back to
+  copy for that photo.
 - **Consent denied** (or the dialog fails): the whole batch is imported by copy
   and a message says "Photos were copied because AgeLapse was not allowed to
   move them. Your gallery still has the originals."
-- **Copy instead**: today's import plus `placeNewPhoto`.
+- **Keep a copy**: today's import plus `placeNewPhoto`.
 - A kill after a move but before the database insert leaves a file in the
   project folder that the database does not know. The folder scan finds it and
   offers to import it.
@@ -398,6 +399,95 @@ For a shared project the capture never calls `saveImageToGallery` (it would be
 a second copy in the gallery). The switch in settings is disabled with
 "Not needed: this project's photos are already in Pictures/AgeLapse". The
 global setting itself is unchanged, so other projects keep it.
+
+## G. Telling the user what a move does
+
+### G1. First move-import dialog
+
+Before the first gallery import into a shared project on this install, and
+every later one until a choice is remembered, AgeLapse shows its own dialog
+before any Android consent dialog:
+
+> **Move photos to the AgeLapse album?**
+> AgeLapse moves these photos, it does not delete them. They leave Camera (or
+> the album they are in now) and go to the "AgeLapse" album
+> (Pictures/AgeLapse/<Project>). They stay in your gallery, only in that album,
+> and they stay on your phone if you uninstall AgeLapse.
+>
+> Backup: Google Photos and other backup apps back up the Camera folder. Turn
+> on backup for the AgeLapse folder in your backup app to keep backing these
+> photos up. Photos added in the last 3 days are copied, not moved, so your
+> backup app can still save them.
+>
+> [x] Remember my choice
+> [Keep a copy instead] [Move (saves space)]
+
+- The choice is stored globally as `import_move_choice` (`ask`, `move`,
+  `copy`; default `ask`). "Remember my choice" is ticked by default, so in the
+  usual case the dialog is seen once.
+- Settings, Projects section (Android 10+): "Photos imported from the gallery:
+  Ask each time / Move to the AgeLapse album / Keep a copy". It is global and
+  shown in every project's settings, with a note that it only matters for
+  projects stored in Pictures.
+- After Move, Android 11+ shows its own "Allow AgeLapse to modify N photos?"
+  dialog (D). The AgeLapse dialog comes first so the user knows what that
+  system dialog is for.
+- Back or tap outside cancels the import (nothing happens).
+
+### G2. Snackbar after every move-import
+
+After every import in which at least one photo was moved:
+
+> Moved N photos to the AgeLapse album. [View]
+
+If photos were copied instead (recent photos, bytes changed, consent denied),
+the text adds "M copied". View opens the first moved photo in the system
+photo viewer (`ACTION_VIEW` on its MediaStore uri), where the album is one tap
+away. Android has no public intent that opens a given album in an arbitrary
+gallery app, so a photo is the closest reliable target.
+
+### G3. Backup risk
+
+Google Photos (and most backup apps) back up `DCIM/Camera` by default; other
+device folders, including `Pictures/AgeLapse/<Project>`, are backed up only
+when the user turns them on. A photo moved out of Camera before the backup app
+uploaded it is never backed up.
+
+What Android lets an app see (investigated):
+
+- There is no MediaStore column, intent or public API that says whether a
+  photo has been backed up. Google Photos keeps that state in its own private
+  database. `IS_FAVORITE`, `IS_TRASHED`, `GENERATION_ADDED` and
+  `GENERATION_MODIFIED` say nothing about backup.
+- Usable signals: `DATE_ADDED` (when MediaStore first saw the file, seconds),
+  `DATE_TAKEN`, `RELATIVE_PATH` (Camera, Screenshots, Download, app folders)
+  and `OWNER_PACKAGE_NAME`. Backup apps usually upload within minutes on Wi-Fi,
+  but can wait for Wi-Fi or charging, or be paused, for a day or more.
+
+Rule (pure function, unit tested): a picked photo whose `DATE_ADDED` is less
+than 3 days (`kRecentPhotoBackupWindow`) before now is **copied, never moved**,
+whatever folder it is in (backup can be on for any device folder). Older
+photos follow the user's choice. If `DATE_ADDED` cannot be read, the photo is
+treated as recent (copied). The copy is not wasted space forever: once the
+original is older than the window, C2 can remove the gallery original.
+
+The same window applies to C2: a gallery duplicate added in the last 3 days is
+not offered for deletion.
+
+### G4. Duplicate cleanup wording
+
+C2 uses the same plain words:
+
+> **Free X GB?**
+> N photos in this project are also in your gallery, so they are stored twice.
+> AgeLapse keeps its copy in the "AgeLapse" album (Pictures/AgeLapse/<Project>)
+> and deletes the other copy (in Camera or another album). Each photo stays in
+> your gallery once, and stays on your phone if you uninstall AgeLapse.
+> Android will ask you to allow the deletion. Photos added in the last 3 days
+> are skipped so your backup app can save them. If you use a backup app, turn
+> on backup for the AgeLapse folder.
+>
+> [Not now] [Free X GB]
 
 ## Uninstall, reinstall, clear data
 
