@@ -381,6 +381,11 @@ by G (the first time with a dialog, later by the remembered choice). Then:
   and a message says "Photos were copied because AgeLapse was not allowed to
   move them. Your gallery still has the originals."
 - **Keep a copy**: today's import plus `placeNewPhoto`.
+- **Picked from Pictures/AgeLapse** (`RELATIVE_PATH` under
+  `Pictures/AgeLapse/`, for example another project's folder): always copied,
+  never moved, so an import cannot take a photo out of the project that holds
+  it (`planImport`, unit tested). Such photos are counted in the G2 "copied"
+  number and need no write consent.
 - A kill after a move but before the database insert leaves a file in the
   project folder that the database does not know. The folder scan finds it and
   offers to import it.
@@ -542,7 +547,8 @@ minute), the shared folder is listed once and compared with the database
 already handles a missing or unreadable file.
 
 - **Deleted in the gallery, or by Google Photos "Free up space"**: listed as
-  missing. The gallery keeps showing the internal thumbnail; the full photo
+  missing. "Remove" puts each row in the trash and then deletes it for good
+  (`permanentlyDeleteImage` only removes trashed rows). The gallery keeps showing the internal thumbnail; the full photo
   shows the existing "could not load" state; stabilization skips it. A dialog
   offers "Remove N missing photos from the project" or "Keep". The text names
   Google Photos Free up space as a likely cause. On API 34 partial access,
@@ -558,6 +564,10 @@ already handles a missing or unreadable file.
   The timestamp comes from a `<timestamp><ext>` name when there is one,
   otherwise from EXIF as for any import. Declined names, and names whose
   consent was refused, go into `photo_storage_ignored`.
+- **Renamed in another app**: seen as one missing and one added photo. Remove
+  then Add brings it back under a `<timestamp><ext>` name (checked on API 34).
+  If the user keeps the missing entry, the new name is a fingerprint duplicate
+  of it and is skipped, then ignored.
 - "Keep" in the missing-photos dialog also adds the names to
   `photo_storage_ignored`, so the same photos are not reported again.
 - The scan is skipped while an import or other `UserDataJobs` job runs (the
