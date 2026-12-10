@@ -223,7 +223,16 @@ stay in Pictures and the result says so; the project still works (the resolver
 prefers the target location).
 
 When every photo is processed the mode is set to the target and the journal is
-deleted. Photos that failed stay where they were and are still found; the
+deleted. After a move back into the app (and after a rename, for the old
+folder) `removeFolderIfEmpty` deletes `Pictures/AgeLapse/<folder>` when it holds
+no file at all, then `Pictures/AgeLapse` itself on the same condition, so no
+empty album is left in the gallery. The check is the directory removal itself
+(`File.delete` is `rmdir`, which fails on a directory with any entry, including
+files of other apps that AgeLapse cannot see on Android 11+ and hidden files),
+so a folder with anything left in it (a declined deletion, a user's own file)
+stays. The folder name stays in the settings, so turning shared mode on again
+reuses it. A project delete with "Delete photos" does the same after deleting
+the files. Photos that failed stay where they were and are still found; the
 result dialog lists them with a Retry (the migration is idempotent).
 If every photo failed and none was moved (counting photos an earlier, resumed
 run already moved), the mode is NOT changed: the journal is deleted and the

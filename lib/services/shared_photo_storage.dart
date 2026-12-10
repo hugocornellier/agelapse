@@ -503,6 +503,23 @@ class SharedPhotoStorage {
     }
   }
 
+  /// Removes `Pictures/AgeLapse/<folder>` and then `Pictures/AgeLapse`, each
+  /// only if it holds no file at all (files of other apps included: the
+  /// directory removal itself fails otherwise). Returns true when the
+  /// project folder was removed.
+  Future<bool> removeFolderIfEmpty(String folder) async {
+    if (!isSupported || folder.isEmpty) return false;
+    try {
+      return await _channel.invokeMethod<bool>('removeEmptyFolder', {
+            'folder': folder,
+          }) ??
+          false;
+    } catch (e) {
+      LogService.instance.log('[SharedPhotos] removeEmptyFolder failed: $e');
+      return false;
+    }
+  }
+
   static String mimeFor(String name) {
     switch (p.extension(name).toLowerCase()) {
       case '.jpg':
@@ -974,6 +991,7 @@ class SharedPhotoStorage {
     final dir = sharedDirFor(folder);
     final files = await listFolder(folder);
     await deleteShared([for (final f in files) p.join(dir, f.name)]);
+    await removeFolderIfEmpty(folder);
     forget(projectId);
   }
 
@@ -1311,9 +1329,14 @@ class SharedPhotoStorage {
           PhotoStorageMode.internal.value,
           projectId,
         );
+        // An empty album left in the gallery serves no one. The folder name
+        // stays in the settings, so turning shared mode on again reuses it.
+        await removeFolderIfEmpty(h.folder);
         break;
       case MigrationDirection.move:
         await _set(SharedPhotoKeys.folder, h.folder, projectId);
+        final from = h.fromFolder;
+        if (from != null) await removeFolderIfEmpty(from);
         break;
     }
     // Sizes of what is now in the folder, for edit detection.

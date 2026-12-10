@@ -107,6 +107,7 @@ class MainActivity : FlutterActivity() {
             true
         }
         "freeBytes" -> StatFs(Environment.getExternalStorageDirectory().path).availableBytes
+        "removeEmptyFolder" -> removeEmptyFolder(call.argument<String>("folder")!!)
         else -> throw IllegalArgumentException("unknown method ${call.method}")
     }
 
@@ -787,6 +788,30 @@ class MainActivity : FlutterActivity() {
             }
         }
         return gone
+    }
+
+    // ---------------------------------------------------------------- folders
+
+    /**
+     * Removes Pictures/AgeLapse/[folder], then Pictures/AgeLapse itself, each
+     * only when it holds no file at all. The check is the directory removal
+     * itself: rmdir fails on a directory with any entry, including files of
+     * other apps this app cannot see on API 30+ and hidden files, so nothing
+     * but an empty directory can go. Returns true when [folder] was removed.
+     */
+    private fun removeEmptyFolder(folder: String): Boolean {
+        val root = File(picturesRoot(), "AgeLapse")
+        var removed = false
+        if (folder.isNotEmpty() && !folder.contains('/') && folder != "." && folder != "..") {
+            val dir = File(root, folder)
+            if (dir.isDirectory && dir.list()?.isEmpty() == true) {
+                removed = runCatching { dir.delete() }.getOrDefault(false)
+            }
+        }
+        if (root.isDirectory && root.list()?.isEmpty() == true) {
+            runCatching { root.delete() }
+        }
+        return removed
     }
 
     // ---------------------------------------------------------------- scan
