@@ -11,7 +11,9 @@ import '../styles/styles.dart';
 /// [primaryActionLabel]: Optional label for a prominent primary action button
 /// [onPrimaryAction]: Callback when primary action is tapped (dialog auto-closes)
 /// [dismissLabel]: Label for the dismiss button (defaults to "Got it", or "Close" if primary action exists)
-void showStyledInfoDialog(
+///
+/// The returned future completes when the dialog closes.
+Future<void> showStyledInfoDialog(
   BuildContext context,
   String content, {
   String? title,
@@ -28,7 +30,7 @@ void showStyledInfoDialog(
   final effectiveDismissLabel =
       dismissLabel ?? (hasPrimaryAction ? "Close" : "Got it");
 
-  showDialog(
+  return showDialog<void>(
     context: context,
     builder: (context) {
       return Dialog(

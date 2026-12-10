@@ -160,6 +160,7 @@ class GalleryPageState extends State<GalleryPage>
   late int projectId;
   late String projectIdStr;
   bool importingDialogActive = false;
+  VoidCallback? _afterImportCompleteDialog;
   VoidCallback? closeImportingDialog;
   int photosImported = 0, successfullyImported = 0;
   int gridAxisCount = int.parse(DB.defaultValues['gridAxisCount']!);
@@ -734,12 +735,17 @@ class GalleryPageState extends State<GalleryPage>
 
       if (tempPaths.isEmpty) return;
 
-      try {
-        await _showImportPreview(tempPaths);
+      // G2 runs once the "Import Complete" dialog closes, so its snackbar
+      // is not hidden behind that dialog.
+      _afterImportCompleteDialog = () {
         if (mounted && successfullyImported > 0) {
           SharedPhotoFlows.afterGalleryImport(context, prep);
         }
+      };
+      try {
+        await _showImportPreview(tempPaths);
       } finally {
+        _afterImportCompleteDialog = null;
         shared.clearMoveSources();
         // Clean up temp files after import or cancel
         for (final tempPath in tempPaths) {
@@ -1358,6 +1364,8 @@ class GalleryPageState extends State<GalleryPage>
     if (importingDialogActive) {
       closeImportingDialog!();
     }
+    final after = _afterImportCompleteDialog;
+    _afterImportCompleteDialog = null;
     showStyledInfoDialog(
       context,
       'Imported: $imported\nSkipped (already imported): $skipped',
@@ -1366,7 +1374,7 @@ class GalleryPageState extends State<GalleryPage>
       iconColor: AppColors.success,
       primaryActionLabel: 'View Stabilized',
       onPrimaryAction: () => _tabController.animateTo(0),
-    );
+    ).then((_) => after?.call());
   }
 
   /// Shared completion steps for all import flows (file picker, drop zone,
