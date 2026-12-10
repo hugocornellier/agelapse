@@ -749,3 +749,35 @@ class TrashQueue {
     return out;
   }
 }
+
+// ------------------------------------------------------------ project delete
+
+/// Files to delete from a project's shared folder when the project is
+/// deleted with "Delete photos": only names the project knows ([dbNames]:
+/// its photo rows, trash included; [recordedNames]: files AgeLapse recorded
+/// a size or owner for), and only those still in the folder. Anything else
+/// in the folder (a file the user put there) stays.
+List<String> projectFilesToDelete({
+  required Iterable<String> inFolder,
+  required Set<String> dbNames,
+  required Set<String> recordedNames,
+}) => [
+  for (final n in inFolder)
+    if (dbNames.contains(n) || recordedNames.contains(n)) n,
+]..sort();
+
+/// Delete-photos dialog body for a project delete. [others] is the number
+/// of files in the folder that are not the project's; they stay, and so
+/// does the folder.
+String deleteSharedPhotosBody(int others) {
+  const base =
+      "This project's photos are in your gallery, in the AgeLapse album. "
+      'Keep them to have them in your gallery, and to use them again if '
+      'you make a project with the same name.';
+  if (others <= 0) return base;
+  final what = others == 1
+      ? '1 other file in the folder is not part of this project'
+      : '$others other files in the folder are not part of this project';
+  final stays = others == 1 ? 'It stays' : 'They stay';
+  return '$base\n\n$what. $stays either way, and so does the folder.';
+}

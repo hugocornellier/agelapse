@@ -1163,9 +1163,14 @@ class SharedPhotoFlows {
     int projectId,
   ) async {
     if (!_s.isSupported) return null;
-    final count = await _s.sharedFileCount(projectId);
+    final files = await _s.sharedProjectFiles(projectId);
     final folder = await _s.folderOf(projectId);
-    if (count == 0 || !context.mounted) return null;
-    return showDeleteSharedPhotosDialog(context, count: count, folder: folder);
+    if (files.mine.isEmpty || !context.mounted) return null;
+    return showDeleteSharedPhotosDialog(
+      context,
+      count: files.mine.length,
+      others: files.others,
+      folder: folder,
+    );
   }
 }

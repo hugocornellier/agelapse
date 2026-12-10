@@ -111,4 +111,46 @@ void main() {
       expect(find.text('Adding photos'), findsNothing);
     });
   });
+
+  group('showDeleteSharedPhotosDialog', () {
+    testWidgets('says the other files in the folder stay', (tester) async {
+      bool? delete;
+      await _pump(tester, (context) async {
+        delete = await showDeleteSharedPhotosDialog(
+          context,
+          count: 4,
+          others: 2,
+          folder: 'Mia',
+        );
+      });
+      await tester.pumpAndSettle();
+      expect(find.textContaining("this project's 4 photos"), findsOneWidget);
+      expect(
+        find.textContaining(
+          '2 other files in the folder are not part of this project',
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Delete photos'));
+      await tester.pumpAndSettle();
+      expect(delete, isTrue);
+    });
+
+    testWidgets('without other files, nothing about them', (tester) async {
+      bool? delete;
+      await _pump(tester, (context) async {
+        delete = await showDeleteSharedPhotosDialog(
+          context,
+          count: 1,
+          folder: 'Mia',
+        );
+      });
+      await tester.pumpAndSettle();
+      expect(find.textContaining("this project's photo "), findsOneWidget);
+      expect(find.textContaining('not part of this project'), findsNothing);
+      await tester.tap(find.text('Keep photos'));
+      await tester.pumpAndSettle();
+      expect(delete, isFalse);
+    });
+  });
 }

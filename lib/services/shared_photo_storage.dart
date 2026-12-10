@@ -1140,22 +1140,49 @@ class SharedPhotoStorage {
     await _writeSizes(projectId, sizes);
   }
 
-  /// Number of files in the project's shared folder.
-  Future<int> sharedFileCount(int projectId) async {
-    if (!isSupported) return 0;
+  /// The project's own files in its shared folder (what "Delete photos"
+  /// removes) and the number of other files there, which stay.
+  Future<({List<String> mine, int others})> sharedProjectFiles(
+    int projectId,
+  ) async {
+    if (!isSupported) return (mine: const <String>[], others: 0);
     final folder = await folderOf(projectId);
-    if (folder.isEmpty) return 0;
-    return (await listFolder(folder)).length;
+    if (folder.isEmpty) return (mine: const <String>[], others: 0);
+    final s = await _state(projectId);
+    final files = await listFolder(folder);
+    final rows = await DB.instance.getAllPhotoFilesIncludingDeleted(projectId);
+    final mine = projectFilesToDelete(
+      inFolder: [for (final f in files) f.name],
+      dbNames: {for (final r in rows) '${r['timestamp']}${r['fileExtension']}'},
+      recordedNames: {
+        ...(await _readSizes(projectId)).keys,
+        ...ownershipConfirmed(s.sharedOwned),
+      },
+    );
+    return (mine: mine, others: files.length - mine.length);
   }
 
-  /// Deletes every file of the project's shared folder (project delete with
-  /// "Delete photos" chosen). One consent dialog for non-owned files.
+  /// Number of the project's own files in its shared folder.
+  Future<int> sharedFileCount(int projectId) async =>
+      (await sharedProjectFiles(projectId)).mine.length;
+
+  /// Deletes the project's own files from its shared folder (project delete
+  /// with "Delete photos" chosen): the names it has photo rows for, trash
+  /// included, or recorded a size or ownership for. Any other file (one
+  /// the user put there) stays, and then so does the folder. One consent
+  /// dialog for non-owned files.
   Future<void> deleteSharedFolder(int projectId) async {
     final folder = await folderOf(projectId);
     if (folder.isEmpty) return;
     final dir = sharedDirFor(folder);
-    final files = await listFolder(folder);
-    await deleteShared([for (final f in files) p.join(dir, f.name)]);
+    final files = await sharedProjectFiles(projectId);
+    if (files.others > 0) {
+      LogService.instance.log(
+        '[SharedPhotos] project delete keeps ${files.others} other file(s) '
+        'in $folder',
+      );
+    }
+    await deleteShared([for (final n in files.mine) p.join(dir, n)]);
     await removeFolderIfEmpty(folder);
     forget(projectId);
   }

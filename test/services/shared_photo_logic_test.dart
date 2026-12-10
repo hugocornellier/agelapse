@@ -773,4 +773,54 @@ void main() {
       expect(q.drain(), hasLength(1));
     });
   });
+
+  group('projectFilesToDelete', () {
+    test('only names the project knows, the user\'s own files stay', () {
+      expect(
+        projectFilesToDelete(
+          inFolder: [
+            '1700000000000.jpg',
+            '1700000001000.jpg',
+            'IMG_2024.jpg',
+            'holiday.png',
+            '1700000002000.jpg',
+          ],
+          dbNames: {'1700000000000.jpg', '1700000009000.jpg'},
+          recordedNames: {'1700000002000.jpg'},
+        ),
+        ['1700000000000.jpg', '1700000002000.jpg'],
+      );
+    });
+
+    test('a project name that is no longer in the folder is skipped', () {
+      expect(
+        projectFilesToDelete(
+          inFolder: const [],
+          dbNames: {'1700000000000.jpg'},
+          recordedNames: const {},
+        ),
+        isEmpty,
+      );
+    });
+  });
+
+  group('deleteSharedPhotosBody', () {
+    test('no other files: no extra sentence', () {
+      expect(deleteSharedPhotosBody(0), isNot(contains('stays')));
+    });
+
+    test('other files are named and said to stay', () {
+      expect(
+        deleteSharedPhotosBody(1),
+        contains('1 other file in the folder is not part of this project'),
+      );
+      expect(
+        deleteSharedPhotosBody(3),
+        contains(
+          '3 other files in the folder are not part of this project. '
+          'They stay either way, and so does the folder.',
+        ),
+      );
+    });
+  });
 }
