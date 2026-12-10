@@ -196,8 +196,16 @@ class _SharedChoiceDialogState extends State<_SharedChoiceDialog> {
   }
 }
 
+/// Default note of [runWithProgressDialog] (a migration).
+const String kMoveProgressNote =
+    'Keep AgeLapse open. If it is closed, the move continues the next time '
+    'you open this project.';
+
 /// Shows a modal progress dialog while [job] runs. [job] gets a progress
-/// callback and a cancel check; the dialog closes when it ends.
+/// callback and a cancel check. The dialog stays up at least [minVisible]
+/// (a short job, such as resuming a move that was nearly done, would
+/// otherwise flash past unreadably): when the job ends sooner it shows a
+/// full bar and [doneLabel] for the rest of that time.
 Future<T> runWithProgressDialog<T>(
   BuildContext context, {
   required String title,
@@ -207,10 +215,17 @@ Future<T> runWithProgressDialog<T>(
   )
   job,
   bool cancellable = true,
+  String note = kMoveProgressNote,
+  String cancellingLabel = 'Putting photos back...',
+  String doneLabel = 'Done',
+  Duration minVisible = const Duration(milliseconds: 2000),
 }) async {
   final progress = ValueNotifier<(int, int)>((0, 0));
   var cancelled = false;
   final cancelNotifier = ValueNotifier<bool>(false);
+  final finished = ValueNotifier<bool>(false);
+  var minElapsed = false;
+  final minTimer = Future<void>.delayed(minVisible, () => minElapsed = true);
   final navigator = Navigator.of(context, rootNavigator: true);
   var open = true;
   unawaited(
@@ -229,10 +244,11 @@ Future<T> runWithProgressDialog<T>(
               color: AppColors.surface,
               borderRadius: BorderRadius.circular(16),
             ),
-            child: ValueListenableBuilder<(int, int)>(
-              valueListenable: progress,
-              builder: (context, v, _) {
-                final (done, total) = v;
+            child: ListenableBuilder(
+              listenable: Listenable.merge([progress, finished]),
+              builder: (context, _) {
+                final (done, total) = progress.value;
+                final isDone = finished.value;
                 return Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -248,26 +264,30 @@ Future<T> runWithProgressDialog<T>(
                     ),
                     const SizedBox(height: 16),
                     LinearProgressIndicator(
-                      value: total > 0 ? done / total : null,
+                      value: isDone ? 1 : (total > 0 ? done / total : null),
                       color: AppColors.settingsAccent,
                     ),
                     const SizedBox(height: 10),
                     Text(
-                      total > 0 ? 'Photo $done of $total' : 'Preparing...',
+                      isDone
+                          ? doneLabel
+                          : total > 0
+                          ? 'Photo $done of $total'
+                          : 'Preparing...',
+                      key: const Key('shared_progress_status'),
                       textAlign: TextAlign.center,
                       style: TextStyle(color: AppColors.textSecondary),
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Keep AgeLapse open. If it is closed, the move '
-                      'continues the next time you open this project.',
+                      note,
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: AppColors.textSecondary,
                         fontSize: AppTypography.sm,
                       ),
                     ),
-                    if (cancellable) ...[
+                    if (cancellable && !isDone) ...[
                       const SizedBox(height: 12),
                       ValueListenableBuilder<bool>(
                         valueListenable: cancelNotifier,
@@ -278,7 +298,7 @@ Future<T> runWithProgressDialog<T>(
                                   cancelled = true;
                                   cancelNotifier.value = true;
                                 },
-                          child: Text(c ? 'Putting photos back...' : 'Cancel'),
+                          child: Text(c ? cancellingLabel : 'Cancel'),
                         ),
                       ),
                     ],
@@ -292,11 +312,20 @@ Future<T> runWithProgressDialog<T>(
     ).then((_) => open = false),
   );
   try {
-    return await job((d, t) => progress.value = (d, t), () => cancelled);
+    final result = await job(
+      (d, t) => progress.value = (d, t),
+      () => cancelled,
+    );
+    if (open && !minElapsed) {
+      finished.value = true;
+      await minTimer;
+    }
+    return result;
   } finally {
     if (open && navigator.mounted) navigator.pop();
     progress.dispose();
     cancelNotifier.dispose();
+    finished.dispose();
   }
 }
 
