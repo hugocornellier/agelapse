@@ -245,9 +245,11 @@ class SharedPhotoStorage {
   Future<_ProjectState> _state(int projectId) {
     final s = _states[projectId];
     if (s != null) return Future.value(s);
-    return _loading[projectId] ??= _load(
-      projectId,
-    ).whenComplete(() => _loading.remove(projectId));
+    // The callback must not return the removed future: whenComplete would
+    // then wait for itself and never complete.
+    return _loading[projectId] ??= _load(projectId).whenComplete(() {
+      _loading.remove(projectId);
+    });
   }
 
   Future<_ProjectState> _load(int projectId) async {
