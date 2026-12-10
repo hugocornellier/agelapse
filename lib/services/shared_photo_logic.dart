@@ -706,3 +706,16 @@ bool moveNeedsReadAccess({
   if (!usesMediaStore) return true;
   return notConfirmedOwned(sharedNames, owners).isNotEmpty;
 }
+// ------------------------------------------------------------ trash consent
+
+/// After the trash consent dialog for not-owned gallery files, whatever the
+/// dialog reported: the shared file decides. [stillThere] is true when the
+/// shared file still exists. A file still in Pictures keeps the photo there
+/// and the internal copy goes; a file that is gone (even approved late, after
+/// the dialog result was lost) keeps the internal copy, which is then the
+/// only one. Never both copies gone.
+enum TrashFlushDecision { keepInternal, dropInternal }
+
+TrashFlushDecision decideTrashFlush({required bool stillThere}) => stillThere
+    ? TrashFlushDecision.dropInternal
+    : TrashFlushDecision.keepInternal;

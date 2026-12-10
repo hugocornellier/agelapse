@@ -719,4 +719,36 @@ void main() {
       );
     });
   });
+
+  group('decideTrashFlush', () {
+    test('declined: the shared file stays, the internal copy goes', () {
+      expect(
+        decideTrashFlush(stillThere: true),
+        TrashFlushDecision.dropInternal,
+      );
+    });
+
+    test('approved: the internal copy is the only one and stays', () {
+      expect(
+        decideTrashFlush(stillThere: false),
+        TrashFlushDecision.keepInternal,
+      );
+    });
+
+    test(
+      'approved late, after the dialog reported a failure: the file decides, '
+      'so the internal copy stays',
+      () {
+        // The old code dropped the internal copy on a reported failure; the
+        // system then carried out the late approval and both were gone.
+        const reportedDeleted = false;
+        const stillThereAfterLateApproval = false;
+        expect(reportedDeleted, isFalse);
+        expect(
+          decideTrashFlush(stillThere: stillThereAfterLateApproval),
+          TrashFlushDecision.keepInternal,
+        );
+      },
+    );
+  });
 }

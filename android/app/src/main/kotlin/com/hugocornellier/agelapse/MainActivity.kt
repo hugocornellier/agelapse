@@ -35,30 +35,78 @@ import java.util.concurrent.TimeUnit
  * API 30+ writes through MediaStore so the app owns every file it creates.
  * API 28 and 29 use plain files (legacy storage, the app holds the storage
  * permission) and tell the media scanner about every change.
- * All work runs on one background thread, so calls are serialized.
+ *
+ * Calls run on background threads: one for calls that may show a system
+ * dialog (consent, photo access) and wait for the user, one for everything
+ * else, so an open dialog never holds up unrelated calls. Each thread runs
+ * its calls in order. The threads and the dialog state live in the
+ * companion object: when Android recreates the activity while a dialog is
+ * open, the result reaches the new instance and still wakes the waiting
+ * call. There is no time limit on a dialog; the caller checks the files
+ * afterwards in any case.
  */
 class MainActivity : FlutterActivity() {
     private val channelName = "com.hugocornellier.agelapse/shared_photos"
-    private val worker = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val consentRequestCode = 7301
-    private val photoAccessRequestCode = 7302
 
-    @Volatile private var consentLatch: CountDownLatch? = null
-    @Volatile private var consentGranted = false
-    @Volatile private var photoAccessLatch: CountDownLatch? = null
+    companion object {
+        private const val consentRequestCode = 7301
+        private const val photoAccessRequestCode = 7302
+
+        private val worker = Executors.newSingleThreadExecutor()
+        private val dialogWorker = Executors.newSingleThreadExecutor()
+
+        /** The live instance, for starting dialogs from a background call. */
+        @Volatile private var current: MainActivity? = null
+
+        @Volatile private var consentLatch: CountDownLatch? = null
+        @Volatile private var consentGranted = false
+        @Volatile private var photoAccessLatch: CountDownLatch? = null
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        current = this
+        super.onCreate(savedInstanceState)
+    }
+
+    override fun onResume() {
+        current = this
+        super.onResume()
+    }
+
+    override fun onDestroy() {
+        if (current === this) current = null
+        // Leaving for good (not a recreation): no result will come, so wake
+        // the waiting call. A recreated instance gets the result instead.
+        if (isFinishing) {
+            consentLatch?.countDown()
+            photoAccessLatch?.countDown()
+        }
+        super.onDestroy()
+    }
+
+    /** Calls that can open a system dialog and wait for the user. */
+    private fun mayShowDialog(call: MethodCall): Boolean = when (call.method) {
+        "delete", "moveToFolder" -> call.argument<Boolean>("consent") ?: true
+        "rename", "requestWrite", "requestWritePaths", "deleteMedia",
+        "requestFullPhotoAccess" -> true
+        else -> false
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
-                worker.execute {
+                val executor = if (mayShowDialog(call)) dialogWorker else worker
+                executor.execute {
                     try {
                         val value = handle(call)
-                        mainHandler.post { result.success(value) }
+                        mainHandler.post { runCatching { result.success(value) } }
                     } catch (e: Exception) {
                         mainHandler.post {
-                            result.error("shared_photos", e.message ?: e.toString(), null)
+                            runCatching {
+                                result.error("shared_photos", e.message ?: e.toString(), null)
+                            }
                         }
                     }
                 }
@@ -316,21 +364,30 @@ class MainActivity : FlutterActivity() {
 
     /**
      * Shows the system dialog that lets the user approve changing or deleting
-     * files this install does not own (after a reinstall or "clear data").
-     * Blocks the worker thread until the user answers.
+     * files this install does not own (photos moved in from the gallery, any
+     * file after a reinstall). Blocks the dialog thread, never the main
+     * worker, until the user answers, with no time limit. The answer is only
+     * a hint: callers decide from the files themselves afterwards.
      */
     private fun askConsent(intent: PendingIntent): Boolean {
         val latch = CountDownLatch(1)
         consentLatch = latch
         consentGranted = false
         mainHandler.post {
+            val activity = current
             try {
-                startIntentSenderForResult(intent.intentSender, consentRequestCode, null, 0, 0, 0)
+                if (activity == null || activity.isFinishing) {
+                    latch.countDown()
+                } else {
+                    activity.startIntentSenderForResult(
+                        intent.intentSender, consentRequestCode, null, 0, 0, 0,
+                    )
+                }
             } catch (e: Exception) {
                 latch.countDown()
             }
         }
-        latch.await(10, TimeUnit.MINUTES)
+        latch.await()
         consentLatch = null
         return consentGranted
     }
@@ -350,26 +407,31 @@ class MainActivity : FlutterActivity() {
      * Asks the system again for photo access, so a user who chose "Select
      * photos" can pick "Allow all". permission_handler cannot do this: it
      * sees READ_MEDIA_IMAGES as granted in compat mode and does not ask.
-     * Blocks the worker thread until the user answers. True = full access.
+     * Blocks the dialog thread until the user answers. True = full access.
      */
     private fun requestFullPhotoAccess(): Boolean {
         if (Build.VERSION.SDK_INT < 34) return !isPartialAccess()
         val latch = CountDownLatch(1)
         photoAccessLatch = latch
         mainHandler.post {
+            val activity = current
             try {
-                requestPermissions(
-                    arrayOf(
-                        android.Manifest.permission.READ_MEDIA_IMAGES,
-                        android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
-                    ),
-                    photoAccessRequestCode,
-                )
+                if (activity == null || activity.isFinishing) {
+                    latch.countDown()
+                } else {
+                    activity.requestPermissions(
+                        arrayOf(
+                            android.Manifest.permission.READ_MEDIA_IMAGES,
+                            android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+                        ),
+                        photoAccessRequestCode,
+                    )
+                }
             } catch (e: Exception) {
                 latch.countDown()
             }
         }
-        latch.await(10, TimeUnit.MINUTES)
+        latch.await()
         photoAccessLatch = null
         return !isPartialAccess()
     }
@@ -440,11 +502,20 @@ class MainActivity : FlutterActivity() {
             }
         }
         if (needConsent.isNotEmpty()) {
-            val ok = consent && askConsent(
-                MediaStore.createDeleteRequest(contentResolver, needConsent.values.toList()),
-            )
+            // Without consent nothing was asked and every file is still
+            // there. After the dialog, what is left decides, not the answer.
+            val asked = consent
+            if (asked) {
+                askConsent(
+                    MediaStore.createDeleteRequest(contentResolver, needConsent.values.toList()),
+                )
+            }
             for (p in needConsent.keys) {
-                if (ok && !File(p).exists()) deleted.add(p) else failed.add(p)
+                if (asked && idForPath(p) == null && !File(p).exists()) {
+                    deleted.add(p)
+                } else {
+                    failed.add(p)
+                }
             }
         }
         return mapOf("deleted" to deleted, "failed" to failed, "unseen" to unseen)
@@ -920,12 +991,11 @@ class MainActivity : FlutterActivity() {
         }
         scan(scanList)
         if (needConsent.isNotEmpty() && useMediaStore()) {
-            val ok = askConsent(
+            askConsent(
                 MediaStore.createDeleteRequest(contentResolver, needConsent.values.toList()),
             )
-            if (ok) {
-                for (id in needConsent.keys) if (pathForId(id) == null) gone.add(id)
-            }
+            // Decided by what is left, not by the answer alone.
+            for (id in needConsent.keys) if (pathForId(id) == null) gone.add(id)
         }
         return gone
     }

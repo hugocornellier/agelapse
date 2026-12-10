@@ -1037,6 +1037,12 @@ class SharedPhotoStorage {
   /// Removes, with one consent dialog, the gallery files of photos just put
   /// in the trash that AgeLapse does not own. Declined ones stay in Pictures
   /// and their extra internal copy is dropped.
+  ///
+  /// What the dialog reported is not trusted: an approval can land after
+  /// the result was lost (activity recreated, app in the background), and
+  /// then the system deletes the file anyway. So each shared file is checked
+  /// after the dialog, and the internal copy is dropped only while the
+  /// shared file is still there.
   Future<void> flushTrashMoves(int projectId) async {
     _trashFlushTimer?.cancel();
     if (_pendingTrashDeletes.isEmpty) return;
@@ -1045,12 +1051,25 @@ class SharedPhotoStorage {
     final r = await deleteShared(paths, consent: true);
     for (final path in paths) {
       final internal = _pendingTrashInternal.remove(path);
-      if (r.deleted.contains(path)) {
-        _noteInternal(projectId, p.basename(path));
-      } else if (internal != null) {
-        try {
-          await File(internal).delete();
-        } catch (_) {}
+      final stillThere = await File(path).exists();
+      if (!stillThere != r.deleted.contains(path)) {
+        LogService.instance.log(
+          '[SharedPhotos] trash consent reported '
+          '${r.deleted.contains(path) ? 'deleted' : 'failed'} but the file '
+          'is ${stillThere ? 'still there' : 'gone'}: $path',
+        );
+      }
+      switch (decideTrashFlush(stillThere: stillThere)) {
+        case TrashFlushDecision.keepInternal:
+          _noteInternal(projectId, p.basename(path));
+          break;
+        case TrashFlushDecision.dropInternal:
+          if (internal != null) {
+            try {
+              await File(internal).delete();
+            } catch (_) {}
+          }
+          break;
       }
     }
   }
