@@ -653,6 +653,26 @@ void main() {
       },
     );
 
+    test('F3: in the background no dialog, asked again on return', () async {
+      final (id, shared, internal) = await foreignPhoto('F4h');
+      await storage.onSoftDeleted(id, shared);
+      // The user pressed Home before the dialog came up.
+      native.consent = Consent.notAsked;
+      await storage.flushTrashMoves();
+      expect(native.consentDialogs, 0);
+      expect(File(shared).existsSync(), isTrue);
+      expect(File(internal).existsSync(), isTrue);
+      // Back in the app: the dialog comes up now.
+      native.consent = Consent.approve;
+      await storage.retryTrashMoves();
+      expect(native.consentDialogs, 1);
+      expect(File(shared).existsSync(), isFalse);
+      expect(File(internal).readAsStringSync(), 'photo 1700000040000');
+      // Nothing left to ask.
+      await storage.retryTrashMoves();
+      expect(native.consentDialogs, 1);
+    });
+
     test('a trashed photo kept in the app is not "left behind"', () async {
       final (id, shared, _) = await foreignPhoto('F4g');
       await storage.onSoftDeleted(id, shared);

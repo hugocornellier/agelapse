@@ -649,12 +649,14 @@ class SharedPhotoStorage {
   }
 
   /// Deletes shared files. Without [consent] no system dialog is shown and
-  /// files this install does not own are returned as failed.
-  Future<({List<String> deleted, List<String> failed})> deleteShared(
-    List<String> paths, {
-    bool consent = true,
-  }) async {
-    if (paths.isEmpty) return (deleted: <String>[], failed: <String>[]);
+  /// files this install does not own are returned as failed. `notAsked` is
+  /// true when a dialog was needed but not shown because the app was not in
+  /// the foreground (those files are in `failed`).
+  Future<({List<String> deleted, List<String> failed, bool notAsked})>
+  deleteShared(List<String> paths, {bool consent = true}) async {
+    if (paths.isEmpty) {
+      return (deleted: <String>[], failed: <String>[], notAsked: false);
+    }
     try {
       final r = await _channel.invokeMapMethod<String, dynamic>('delete', {
         'paths': paths,
@@ -671,10 +673,14 @@ class SharedPhotoStorage {
           failed.add(path);
         }
       }
-      return (deleted: deleted, failed: failed);
+      return (
+        deleted: deleted,
+        failed: failed,
+        notAsked: r?['notAsked'] == true,
+      );
     } catch (e) {
       LogService.instance.log('[SharedPhotos] delete failed: $e');
-      return (deleted: <String>[], failed: paths);
+      return (deleted: <String>[], failed: paths, notAsked: false);
     }
   }
 
@@ -1204,6 +1210,12 @@ class SharedPhotoStorage {
       final name = p.basename(path);
       final stillThere = await File(path).exists();
       final internalExists = await File(e.internal).exists();
+      if (r.notAsked && stillThere) {
+        // The app was in the background: no dialog came up. Asked again
+        // when the app comes back ([retryTrashMoves]).
+        _trashQueue.add(path, projectId: e.projectId, internal: e.internal);
+        continue;
+      }
       if (!stillThere != r.deleted.contains(path)) {
         LogService.instance.log(
           '[SharedPhotos] trash consent reported '
@@ -1231,6 +1243,13 @@ class SharedPhotoStorage {
           );
       }
     }
+  }
+
+  /// Shows the trash consent dialog that could not come up while the app
+  /// was in the background (called when the app comes back).
+  Future<void> retryTrashMoves() async {
+    if (_trashQueue.isEmpty) return;
+    await flushTrashMoves();
   }
 
   /// Called after a photo is restored from the trash: puts it back in

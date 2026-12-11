@@ -19,6 +19,7 @@ import '../services/project_folder_sync_service.dart';
 import '../services/reminder_scheduler.dart';
 import '../services/settings_cache.dart';
 import '../services/shared_photo_flows.dart';
+import '../services/shared_photo_storage.dart';
 import '../services/stabilization_service.dart';
 import '../services/stabilization_progress.dart';
 import '../utils/project_utils.dart';
@@ -279,6 +280,8 @@ class MainNavigationState extends State<MainNavigation>
       if (_wasInBackground) {
         _wasInBackground = false;
         unawaited(ReminderScheduler.instance.reconcile());
+        // A trash consent dialog that could not come up in the background.
+        unawaited(SharedPhotoStorage.instance.retryTrashMoves());
         // Photos in Pictures/AgeLapse may have changed meanwhile.
         unawaited(
           SharedPhotoFlows.checkOutsideChanges(

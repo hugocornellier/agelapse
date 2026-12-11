@@ -47,7 +47,10 @@ import java.util.concurrent.TimeUnit
  * companion object: when Android recreates the activity while a dialog is
  * open, the result reaches the new instance and still wakes the waiting
  * call. There is no time limit on a dialog; the caller checks the files
- * afterwards in any case.
+ * afterwards in any case. A dialog is started only while the app is in the
+ * foreground: from the background it is not shown and the call returns at
+ * once as "not asked", so the dialog thread is never stuck on a dialog that
+ * cannot come up.
  */
 class MainActivity : FlutterActivity() {
     private val channelName = "com.hugocornellier.agelapse/shared_photos"
@@ -63,6 +66,17 @@ class MainActivity : FlutterActivity() {
         /** The live instance, for starting dialogs from a background call. */
         @Volatile private var current: MainActivity? = null
 
+        /**
+         * The instance in the foreground (between onResume and onPause), the
+         * only one a system dialog is started from. A dialog started from a
+         * stopped activity may be blocked or held back by the
+         * background-activity-start rules, and its result may never come.
+         */
+        @Volatile private var resumed: MainActivity? = null
+
+        /** The last dialog was not shown: the app was not in the foreground. */
+        @Volatile private var lastDialogNotAsked = false
+
         @Volatile private var consentLatch: CountDownLatch? = null
         @Volatile private var consentGranted = false
         @Volatile private var photoAccessLatch: CountDownLatch? = null
@@ -75,11 +89,18 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         current = this
+        resumed = this
         super.onResume()
+    }
+
+    override fun onPause() {
+        if (resumed === this) resumed = null
+        super.onPause()
     }
 
     override fun onDestroy() {
         if (current === this) current = null
+        if (resumed === this) resumed = null
         // Leaving for good (not a recreation): no result will come, so wake
         // the waiting call. A recreated instance gets the result instead.
         if (isFinishing) {
@@ -443,10 +464,13 @@ class MainActivity : FlutterActivity() {
         val latch = CountDownLatch(1)
         consentLatch = latch
         consentGranted = false
+        lastDialogNotAsked = false
+        awaitForeground()
         mainHandler.post {
-            val activity = current
+            val activity = resumed
             try {
                 if (activity == null || activity.isFinishing) {
+                    lastDialogNotAsked = true
                     latch.countDown()
                 } else {
                     activity.startIntentSenderForResult(
@@ -460,6 +484,21 @@ class MainActivity : FlutterActivity() {
         latch.await()
         consentLatch = null
         return consentGranted
+    }
+
+    /**
+     * Waits up to a second (on the dialog thread) for the app to be in the
+     * foreground: a call made right as the app comes back (after a
+     * permission prompt, say) may arrive just before onResume. A dialog is
+     * then started only from a resumed activity; otherwise the caller gets
+     * "not asked" at once, which it handles like a refusal.
+     */
+    private fun awaitForeground() {
+        var waited = 0
+        while (resumed == null && waited < 1000) {
+            Thread.sleep(50)
+            waited += 50
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -483,8 +522,9 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT < 34) return !isPartialAccess()
         val latch = CountDownLatch(1)
         photoAccessLatch = latch
+        awaitForeground()
         mainHandler.post {
-            val activity = current
+            val activity = resumed
             try {
                 if (activity == null || activity.isFinishing) {
                     latch.countDown()
@@ -550,6 +590,7 @@ class MainActivity : FlutterActivity() {
             return mapOf("deleted" to deleted, "failed" to failed, "unseen" to unseen)
         }
         val needConsent = mutableMapOf<String, Uri>()
+        var notAsked = false
         for (p in paths) {
             val id = idForPath(p)
             if (id == null) {
@@ -574,11 +615,15 @@ class MainActivity : FlutterActivity() {
         if (needConsent.isNotEmpty()) {
             // Without consent nothing was asked and every file is still
             // there. After the dialog, what is left decides, not the answer.
-            val asked = consent
+            var asked = consent
             if (asked) {
                 askConsent(
                     MediaStore.createDeleteRequest(contentResolver, needConsent.values.toList()),
                 )
+                if (lastDialogNotAsked) {
+                    asked = false
+                    notAsked = true
+                }
             }
             for (p in needConsent.keys) {
                 if (asked && idForPath(p) == null && !File(p).exists()) {
@@ -588,7 +633,12 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
-        return mapOf("deleted" to deleted, "failed" to failed, "unseen" to unseen)
+        return mapOf(
+            "deleted" to deleted,
+            "failed" to failed,
+            "unseen" to unseen,
+            "notAsked" to notAsked,
+        )
     }
 
     // ---------------------------------------------------------------- move
