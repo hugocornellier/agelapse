@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
 import android.media.ExifInterface
 import android.media.MediaScannerConnection
@@ -30,6 +31,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 /**
@@ -60,6 +62,9 @@ class MainActivity : FlutterActivity() {
         private const val consentRequestCode = 7301
         private const val photoAccessRequestCode = 7302
 
+        /** Quiet time after the last move before the DATE_TAKEN rescans run. */
+        private const val dateScanDelayMs = 1500L
+
         private val worker = Executors.newSingleThreadExecutor()
         private val dialogWorker = Executors.newSingleThreadExecutor()
 
@@ -76,6 +81,14 @@ class MainActivity : FlutterActivity() {
 
         /** The last dialog was not shown: the app was not in the foreground. */
         @Volatile private var lastDialogNotAsked = false
+
+        /**
+         * DATE_TAKEN rescans waiting to run ([ensureDateTaken]): paths, done
+         * together in one scan on [scanWorker] shortly after the last move.
+         */
+        private val pendingDateScans = LinkedHashSet<String>()
+        private val scanWorker = Executors.newSingleThreadScheduledExecutor()
+        private var scanTask: ScheduledFuture<*>? = null
 
         @Volatile private var consentLatch: CountDownLatch? = null
         @Volatile private var consentGranted = false
@@ -309,28 +322,70 @@ class MainActivity : FlutterActivity() {
      * A photo without an EXIF date keeps DATE_TAKEN NULL, as it had before
      * the move, and galleries sort it by its modified time, which a move or
      * rename keeps.
+     *
+     * The rescan does not hold up the move: the path is queued and the
+     * queue is scanned in one batch on its own thread once no move came for
+     * [dateScanDelayMs] (a folder of photos then costs one scan, not one per
+     * photo, each of which could wait up to 30 s). Before the scan each path
+     * is checked again, so a file moved or renamed again in the meantime is
+     * not scanned under its old path (it is queued under its new one).
      */
     private fun ensureDateTaken(uri: Uri) {
         if (!useMediaStore()) return
         runCatching {
-            val row = contentResolver.query(
-                uri,
-                arrayOf(
-                    MediaStore.Images.ImageColumns.DATE_TAKEN,
-                    MediaStore.MediaColumns.DATA,
-                ),
-                null,
-                null,
-                null,
-            )?.use { c ->
-                if (!c.moveToFirst()) null
-                else Pair(if (c.isNull(0)) null else c.getLong(0), c.getString(1))
-            } ?: return
-            val (current, path) = row
-            if (current != null && current > 0) return
-            if (path == null || exifDateTakenMs(uri) == null) return
-            scan(listOf(path))
+            val path = dateTakenMissing(uri) ?: return
+            if (exifDateTakenMs(uri) == null) return
+            queueDateScan(path)
         }
+    }
+
+    /** The row's path when its DATE_TAKEN is empty, else null. */
+    private fun dateTakenMissing(uri: Uri): String? = contentResolver.query(
+        uri,
+        arrayOf(MediaStore.Images.ImageColumns.DATE_TAKEN, MediaStore.MediaColumns.DATA),
+        null,
+        null,
+        null,
+    )?.use { c ->
+        if (!c.moveToFirst()) return@use null
+        val current = if (c.isNull(0)) null else c.getLong(0)
+        if (current != null && current > 0) null else c.getString(1)
+    }
+
+    private fun queueDateScan(path: String) {
+        val context = applicationContext
+        synchronized(pendingDateScans) {
+            pendingDateScans.add(path)
+            scanTask?.cancel(false)
+            scanTask = scanWorker.schedule(
+                { runDateScans(context) },
+                dateScanDelayMs,
+                TimeUnit.MILLISECONDS,
+            )
+        }
+    }
+
+    private fun runDateScans(context: Context) {
+        val paths = synchronized(pendingDateScans) {
+            val list = pendingDateScans.toList()
+            pendingDateScans.clear()
+            list
+        }
+        if (paths.isEmpty()) return
+        // Only paths that still have a row with an empty DATE_TAKEN: a path
+        // with no row any more (moved on, deleted) is left alone.
+        val todo = paths.filter { p ->
+            runCatching {
+                val id = idForPath(p) ?: return@runCatching false
+                dateTakenMissing(ContentUris.withAppendedId(collection(), id)) != null
+            }.getOrDefault(false)
+        }
+        if (todo.isEmpty()) return
+        val latch = CountDownLatch(todo.size)
+        MediaScannerConnection.scanFile(context, todo.toTypedArray(), null) { _, _ ->
+            latch.countDown()
+        }
+        latch.await(30, TimeUnit.SECONDS)
     }
 
     /** EXIF DateTimeOriginal (or DateTime) in epoch ms, or null. */
