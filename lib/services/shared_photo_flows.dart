@@ -1216,23 +1216,38 @@ class SharedPhotoFlows {
     if (o != null &&
         context.mounted &&
         (!o.started || o.result.failed.isNotEmpty)) {
-      showStyledInfoDialog(context, switch (o.blockedReason) {
-        'no_access' =>
-          'Android did not allow AgeLapse to move the photos, so the '
-              'folder in Pictures/AgeLapse keeps its old name. The project '
-              'still works.',
-        'no_read_access' =>
-          'Some photos in Pictures/AgeLapse belong to your gallery app, '
-              'and AgeLapse can only see them with access to all your '
-              'photos, so the folder keeps its old name. The project still '
-              'works.',
-        _ =>
-          'Some photos stay in the old folder in Pictures/AgeLapse. The '
-              'project still finds them, and AgeLapse tries again the next '
-              'time you open it.',
-      }, title: 'Folder not renamed');
+      showStyledInfoDialog(
+        context,
+        renameNotDoneText(o.blockedReason),
+        title: 'Folder not renamed',
+      );
     }
   }
+
+  /// What the "Folder not renamed" dialog says for a rename that was
+  /// refused ([reason], the blocked reason) or left photos behind (null).
+  @visibleForTesting
+  static String renameNotDoneText(String? reason) => switch (reason) {
+    'no_access' =>
+      'Android did not allow AgeLapse to move the photos, so the '
+          'folder in Pictures/AgeLapse keeps its old name. The project '
+          'still works.',
+    'no_read_access' =>
+      'Some photos in Pictures/AgeLapse belong to your gallery app, '
+          'and AgeLapse can only see them with access to all your '
+          'photos, so the folder keeps its old name. The project still '
+          'works.',
+    'pending' =>
+      'AgeLapse has not finished moving the photos of this project yet, '
+          'so the folder in Pictures/AgeLapse keeps its old name. The '
+          'project still works. Finish that move first (Settings, Moving '
+          'photos is not finished), then rename the project again to '
+          'rename the folder.',
+    _ =>
+      'Some photos stay in the old folder in Pictures/AgeLapse. The '
+          'project still finds them, and AgeLapse tries again the next '
+          'time you open it.',
+  };
 
   /// Before a project delete: for a project with photos in Pictures, asks
   /// whether to delete them too (default keep). Returns null when there is

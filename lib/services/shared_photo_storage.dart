@@ -2206,15 +2206,17 @@ class SharedPhotoStorage {
     if (s.folder.isEmpty) return null;
     final target = PhotoFolderName.sanitize(newName);
     if (target.toLowerCase() == s.folder.toLowerCase()) return null;
+    if (await hasPendingMigration(projectId)) {
+      // An unfinished migration owns the folder setting; it is finished
+      // first, and the folder keeps its name until the next rename.
+      return MigrationOutcome.blocked('pending');
+    }
     final newFolder = await proposeFolderName(newName, projectId: projectId);
     if (s.mode != PhotoStorageMode.shared && s.sharedNames.isEmpty) {
       // Nothing in Pictures: the next enable picks a folder for the new name.
       await _set(SharedPhotoKeys.folder, '', projectId);
       await reload(projectId);
       return null;
-    }
-    if (await hasPendingMigration(projectId)) {
-      return MigrationOutcome.blocked('running');
     }
     if (usesMediaStore && s.sharedOwned.containsValue(false)) {
       // Photos moved in from the gallery belong to the gallery app: one

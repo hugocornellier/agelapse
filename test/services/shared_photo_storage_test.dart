@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:agelapse/services/database_helper.dart';
 import 'package:agelapse/services/photo_migration.dart';
+import 'package:agelapse/services/shared_photo_flows.dart';
 import 'package:agelapse/services/shared_photo_logic.dart';
 import 'package:agelapse/services/shared_photo_storage.dart';
 import 'package:agelapse/utils/dir_utils.dart';
@@ -1649,5 +1650,76 @@ void main() {
         }
       },
     );
+  });
+
+  group('review4 H: a rename while a migration is pending', () {
+    test('a pending turn-on keeps its folder setting', () async {
+      final id = await DB.instance.addProject('H1', 'face', 0);
+      await storage.setUpNewProject(id, shared: false);
+      await stagePhoto(id, '1700000140000');
+      // Turning shared mode on was interrupted before any photo moved: the
+      // folder is set, the journal is there, nothing is in Pictures yet.
+      await DB.instance.setSettingByTitle(
+        SharedPhotoKeys.folder,
+        'H1',
+        id.toString(),
+      );
+      final path = await storage.debugJournalPath(id);
+      await MigrationJournal.create(
+        path,
+        MigrationHeader(
+          direction: MigrationDirection.toShared,
+          folder: 'H1',
+          startedMs: DateTime.now().millisecondsSinceEpoch,
+          install: installId,
+        ),
+      );
+      final before = File(path).readAsStringSync();
+      await restart();
+
+      final o = await storage.onProjectRenamed(id, 'H1 new');
+      expect(o!.started, isFalse);
+      expect(o.blockedReason, 'pending');
+      expect(
+        await DB.instance.getSettingValueByTitle(
+          SharedPhotoKeys.folder,
+          id.toString(),
+        ),
+        'H1',
+      );
+      expect(File(path).readAsStringSync(), before);
+      expect(
+        SharedPhotoFlows.renameNotDoneText(o.blockedReason),
+        contains('Finish that move first'),
+      );
+    });
+
+    test('a pending rename is not renamed again', () async {
+      final id = await newSharedProject('H2');
+      await takePhoto(id, '1700000141000');
+      await takePhoto(id, '1700000142000');
+      native.failMove.add('1700000142000.jpg');
+      await storage.onProjectRenamed(id, 'H2 new');
+      expect(await storage.hasPendingMigration(id), isTrue);
+      final path = await storage.debugJournalPath(id);
+      final before = File(path).readAsStringSync();
+      native.failMove.clear();
+
+      final o = await storage.onProjectRenamed(id, 'H2 newer');
+      expect(o!.blockedReason, 'pending');
+      expect(File(path).readAsStringSync(), before);
+      expect(
+        await DB.instance.getSettingValueByTitle(
+          SharedPhotoKeys.folder,
+          id.toString(),
+        ),
+        'H2 new',
+      );
+      expect(Directory(native.dirOf('H2 newer')).existsSync(), isFalse);
+      expect(
+        SharedPhotoFlows.renameNotDoneText(o.blockedReason),
+        isNot(contains('Some photos stay in the old folder')),
+      );
+    });
   });
 }

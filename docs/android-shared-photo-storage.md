@@ -829,7 +829,11 @@ gone with its database.
 - Rename: the shared folder is moved to the folder for the new name
   (`moveToFolder`, a journaled "move" migration, resumable). If the new name is
   taken it gets a suffix. If non-owned files are refused consent, the project
-  is still renamed but keeps its old folder.
+  is still renamed but keeps its old folder. While a migration journal is
+  pending, the folder is not renamed and its setting is not touched (checked
+  before anything else): the project is still renamed, and the dialog "Folder
+  not renamed" says to finish that move first (Settings, Moving photos is not
+  finished) and rename again.
 - Delete project: a shared project's delete dialog asks "Also delete N photos
   in Pictures/AgeLapse/<folder>?" with **Keep photos** as the default. Keeping
   them leaves a folder the restore flow (R) can adopt. "Delete photos" deletes
