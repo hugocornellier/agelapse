@@ -210,8 +210,23 @@ abstract class MigrationOps {
   Future<bool> removeSource(String src);
 
   /// Called once the destination is the copy to use, so the resolver can
-  /// point at it.
-  void onMoved(MigrationItem item);
+  /// point at it. [origin] says where that copy came from.
+  void onMoved(MigrationItem item, MoveOrigin origin);
+}
+
+/// Where the destination copy of a moved photo came from.
+enum MoveOrigin {
+  /// Written by [MigrationOps.transfer] in this run.
+  transferred,
+
+  /// Found already at the destination and taken as the copy (a file with
+  /// that name was there before, or its journal line was lost). Who wrote it
+  /// is not known: it may be a file from before a reinstall.
+  adopted,
+
+  /// Done or copied in an earlier run that was interrupted; what was learned
+  /// about it then still holds.
+  resumed,
 }
 
 class MigrationResult {
@@ -267,7 +282,7 @@ class PhotoMigrationEngine {
     final ts = item.timestamp;
     var state = journal.stateOf(ts);
     if (state == MigrationState.done) {
-      ops.onMoved(item);
+      ops.onMoved(item, MoveOrigin.resumed);
       result.alreadyThere++;
       return;
     }
@@ -291,12 +306,12 @@ class PhotoMigrationEngine {
     if (state == MigrationState.copied) {
       if (!srcExists && destExists) {
         await journal.record(ts, MigrationState.done);
-        ops.onMoved(item);
+        ops.onMoved(item, MoveOrigin.resumed);
         result.moved++;
         return;
       }
       if (srcExists && destExists && await ops.verify(item, src, dest)) {
-        ops.onMoved(item);
+        ops.onMoved(item, MoveOrigin.resumed);
         await _finish(item, src, result);
         return;
       }
@@ -314,7 +329,7 @@ class PhotoMigrationEngine {
       if (destExists) {
         // Already moved, the journal line was lost.
         await journal.record(ts, MigrationState.done);
-        ops.onMoved(item);
+        ops.onMoved(item, MoveOrigin.adopted);
         result.alreadyThere++;
       } else {
         await journal.record(ts, MigrationState.missing);
@@ -327,7 +342,7 @@ class PhotoMigrationEngine {
       // A file with this name was there before we started on this photo.
       if (await ops.verify(item, src, dest)) {
         await journal.record(ts, MigrationState.copied);
-        ops.onMoved(item);
+        ops.onMoved(item, MoveOrigin.adopted);
         await _finish(item, src, result);
       } else {
         await journal.record(ts, MigrationState.failed, 'name_in_use');
@@ -346,7 +361,7 @@ class PhotoMigrationEngine {
         srcExists = await ops.exists(src);
         if (srcExists && await ops.verify(item, src, dest)) {
           await journal.record(ts, MigrationState.copied);
-          ops.onMoved(item);
+          ops.onMoved(item, MoveOrigin.adopted);
           await _finish(item, src, result);
           return;
         }
@@ -367,7 +382,7 @@ class PhotoMigrationEngine {
       return;
     }
     await journal.record(ts, MigrationState.copied);
-    ops.onMoved(item);
+    ops.onMoved(item, MoveOrigin.transferred);
     await _finish(item, src, result);
   }
 

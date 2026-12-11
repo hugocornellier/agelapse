@@ -1,0 +1,588 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:agelapse/services/database_helper.dart';
+import 'package:agelapse/services/photo_migration.dart';
+import 'package:agelapse/services/shared_photo_logic.dart';
+import 'package:agelapse/services/shared_photo_storage.dart';
+import 'package:agelapse/utils/dir_utils.dart';
+import 'package:agelapse/utils/test_mode.dart' as test_config;
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+/// Integration tests of [SharedPhotoStorage] itself: its real code, its real
+/// state files and a real (ffi) database, with the Android side replaced by
+/// [FakeNative], a MediaStore stand-in over a temporary "Pictures" folder.
+///
+/// Everything lives under the system temp folder (test mode): the app's
+/// documents path, the database, Pictures and the no-backup state folder.
+
+const channel = MethodChannel('com.hugocornellier.agelapse/shared_photos');
+
+enum Consent { approve, decline, notAsked }
+
+class FakeNative {
+  final String pictures;
+
+  /// Paths this install owns (MediaStore OWNER_PACKAGE_NAME is AgeLapse).
+  final Set<String> owned = {};
+
+  /// Android 14 "Select photos": files of other apps are invisible.
+  bool partial = false;
+
+  Consent consent = Consent.approve;
+
+  /// While set, a consent dialog stays open until it completes.
+  Completer<void>? holdConsent;
+
+  /// Completes when a consent dialog opens.
+  Completer<void> dialogOpened = Completer<void>();
+
+  int consentDialogs = 0;
+  final List<MethodCall> calls = [];
+
+  /// Runs before each copyIn: lets a test put a file in the way.
+  void Function(String folder, String name)? beforeCopyIn;
+
+  FakeNative(this.pictures);
+
+  String dirOf(String folder) => p.join(pictures, 'AgeLapse', folder);
+
+  bool visible(String path) => !partial || owned.contains(path);
+
+  /// A file put in the folder by another app (camera, gallery, Files).
+  File addForeign(String folder, String name, [String content = 'foreign']) {
+    final f = File(p.join(dirOf(folder), name));
+    f.parent.createSync(recursive: true);
+    f.writeAsStringSync(content);
+    return f;
+  }
+
+  Future<Object?> handle(MethodCall call) async {
+    calls.add(call);
+    final a = (call.arguments as Map?) ?? const {};
+    switch (call.method) {
+      case 'listFolder':
+        final dir = Directory(dirOf(a['folder'] as String));
+        if (!dir.existsSync()) return <Object?>[];
+        return [
+          for (final f in dir.listSync().whereType<File>())
+            if (visible(f.path))
+              {
+                'name': p.basename(f.path),
+                'size': f.lengthSync(),
+                'owned': owned.contains(f.path),
+              },
+        ];
+      case 'listFolders':
+        final root = Directory(p.join(pictures, 'AgeLapse'));
+        if (!root.existsSync()) return <String>[];
+        return [
+          for (final d in root.listSync().whereType<Directory>())
+            p.basename(d.path),
+        ];
+      case 'copyIn':
+        beforeCopyIn?.call(a['folder'] as String, a['name'] as String);
+        final dest = File(p.join(dirOf(a['folder'] as String), a['name']));
+        if (dest.existsSync()) return {'exists': true};
+        dest.parent.createSync(recursive: true);
+        File(a['src'] as String).copySync(dest.path);
+        owned.add(dest.path);
+        return {'path': dest.path};
+      case 'delete':
+        return _delete(
+          (a['paths'] as List).cast<String>(),
+          a['consent'] as bool? ?? true,
+        );
+      case 'readAccess':
+        return partial ? 'partial' : 'full';
+      case 'isPartialAccess':
+        return partial;
+      case 'removeEmptyFolder':
+        final dir = Directory(dirOf(a['folder'] as String));
+        if (dir.existsSync() && dir.listSync().isEmpty) {
+          dir.deleteSync();
+          return true;
+        }
+        return false;
+      case 'requestWritePaths':
+      case 'requestWrite':
+        return true;
+      case 'freeBytes':
+        return 1 << 40;
+      case 'rename':
+        final from = File(a['path'] as String);
+        final to = p.join(from.parent.path, a['name'] as String);
+        from.renameSync(to);
+        if (owned.remove(from.path)) owned.add(to);
+        return to;
+    }
+    return null;
+  }
+
+  Future<Map<String, Object?>> _delete(List<String> paths, bool ask) async {
+    final deleted = <String>[];
+    final failed = <String>[];
+    final unseen = <String>[];
+    final needConsent = <String>[];
+    for (final path in paths) {
+      final f = File(path);
+      if (!visible(path)) {
+        unseen.add(path);
+      } else if (!f.existsSync()) {
+        (partial ? unseen : deleted).add(path);
+      } else if (owned.contains(path)) {
+        f.deleteSync();
+        owned.remove(path);
+        deleted.add(path);
+      } else {
+        needConsent.add(path);
+      }
+    }
+    var notAsked = false;
+    if (needConsent.isNotEmpty && ask) {
+      if (consent == Consent.notAsked) {
+        notAsked = true;
+      } else {
+        consentDialogs++;
+        if (!dialogOpened.isCompleted) dialogOpened.complete();
+        final hold = holdConsent;
+        if (hold != null) await hold.future;
+        if (consent == Consent.approve) {
+          for (final path in needConsent) {
+            final f = File(path);
+            if (f.existsSync()) f.deleteSync();
+          }
+        }
+      }
+    }
+    for (final path in needConsent) {
+      (File(path).existsSync() ? failed : deleted).add(path);
+    }
+    return {
+      'deleted': deleted,
+      'failed': failed,
+      'unseen': unseen,
+      if (notAsked) 'notAsked': true,
+    };
+  }
+}
+
+late Directory tmp;
+late FakeNative native;
+late String stateDir;
+final storage = SharedPhotoStorage.instance;
+const installId = '1765400000000';
+
+void configure({int sdk = 34, String install = installId}) =>
+    storage.debugConfigure(
+      sdkInt: sdk,
+      picturesRoot: native.pictures,
+      installId: install,
+      stateDir: stateDir,
+    );
+
+Future<int> newSharedProject(String folder) async {
+  final id = await DB.instance.addProject(folder, 'face', 0);
+  await storage.setUpNewProject(id, shared: true, folder: folder);
+  return id;
+}
+
+/// A photo file in the project's photos_raw, with a database row unless
+/// [row] is false.
+Future<File> stagePhoto(
+  int projectId,
+  String ts, {
+  bool row = true,
+  String content = 'photo',
+}) async {
+  final staged = File(
+    p.join(await DirUtils.getRawPhotoDirPath(projectId), '$ts.jpg'),
+  );
+  await staged.parent.create(recursive: true);
+  await staged.writeAsString('$content $ts');
+  if (row) {
+    await DB.instance.addPhoto(
+      ts,
+      projectId,
+      '.jpg',
+      await staged.length(),
+      'orig_$ts.jpg',
+      'portrait',
+    );
+  }
+  return staged;
+}
+
+/// A new photo as the camera or an import writes it: staged in photos_raw,
+/// a database row, then placed.
+Future<String> takePhoto(
+  int projectId,
+  String ts, {
+  bool row = true,
+  String content = 'photo',
+}) async {
+  final staged = await stagePhoto(projectId, ts, row: row, content: content);
+  return storage.placeNewPhoto(projectId, staged.path);
+}
+
+Future<File> ownersFile(int projectId) async =>
+    File(p.join(stateDir, 'project_$projectId', SharedPhotoStorage.ownersName));
+
+/// What the owners file holds once the queued writes are done.
+Future<OwnershipState> storedState(int projectId) async {
+  await storage.debugFlushWrites();
+  final f = await ownersFile(projectId);
+  if (!f.existsSync()) return OwnershipState.empty;
+  return decodeOwnershipFile(
+    await f.readAsString(),
+    installId: installId,
+    sdkInt: storage.sdkInt,
+  );
+}
+
+/// Drops every cached state, as a restart of the app does.
+Future<void> restart() async {
+  await storage.debugFlushWrites();
+  storage.debugReset();
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUpAll(() async {
+    test_config.isTestMode = true;
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    final docs = await DirUtils.getAppDocumentsDirPath();
+    // Never anywhere near the user's real data.
+    expect(p.isWithin(Directory.systemTemp.path, docs), isTrue);
+    await DB.instance.createTablesIfNotExist();
+  });
+
+  tearDownAll(() async {
+    final docs = await DirUtils.getAppDocumentsDirPath();
+    if (p.isWithin(Directory.systemTemp.path, docs)) {
+      try {
+        await (await DB.instance.database).close();
+      } catch (_) {}
+      await Directory(docs).delete(recursive: true);
+    }
+  });
+
+  setUp(() async {
+    tmp = await Directory.systemTemp.createTemp('shared_photos_test_');
+    native = FakeNative(p.join(tmp.path, 'Pictures'));
+    stateDir = p.join(tmp.path, 'no_backup', 'shared_photos');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, native.handle);
+    storage.debugReset();
+    configure();
+  });
+
+  tearDown(() async {
+    await storage.debugFlushWrites();
+    storage.debugReset();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null);
+    await tmp.delete(recursive: true);
+  });
+
+  group('F1: project delete removes only the project\'s files', () {
+    test('a file the user added, scanned and measured, stays', () async {
+      final id = await newSharedProject('F1a');
+      final photo = await takePhoto(id, '1700000000000');
+      expect(p.dirname(photo), native.dirOf('F1a'));
+      final foreign = native.addForeign('F1a', 'IMG_2024.jpg');
+
+      // Opening the project scans the folder (the old code recorded a size
+      // for every listed file, and a recorded size made it the project's).
+      final scan = await storage.scanFolderChanges(id);
+      expect(scan!.added, ['IMG_2024.jpg']);
+      await restart();
+
+      final files = await storage.sharedProjectFiles(id);
+      expect(files.mine, ['1700000000000.jpg']);
+      expect(files.others, 1);
+
+      await storage.deleteSharedFolder(id);
+      expect(File(photo).existsSync(), isFalse);
+      expect(foreign.existsSync(), isTrue);
+      expect(Directory(native.dirOf('F1a')).existsSync(), isTrue);
+    });
+
+    test('a file AgeLapse placed counts even without a photo row', () async {
+      final id = await newSharedProject('F1b');
+      // Placed, then the row never written (killed mid-import).
+      final placed = await takePhoto(id, '1700000001000', row: false);
+      await restart();
+      final files = await storage.sharedProjectFiles(id);
+      expect(files.mine, ['1700000001000.jpg']);
+      await storage.deleteSharedFolder(id);
+      expect(File(placed).existsSync(), isFalse);
+      expect(Directory(native.dirOf('F1b')).existsSync(), isFalse);
+    });
+
+    test(
+      'a file found in place under the photo\'s name is not placed',
+      () async {
+        final id = await newSharedProject('F1c');
+        // Same name and bytes already in the folder: adopted as it is.
+        native.addForeign('F1c', '1700000002000.jpg', 'photo 1700000002000');
+        final path = await takePhoto(id, '1700000002000', row: false);
+        expect(p.dirname(path), native.dirOf('F1c'));
+        await restart();
+        expect((await storage.sharedProjectFiles(id)).mine, isEmpty);
+      },
+    );
+
+    test('project delete removes the stored state', () async {
+      final id = await newSharedProject('F1d');
+      await takePhoto(id, '1700000003000');
+      await storage.debugFlushWrites();
+      expect((await ownersFile(id)).existsSync(), isTrue);
+      await storage.onProjectDeleted(id);
+      expect(Directory(p.join(stateDir, 'project_$id')).existsSync(), isFalse);
+    });
+  });
+
+  group('F2: ownership state from another install is not trusted', () {
+    Future<(int, String)> projectWithInvisibleFile(String folder) async {
+      final id = await newSharedProject(folder);
+      const ts = '1700000010000';
+      await DB.instance.addPhoto(ts, id, '.jpg', 5, 'o.jpg', 'portrait');
+      // The file is there, but another install (or another app) owns it,
+      // and with Select photos this install cannot see it.
+      final f = native.addForeign(folder, '$ts.jpg');
+      native.partial = true;
+      return (id, f.path);
+    }
+
+    Future<void> writeOwners(int id, String install, int sdk) async {
+      final f = await ownersFile(id);
+      await f.parent.create(recursive: true);
+      await f.writeAsString(
+        encodeOwnershipFile(
+          installId: install,
+          sdkInt: sdk,
+          owners: {'1700000010000.jpg': true},
+          placed: {'1700000010000.jpg'},
+        ),
+      );
+    }
+
+    test('a restored file (other install) is dropped', () async {
+      final (id, path) = await projectWithInvisibleFile('F2a');
+      await writeOwners(id, '1111', 34);
+      await restart();
+
+      // Not known to be owned: not reported missing, and an unseen delete
+      // is not taken as done.
+      final scan = await storage.scanFolderChanges(id);
+      expect(scan!.missing, isEmpty);
+      final r = await storage.deleteShared([path], consent: false);
+      expect(r.deleted, isEmpty);
+      expect(r.failed, [path]);
+      expect(File(path).existsSync(), isTrue);
+      // Nor is it the project's file by placement.
+      native.partial = false;
+      await restart();
+      final files = await storage.sharedProjectFiles(id);
+      expect(files.mine, ['1700000010000.jpg']); // by its row only
+    });
+
+    test('this install\'s own file is trusted', () async {
+      final (id, path) = await projectWithInvisibleFile('F2b');
+      await writeOwners(id, installId, 34);
+      await restart();
+      final scan = await storage.scanFolderChanges(id);
+      expect(scan!.missing, ['1700000010000.jpg']);
+      final r = await storage.deleteShared([path], consent: false);
+      expect(r.deleted, [path]);
+    });
+
+    test(
+      'owners recorded on Android 10 are dropped after an upgrade',
+      () async {
+        final (id, path) = await projectWithInvisibleFile('F2c');
+        await writeOwners(id, installId, 29);
+        await restart();
+        final r = await storage.deleteShared([path], consent: false);
+        expect(r.failed, [path]);
+      },
+    );
+
+    test('the old owners file in the project folder is ignored', () async {
+      final (id, path) = await projectWithInvisibleFile('F2d');
+      final old = File(
+        p.join(
+          await DirUtils.getProjectDirPath(id),
+          SharedPhotoStorage.ownersName,
+        ),
+      );
+      await old.parent.create(recursive: true);
+      await old.writeAsString(encodeOwnership({'1700000010000.jpg': true}));
+      await restart();
+      final r = await storage.deleteShared([path], consent: false);
+      expect(r.failed, [path]);
+    });
+
+    test('Android 10 records no owners', () async {
+      configure(sdk: 29);
+      final id = await newSharedProject('F2e');
+      await takePhoto(id, '1700000011000');
+      await restart();
+      final st = decodeOwnershipFile(
+        await (await ownersFile(id)).readAsString(),
+        installId: installId,
+        sdkInt: 29,
+      );
+      expect(st.owners, isEmpty);
+      expect(st.placed, {'1700000011000.jpg'});
+    });
+
+    test('state is written stamped, in the no-backup folder', () async {
+      final id = await newSharedProject('F2f');
+      await takePhoto(id, '1700000012000');
+      await storage.debugFlushWrites();
+      final m = jsonDecode(await (await ownersFile(id)).readAsString()) as Map;
+      expect(m['install'], installId);
+      expect(m['sdk'], 34);
+      expect(m['owners'], {'1700000012000.jpg': true});
+      final legacy = File(
+        p.join(
+          await DirUtils.getProjectDirPath(id),
+          SharedPhotoStorage.ownersName,
+        ),
+      );
+      expect(legacy.existsSync(), isFalse);
+    });
+  });
+
+  group('F6: stale entries are dropped when the folder is fully visible', () {
+    test('a placed file deleted outside AgeLapse is forgotten', () async {
+      final id = await newSharedProject('F6a');
+      const ts = '1700000020000';
+      // Placed with no row (killed mid-import), then deleted in the gallery.
+      final path = await takePhoto(id, ts, row: false);
+      expect((await storedState(id)).placed, {'$ts.jpg'});
+      File(path).deleteSync();
+      native.owned.remove(path);
+
+      // Select photos: absent may mean invisible, so nothing is dropped.
+      native.partial = true;
+      await restart();
+      await storage.folderOf(id);
+      expect((await storedState(id)).placed, {'$ts.jpg'});
+      expect((await storedState(id)).owners, {'$ts.jpg': true});
+
+      native.partial = false;
+      await restart();
+      await storage.folderOf(id);
+      final st = await storedState(id);
+      expect(st.placed, isEmpty);
+      expect(st.owners, isEmpty);
+
+      // A later file of the same name from another app is not the project's.
+      final foreign = native.addForeign('F6a', '$ts.jpg');
+      await restart();
+      expect((await storage.sharedProjectFiles(id)).mine, isEmpty);
+      await storage.deleteSharedFolder(id);
+      expect(foreign.existsSync(), isTrue);
+    });
+
+    test('a missing photo that still has a row keeps its entry', () async {
+      final id = await newSharedProject('F6b');
+      const ts = '1700000021000';
+      final path = await takePhoto(id, ts);
+      File(path).deleteSync();
+      native.owned.remove(path);
+      await restart();
+      await storage.folderOf(id);
+      final st = await storedState(id);
+      expect(st.owners, {'$ts.jpg': true});
+      expect(st.placed, {'$ts.jpg'});
+      // Still reported missing, so the user decides.
+      final scan = await storage.scanFolderChanges(id);
+      expect(scan!.missing, ['$ts.jpg']);
+    });
+  });
+
+  group('F7: a migration that finds a file in place does not own it', () {
+    test('adopted: no owner, not placed; copied: owned and placed', () async {
+      final id = await DB.instance.addProject('F7a', 'face', 0);
+      await storage.setUpNewProject(id, shared: false);
+      const adopted = '1700000030000';
+      const copied = '1700000031000';
+      await stagePhoto(id, adopted);
+      await stagePhoto(id, copied);
+      // The same photo is already in the folder (from before a reinstall,
+      // say), owned by nobody this install knows.
+      native.beforeCopyIn = (folder, name) {
+        if (name == '$adopted.jpg') {
+          native.addForeign(folder, name, 'photo $adopted');
+        }
+      };
+      // Select photos: the listing after the move cannot show that file, so
+      // what the move noted about it is all there is.
+      native.partial = true;
+      final out = await storage.migrate(id, MigrationDirection.toShared);
+      expect(out.result.failed, isEmpty);
+      final folder = await storage.folderOf(id);
+      expect(
+        File(p.join(native.dirOf(folder), '$adopted.jpg')).existsSync(),
+        isTrue,
+      );
+      final st = await storedState(id);
+      expect(st.owners, {'$copied.jpg': true});
+      expect(st.placed, {'$copied.jpg'});
+    });
+  });
+
+  group('F5: concurrent writes of the state files', () {
+    test(
+      'many photos and loads at once: every entry kept, no temp left',
+      () async {
+        final id = await newSharedProject('F5a');
+        final stamps = [for (var i = 0; i < 24; i++) '${1700000050000 + i}'];
+        // Photos placed, the state reloaded and dropped, all at the same time.
+        await Future.wait([
+          for (final ts in stamps) takePhoto(id, ts),
+          for (var i = 0; i < 6; i++) storage.reload(id),
+        ]);
+        await storage.debugFlushWrites();
+
+        final state = await storedState(id);
+        for (final ts in stamps) {
+          expect(state.owners['$ts.jpg'], isTrue, reason: ts);
+          expect(state.placed, contains('$ts.jpg'));
+        }
+        final sizesFile = File(
+          p.join(
+            await DirUtils.getProjectDirPath(id),
+            SharedPhotoStorage.sizesName,
+          ),
+        );
+        final sizes = (jsonDecode(await sizesFile.readAsString()) as Map)
+            .cast<String, int>();
+        for (final ts in stamps) {
+          expect(sizes['$ts.jpg'], 'photo $ts'.length, reason: ts);
+        }
+        final leftovers = [
+          ...Directory(p.join(stateDir, 'project_$id')).listSync(),
+          ...Directory(await DirUtils.getProjectDirPath(id)).listSync(),
+        ].where((e) => e.path.endsWith('.tmp'));
+        expect(leftovers, isEmpty);
+
+        // A fresh start reads the same state back.
+        await restart();
+        configure();
+        final again = await storedState(id);
+        expect(again.owners.length, stamps.length);
+      },
+    );
+  });
+}

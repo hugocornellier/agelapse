@@ -648,6 +648,76 @@ void main() {
     });
   });
 
+  group('ownership file', () {
+    String file({
+      String install = 'i1',
+      int sdk = 34,
+      Map<String, bool> owners = const {'a.jpg': true, 'b.jpg': false},
+      Set<String> placed = const {'a.jpg', 'c.jpg'},
+    }) => encodeOwnershipFile(
+      installId: install,
+      sdkInt: sdk,
+      owners: owners,
+      placed: placed,
+    );
+
+    test('round trip on the install that wrote it', () {
+      final st = decodeOwnershipFile(file(), installId: 'i1', sdkInt: 34);
+      expect(st.owners, {'a.jpg': true, 'b.jpg': false});
+      expect(st.placed, {'a.jpg', 'c.jpg'});
+    });
+
+    test('another install (restore, new phone, reinstall): nothing known', () {
+      final st = decodeOwnershipFile(file(), installId: 'i2', sdkInt: 34);
+      expect(st.owners, isEmpty);
+      expect(st.placed, isEmpty);
+    });
+
+    test('unknown install id on this side: nothing known', () {
+      final st = decodeOwnershipFile(file(), installId: '', sdkInt: 34);
+      expect(st.owners, isEmpty);
+      expect(st.placed, isEmpty);
+    });
+
+    test('the old unstamped format is dropped', () {
+      final st = decodeOwnershipFile(
+        encodeOwnership({'a.jpg': true}),
+        installId: 'i1',
+        sdkInt: 34,
+      );
+      expect(st.owners, isEmpty);
+      expect(st.placed, isEmpty);
+    });
+
+    test('owners from Android 10 are dropped on 11+, placed names stay', () {
+      final st = decodeOwnershipFile(
+        file(sdk: 29),
+        installId: 'i1',
+        sdkInt: 30,
+      );
+      expect(st.owners, isEmpty);
+      expect(st.placed, {'a.jpg', 'c.jpg'});
+      final same = decodeOwnershipFile(
+        file(sdk: 29),
+        installId: 'i1',
+        sdkInt: 29,
+      );
+      expect(same.owners, {'a.jpg': true, 'b.jpg': false});
+    });
+
+    test('garbage and torn files: nothing known', () {
+      for (final bad in ['', '{', '[]', '{"v":2}', 'null']) {
+        final st = decodeOwnershipFile(bad, installId: 'i1', sdkInt: 34);
+        expect(st.owners, isEmpty, reason: bad);
+        expect(st.placed, isEmpty, reason: bad);
+      }
+      expect(
+        decodeOwnershipFile(null, installId: 'i1', sdkInt: 34).owners,
+        isEmpty,
+      );
+    });
+  });
+
   group('moveNeedsReadAccess', () {
     const owners = {'1.jpg': true, '2.jpg': false};
 
@@ -793,6 +863,22 @@ void main() {
         ['1700000000000.jpg', '1700000002000.jpg'],
       );
     });
+
+    test(
+      'a file only seen or measured in the folder is not the project\'s',
+      () {
+        // IMG_2024.jpg was listed and given a size by a folder scan, but
+        // AgeLapse never placed it and the project has no row for it.
+        expect(
+          projectFilesToDelete(
+            inFolder: ['1700000000000.jpg', 'IMG_2024.jpg'],
+            dbNames: {'1700000000000.jpg'},
+            recordedNames: const {},
+          ),
+          ['1700000000000.jpg'],
+        );
+      },
+    );
 
     test('a project name that is no longer in the folder is skipped', () {
       expect(

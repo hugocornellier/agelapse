@@ -103,6 +103,10 @@ class _ProjectState {
   /// cannot see right now. A name with no entry has unknown ownership.
   final Map<String, bool> sharedOwned = {};
 
+  /// Names AgeLapse put in the shared folder itself (persisted with the
+  /// owners, see [OwnershipState.placed]).
+  final Set<String> placed = {};
+
   _ProjectState(this.mode, this.folder);
 
   bool get hasShared =>
@@ -354,6 +358,7 @@ class SharedPhotoStorage {
     s.sharedNames.clear();
     s.fromFolderNames.clear();
     s.sharedOwned.clear();
+    s.placed.clear();
     try {
       final dir = Directory(await DirUtils.getRawPhotoDirPath(projectId));
       if (await dir.exists()) {
@@ -363,7 +368,11 @@ class SharedPhotoStorage {
       }
     } catch (_) {}
     if (s.folder.isNotEmpty) {
-      final visible = await listFolder(s.folder);
+      // Asked before the listing: full access then means the listing shows
+      // every file in the folder.
+      final full = await readAccess() == ReadAccess.full;
+      final listed = await _listFolderOrNull(s.folder);
+      final visible = listed ?? const <FolderFile>[];
       for (final f in visible) {
         s.sharedNames.add(f.name);
       }
@@ -371,12 +380,33 @@ class SharedPhotoStorage {
       // invisible (Select photos, no read permission), so its last known
       // owner stays. Android 10 does not tell owners (its listing says
       // owned for every file), so nothing is learned there.
-      final known = await _readOwners(projectId);
-      final merged = usesMediaStore ? mergeOwnership(known, visible) : known;
+      final stored = await _readOwners(projectId);
+      final known = stored.owners;
+      final merged = usesMediaStore
+          ? mergeOwnership(known, visible)
+          : Map.of(known);
+      final placed = Set.of(stored.placed);
+      // With full access a name the listing does not show is not in the
+      // folder. Unless the project still has a row for it (a photo in the
+      // middle of a move, a missing photo the user has not answered for),
+      // what is recorded about it is dropped, so a later file of the same
+      // name is not taken for one AgeLapse knows.
+      if (full && listed != null) {
+        final dbNames = await _dbNames(projectId);
+        if (dbNames != null) {
+          final shown = {for (final f in visible) f.name};
+          bool stale(String n) => !shown.contains(n) && !dbNames.contains(n);
+          merged.removeWhere((n, _) => stale(n));
+          placed.removeWhere(stale);
+        }
+      }
       s.sharedOwned.addAll(merged);
+      s.placed.addAll(placed);
       // Through the same queue as every other write: two loads, or a load
       // and a note, never write the file at the same time.
-      if (!mapEquals(known, merged)) _persistOwners(projectId, s);
+      if (!mapEquals(known, merged) || !setEquals(stored.placed, placed)) {
+        _persistOwners(projectId, s);
+      }
     }
     final from = s.fromFolder;
     if (from != null && from.isNotEmpty) {
@@ -511,8 +541,15 @@ class SharedPhotoStorage {
   }
 
   /// [owned] null means unknown (a file found in place, owner not listed,
-  /// anything on Android 10, which does not tell owners).
-  void _noteShared(int projectId, String name, {required bool? owned}) {
+  /// anything on Android 10, which does not tell owners). [placed] true when
+  /// AgeLapse put the file there itself, false when it found it there, null
+  /// to keep what is known.
+  void _noteShared(
+    int projectId,
+    String name, {
+    required bool? owned,
+    bool? placed,
+  }) {
     final s = _states[projectId];
     if (s == null) return;
     s.sharedNames.add(name);
@@ -521,6 +558,8 @@ class SharedPhotoStorage {
     } else {
       s.sharedOwned[name] = owned;
     }
+    if (placed == true) s.placed.add(name);
+    if (placed == false) s.placed.remove(name);
     s.internalNames.remove(name);
     _persistOwners(projectId, s);
   }
@@ -530,7 +569,9 @@ class SharedPhotoStorage {
     if (s == null) return;
     s.internalNames.add(name);
     s.sharedNames.remove(name);
-    if (s.sharedOwned.remove(name) != null) _persistOwners(projectId, s);
+    final changed =
+        (s.sharedOwned.remove(name) != null) | s.placed.remove(name);
+    if (changed) _persistOwners(projectId, s);
   }
 
   void _noteGone(int projectId, String name) {
@@ -538,12 +579,19 @@ class SharedPhotoStorage {
     if (s == null) return;
     s.sharedNames.remove(name);
     s.internalNames.remove(name);
-    if (s.sharedOwned.remove(name) != null) _persistOwners(projectId, s);
+    final changed =
+        (s.sharedOwned.remove(name) != null) | s.placed.remove(name);
+    if (changed) _persistOwners(projectId, s);
   }
 
   // ------------------------------------------------------------ channel
 
-  Future<List<FolderFile>> listFolder(String folder) async {
+  Future<List<FolderFile>> listFolder(String folder) async =>
+      await _listFolderOrNull(folder) ?? const [];
+
+  /// The folder listing, or null when it could not be read (so an empty
+  /// folder and a failed listing are told apart).
+  Future<List<FolderFile>?> _listFolderOrNull(String folder) async {
     if (!isSupported || folder.isEmpty) return const [];
     try {
       final list = await _channel.invokeListMethod<dynamic>('listFolder', {
@@ -559,7 +607,20 @@ class SharedPhotoStorage {
       ];
     } catch (e) {
       LogService.instance.log('[SharedPhotos] listFolder failed: $e');
-      return const [];
+      return null;
+    }
+  }
+
+  /// File names of every row of the project (trash included), or null when
+  /// the database cannot be read.
+  Future<Set<String>?> _dbNames(int projectId) async {
+    try {
+      final rows = await DB.instance.getAllPhotoFilesIncludingDeleted(
+        projectId,
+      );
+      return {for (final r in rows) '${r['timestamp']}${r['fileExtension']}'};
+    } catch (_) {
+      return null;
     }
   }
 
@@ -957,7 +1018,12 @@ class SharedPhotoStorage {
       }
       await File(stagedPath).delete();
       // Written through MediaStore, so this install owns it (API 30+).
-      _noteShared(projectId, name, owned: usesMediaStore ? true : null);
+      _noteShared(
+        projectId,
+        name,
+        owned: usesMediaStore ? true : null,
+        placed: true,
+      );
       await _recordSize(projectId, name, await File(dest).length());
       return dest;
     } on MigrationCopyFailure catch (e) {
@@ -966,7 +1032,7 @@ class SharedPhotoStorage {
         if (await sha256Of(existing) == stagedHash) {
           await File(stagedPath).delete();
           // Found in place: its owner is learned at the next listing.
-          _noteShared(projectId, name, owned: null);
+          _noteShared(projectId, name, owned: null, placed: false);
           return existing;
         }
       }
@@ -1002,7 +1068,12 @@ class SharedPhotoStorage {
         if (p.basename(original) == name) {
           // Already named as the photo: adopt it as it is.
           await File(stagedPath).delete();
-          _noteShared(projectId, name, owned: usesMediaStore ? false : null);
+          _noteShared(
+            projectId,
+            name,
+            owned: usesMediaStore ? false : null,
+            placed: false,
+          );
           await _recordSize(projectId, name, await File(original).length());
           return original;
         }
@@ -1031,7 +1102,13 @@ class SharedPhotoStorage {
         return null;
       }
       await File(stagedPath).delete();
-      _noteShared(projectId, name, owned: usesMediaStore ? false : null);
+      // Moved or renamed into place by the import: the project's own file.
+      _noteShared(
+        projectId,
+        name,
+        owned: usesMediaStore ? false : null,
+        placed: true,
+      );
       await _recordSize(projectId, name, await File(dest).length());
       if (src.mediaId != null) {
         importMoved++;
@@ -1186,9 +1263,11 @@ class SharedPhotoStorage {
     if (newPath == null) {
       throw FileSystemException('Could not rename shared photo', from);
     }
-    final owned = _states[projectId]?.sharedOwned[p.basename(from)];
+    final st = _states[projectId];
+    final owned = st?.sharedOwned[p.basename(from)];
+    final placed = st?.placed.contains(p.basename(from)) ?? false;
     _noteGone(projectId, p.basename(from));
-    _noteShared(projectId, p.basename(to), owned: owned);
+    _noteShared(projectId, p.basename(to), owned: owned, placed: placed);
     await _updateSizes(projectId, (sizes) {
       final size = sizes.remove(p.basename(from));
       if (size != null) sizes[p.basename(to)] = size;
@@ -1206,13 +1285,13 @@ class SharedPhotoStorage {
     final s = await _state(projectId);
     final files = await listFolder(folder);
     final rows = await DB.instance.getAllPhotoFilesIncludingDeleted(projectId);
+    // Only names the project has rows for or AgeLapse placed itself: a
+    // file merely listed or measured in the folder (a size is recorded for
+    // edit detection) may be one the user put there.
     final mine = projectFilesToDelete(
       inFolder: [for (final f in files) f.name],
       dbNames: {for (final r in rows) '${r['timestamp']}${r['fileExtension']}'},
-      recordedNames: {
-        ...(await _readSizes(projectId)).keys,
-        ...ownershipConfirmed(s.sharedOwned),
-      },
+      recordedNames: s.placed,
     );
     return (mine: mine, others: files.length - mine.length);
   }
@@ -1223,9 +1302,9 @@ class SharedPhotoStorage {
 
   /// Deletes the project's own files from its shared folder (project delete
   /// with "Delete photos" chosen): the names it has photo rows for, trash
-  /// included, or recorded a size or ownership for. Any other file (one
-  /// the user put there) stays, and then so does the folder. One consent
-  /// dialog for non-owned files.
+  /// included, or placed there itself. Any other file (one the user put
+  /// there) stays, and then so does the folder. One consent dialog for
+  /// non-owned files.
   Future<void> deleteSharedFolder(int projectId) async {
     final folder = await folderOf(projectId);
     if (folder.isEmpty) return;
@@ -1299,7 +1378,9 @@ class SharedPhotoStorage {
     if (dir != null && dir.isNotEmpty) {
       return File(p.join(dir, 'project_$projectId', ownersName));
     }
-    return File(p.join(await DirUtils.getProjectDirPath(projectId), ownersName));
+    return File(
+      p.join(await DirUtils.getProjectDirPath(projectId), ownersName),
+    );
   }
 
   /// Writes of the owners file, one after the other per project. Each write
@@ -1308,18 +1389,18 @@ class SharedPhotoStorage {
   final Map<int, Future<void>> _ownerWrites = {};
   final Map<int, _ProjectState> _ownerPending = {};
 
-  Future<Map<String, bool>> _readOwners(int projectId) async {
+  Future<OwnershipState> _readOwners(int projectId) async {
     await (_ownerWrites[projectId] ?? Future<void>.value());
     try {
       final f = await _ownersFile(projectId);
-      if (!await f.exists()) return {};
+      if (!await f.exists()) return OwnershipState.empty;
       return decodeOwnershipFile(
         await f.readAsString(),
         installId: _installId,
         sdkInt: sdkInt,
       );
     } catch (_) {
-      return {};
+      return OwnershipState.empty;
     }
   }
 
@@ -1340,6 +1421,7 @@ class SharedPhotoStorage {
               installId: _installId,
               sdkInt: sdkInt,
               owners: Map.of(latest.sharedOwned),
+              placed: Set.of(latest.placed),
             ),
           );
         })
@@ -1722,12 +1804,14 @@ class SharedPhotoStorage {
         if (from != null) await removeFolderIfEmpty(from);
         break;
     }
-    // Sizes of what is now in the folder, for edit detection.
+    // Sizes of the project's photos now in the folder, for edit detection.
+    // Other files there are not the project's and get no entry.
     if (h.direction != MigrationDirection.toInternal) {
       final listed = await listFolder(h.folder);
+      final names = {for (final it in await _items(projectId)) it.fileName};
       await _updateSizes(projectId, (sizes) {
         for (final f in listed) {
-          sizes[f.name] = f.size;
+          if (names.contains(f.name)) sizes[f.name] = f.size;
         }
       });
     }
@@ -1825,8 +1909,12 @@ class SharedPhotoStorage {
       limitedAccess: scanAccessLimited(access),
       confirmedOwned: ownershipConfirmed(s.sharedOwned),
     );
+    // Sizes only for the project's own photos: a file the user added stays
+    // unknown to the project until it is imported.
+    final expectedNames = {for (final e in expected) e.name};
     await _updateSizes(projectId, (sizes) {
       for (final f in folder) {
+        if (!expectedNames.contains(f.name)) continue;
         if (!sizes.containsKey(f.name) || result.changed.contains(f.name)) {
           sizes[f.name] = f.size;
         }
@@ -2085,22 +2173,31 @@ class _SharedMigrationOps implements MigrationOps {
   }
 
   @override
-  void onMoved(MigrationItem item) {
+  void onMoved(MigrationItem item, MoveOrigin origin) {
+    final name = item.fileName;
     if (dir == MigrationDirection.toInternal) {
-      s._noteInternal(projectId, item.fileName);
-    } else if (dir == MigrationDirection.move) {
-      // A move keeps the file's owner.
-      s._noteShared(
-        projectId,
-        item.fileName,
-        owned: s._states[projectId]?.sharedOwned[item.fileName],
-      );
-    } else {
-      s._noteShared(
-        projectId,
-        item.fileName,
-        owned: s.usesMediaStore ? true : null,
-      );
+      s._noteInternal(projectId, name);
+      return;
+    }
+    final known = s._states[projectId]?.sharedOwned[name];
+    switch (origin) {
+      case MoveOrigin.transferred:
+        // A copy AgeLapse wrote is its own; a move keeps the file's owner.
+        s._noteShared(
+          projectId,
+          name,
+          owned: dir == MigrationDirection.move
+              ? known
+              : (s.usesMediaStore ? true : null),
+          placed: dir == MigrationDirection.move ? null : true,
+        );
+      case MoveOrigin.adopted:
+        // A file that was there already: who owns it is not known (it may
+        // be from before a reinstall), and AgeLapse did not put it there.
+        s._noteShared(projectId, name, owned: null, placed: false);
+      case MoveOrigin.resumed:
+        // Noted when it was copied in the interrupted run.
+        s._noteShared(projectId, name, owned: known);
     }
   }
 }

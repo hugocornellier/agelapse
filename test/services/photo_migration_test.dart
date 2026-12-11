@@ -20,6 +20,7 @@ class FileOps implements MigrationOps {
   final Set<String> keepSource = {};
 
   final List<String> moved = [];
+  final Map<String, MoveOrigin> origins = {};
 
   FileOps(this.from, this.to);
 
@@ -68,7 +69,10 @@ class FileOps implements MigrationOps {
   }
 
   @override
-  void onMoved(MigrationItem item) => moved.add(item.timestamp);
+  void onMoved(MigrationItem item, MoveOrigin origin) {
+    moved.add(item.timestamp);
+    origins[item.timestamp] = origin;
+  }
 }
 
 void main() {
@@ -254,12 +258,36 @@ void main() {
   test('an identical file already there is adopted', () async {
     await File(p.join(internal, '1001.jpg')).copy(p.join(shared, '1001.jpg'));
     final j = await newJournal();
-    final r = await PhotoMigrationEngine(
-      j,
-      FileOps(internal, shared),
-    ).run(items);
+    final ops = FileOps(internal, shared);
+    final r = await PhotoMigrationEngine(j, ops).run(items);
     expect(r.complete, isTrue);
     expect(r.moved, 5);
+    // The backend learns which copy it did not write itself.
+    expect(ops.origins['1001'], MoveOrigin.adopted);
+    for (final ts in ['1002', '1003', '1004', '1005']) {
+      expect(ops.origins[ts], MoveOrigin.transferred);
+    }
+  });
+
+  test('each way a destination copy is reached tells its origin', () async {
+    final j = await newJournal();
+    // 1001 done in an earlier run, 1002 copied but its source not removed,
+    // 1003 at the destination with its journal line lost.
+    await File(p.join(internal, '1001.jpg')).rename(p.join(shared, '1001.jpg'));
+    await j.record('1001', MigrationState.done);
+    await File(p.join(internal, '1002.jpg')).copy(p.join(shared, '1002.jpg'));
+    await j.record('1002', MigrationState.copied);
+    await File(p.join(internal, '1003.jpg')).rename(p.join(shared, '1003.jpg'));
+    final ops = FileOps(internal, shared);
+    final r = await PhotoMigrationEngine(j, ops).run(items);
+    expect(r.complete, isTrue);
+    expect(ops.origins, {
+      '1001': MoveOrigin.resumed,
+      '1002': MoveOrigin.resumed,
+      '1003': MoveOrigin.adopted,
+      '1004': MoveOrigin.transferred,
+      '1005': MoveOrigin.transferred,
+    });
   });
 
   test('a photo gone from both places is reported missing', () async {

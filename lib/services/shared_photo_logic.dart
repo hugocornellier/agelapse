@@ -665,9 +665,25 @@ String encodeOwnership(Map<String, bool> owners) => jsonEncode(owners);
 /// Version of the stamped ownership file ([encodeOwnershipFile]).
 const int ownershipFileVersion = 2;
 
-/// The ownership file as stored: the owner map with the install it was
-/// written by ([installId], which changes on every install of the app, on
-/// this phone or another) and the Android version it was written on.
+/// What AgeLapse knows about the files in a project's shared folder: their
+/// [owners] (see [decodeOwnership]) and the names it [placed] there itself
+/// (a new photo copied in, a gallery photo moved in by a Move import, a
+/// photo moved there by a migration). Only placed names and the project's
+/// photo rows are the project's files when it is deleted with "Delete
+/// photos"; a file merely seen in the folder is not.
+class OwnershipState {
+  final Map<String, bool> owners;
+  final Set<String> placed;
+
+  const OwnershipState(this.owners, this.placed);
+
+  static const empty = OwnershipState({}, {});
+}
+
+/// The ownership file as stored: the owner map and the placed names with the
+/// install it was written by ([installId], which changes on every install of
+/// the app, on this phone or another) and the Android version it was
+/// written on.
 ///
 /// What a file says about owners is only true for the install that wrote
 /// it: after a reinstall, or a backup restored or moved to a new phone,
@@ -677,11 +693,13 @@ String encodeOwnershipFile({
   required String installId,
   required int sdkInt,
   required Map<String, bool> owners,
+  Set<String> placed = const {},
 }) => jsonEncode({
   'v': ownershipFileVersion,
   'install': installId,
   'sdk': sdkInt,
   'owners': owners,
+  'placed': placed.toList()..sort(),
 });
 
 /// Reads an ownership file written by [encodeOwnershipFile]. Returns empty
@@ -689,23 +707,36 @@ String encodeOwnershipFile({
 /// format (the plain map, which carries no install), a file written by
 /// another install, or when [installId] is unknown (empty). Owners written
 /// before Android 11 ([sdkInt] < 30) are dropped once the phone runs 11 or
-/// later: Android 10 does not tell owners, so they were never sure.
-Map<String, bool> decodeOwnershipFile(
+/// later: Android 10 does not tell owners, so they were never sure (the
+/// placed names stay: who put a file there does not depend on it).
+OwnershipState decodeOwnershipFile(
   String? json, {
   required String installId,
   required int sdkInt,
 }) {
-  if (json == null || json.isEmpty || installId.isEmpty) return {};
+  if (json == null || json.isEmpty || installId.isEmpty) {
+    return OwnershipState.empty;
+  }
   try {
     final m = jsonDecode(json);
-    if (m is! Map || m['v'] != ownershipFileVersion) return {};
-    if (m['install'] != installId) return {};
+    if (m is! Map || m['v'] != ownershipFileVersion) {
+      return OwnershipState.empty;
+    }
+    if (m['install'] != installId) return OwnershipState.empty;
     final writtenOn = m['sdk'];
-    if (writtenOn is! int) return {};
-    if (writtenOn < 30 && sdkInt >= 30) return {};
-    return decodeOwnership(jsonEncode(m['owners']));
+    if (writtenOn is! int) return OwnershipState.empty;
+    final placedRaw = m['placed'];
+    final placed = <String>{
+      if (placedRaw is List)
+        for (final n in placedRaw)
+          if (n is String) n,
+    };
+    final owners = writtenOn < 30 && sdkInt >= 30
+        ? <String, bool>{}
+        : decodeOwnership(jsonEncode(m['owners']));
+    return OwnershipState(owners, placed);
   } catch (_) {
-    return {};
+    return OwnershipState.empty;
   }
 }
 
@@ -803,9 +834,10 @@ class TrashQueue {
 
 /// Files to delete from a project's shared folder when the project is
 /// deleted with "Delete photos": only names the project knows ([dbNames]:
-/// its photo rows, trash included; [recordedNames]: files AgeLapse recorded
-/// a size or owner for), and only those still in the folder. Anything else
-/// in the folder (a file the user put there) stays.
+/// its photo rows, trash included; [recordedNames]: files AgeLapse placed
+/// in the folder itself, see [OwnershipState.placed]), and only those still
+/// in the folder. Anything else in the folder (a file the user or another
+/// app put there, even one AgeLapse listed or measured) stays.
 List<String> projectFilesToDelete({
   required Iterable<String> inFolder,
   required Set<String> dbNames,
