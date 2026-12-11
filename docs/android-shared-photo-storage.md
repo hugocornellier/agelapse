@@ -409,7 +409,11 @@ Journal:
 - Cancel (not a retry): the user can cancel; the photo in progress is finished, then the
   photos already moved are moved back with the same engine in the other
   direction (rollback), so the project ends in the mode it started in. The
-  rollback has its own journal and is resumable the same way.
+  rollback has its own journal and is resumable the same way. It takes the
+  place of the forward journal in one step (`MigrationJournal.replace`:
+  written to `<journal>.new`, flushed, then renamed over the old one), so a
+  kill at any point leaves one whole journal and the photos are listed in
+  every folder they are in.
   - A rollback of a rename (a "move") that cannot put every photo back keeps
     its journal and leaves the folder setting alone: the photos left in the
     new folder are only listed through that journal. The next project open

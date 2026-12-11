@@ -1589,4 +1589,65 @@ void main() {
       expect(Directory(native.dirOf('A3 new')).existsSync(), isFalse);
     });
   });
+
+  group('review4 B: a kill while a rename rollback starts', () {
+    tearDown(() => MigrationJournal.debugBeforeReplace = null);
+
+    test(
+      'the forward journal stays until the rollback one replaces it',
+      () async {
+        final id = await newSharedProject('B1');
+        const all = ['1700000130000', '1700000131000', '1700000132000'];
+        for (final ts in all) {
+          await takePhoto(id, ts);
+        }
+        final path = await storage.debugJournalPath(id);
+        var checked = false;
+        MigrationJournal.debugBeforeReplace = () async {
+          // Between writing the rollback journal and swapping it in: the
+          // forward journal is still the record, whole.
+          final j = await MigrationJournal.load(path);
+          expect(j!.header.rollback, isFalse);
+          expect(j.header.fromFolder, 'B1');
+          checked = true;
+          throw const FileSystemException('killed');
+        };
+        var checks = 0;
+        await expectLater(
+          storage.migrate(
+            id,
+            MigrationDirection.move,
+            newFolder: 'B1 new',
+            isCancelled: () => ++checks > 2,
+          ),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(checked, isTrue);
+        MigrationJournal.debugBeforeReplace = null;
+        await restart();
+
+        // Photos are split between the two folders, and all are found.
+        expect(await storage.hasPendingMigration(id), isTrue);
+        for (final ts in all) {
+          final where = await storage.resolveRawPath(
+            id,
+            '$ts.jpg',
+            p.join(await DirUtils.getRawPhotoDirPath(id), '$ts.jpg'),
+          );
+          expect(File(where).readAsStringSync(), 'photo $ts', reason: ts);
+        }
+        // The next open finishes the rename.
+        final r = await storage.resumePending(id);
+        expect(r!.result.failed, isEmpty);
+        expect(await storage.hasPendingMigration(id), isFalse);
+        expect(await storage.folderOf(id), 'B1 new');
+        for (final ts in all) {
+          expect(
+            File(p.join(native.dirOf('B1 new'), '$ts.jpg')).readAsStringSync(),
+            'photo $ts',
+          );
+        }
+      },
+    );
+  });
 }

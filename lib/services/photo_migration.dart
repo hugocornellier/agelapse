@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
 /// Resumable, per-photo migration of a project's source photos between
 /// app-private storage and Pictures/AgeLapse (and between two folders there,
 /// on a project rename). See docs/android-shared-photo-storage.md.
@@ -127,6 +129,34 @@ class MigrationJournal {
     await file.writeAsString('${jsonEncode(header.toJson())}\n', flush: true);
     return MigrationJournal._(file, header);
   }
+
+  /// Replaces [old] with a new journal for [header] in one step (a
+  /// rollback taking over from the migration it puts back). The new journal
+  /// is written next to the old one, flushed, then renamed over it, so a
+  /// kill at any point leaves a whole journal at the path: the old one or
+  /// the new one, never none.
+  static Future<MigrationJournal> replace(
+    MigrationJournal old,
+    MigrationHeader header,
+  ) async {
+    final path = old.file.path;
+    final next = File('$path$replaceSuffix');
+    // A leftover of a kill before the rename is never the record: the
+    // journal at [path] is.
+    if (await next.exists()) await next.delete();
+    await next.writeAsString('${jsonEncode(header.toJson())}\n', flush: true);
+    await debugBeforeReplace?.call();
+    await next.rename(path);
+    return MigrationJournal._(File(path), header);
+  }
+
+  /// Suffix of the file [replace] writes before renaming it into place.
+  static const replaceSuffix = '.new';
+
+  /// Runs in [replace] after the new journal is written and before it
+  /// takes the old one's place (tests: a kill at that point).
+  @visibleForTesting
+  static Future<void> Function()? debugBeforeReplace;
 
   /// Reads an existing journal, or returns null if there is none or its
   /// header is unreadable.

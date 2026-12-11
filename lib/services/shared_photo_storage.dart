@@ -2063,14 +2063,15 @@ class SharedPhotoStorage {
               journal.stateOf(it.timestamp) == MigrationState.copied)
             it,
       ];
-      await journal.delete();
       final reverse = switch (h.direction) {
         MigrationDirection.toShared => MigrationDirection.toInternal,
         MigrationDirection.toInternal => MigrationDirection.toShared,
         MigrationDirection.move => MigrationDirection.move,
       };
-      final rj = await MigrationJournal.create(
-        journal.file.path,
+      // Takes the place of the journal in one step: a kill leaves one of the
+      // two, so the photos are always listed in every folder they are in.
+      final rj = await MigrationJournal.replace(
+        journal,
         MigrationHeader(
           direction: reverse,
           folder: h.direction == MigrationDirection.move

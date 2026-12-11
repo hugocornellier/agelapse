@@ -349,4 +349,78 @@ void main() {
     expect(plain.retry, isFalse);
     expect(plain.toJson().containsKey('retry'), isFalse);
   });
+
+  group('replacing a journal', () {
+    const forward = MigrationHeader(
+      direction: MigrationDirection.move,
+      folder: 'B',
+      fromFolder: 'A',
+      startedMs: 1,
+    );
+    const back = MigrationHeader(
+      direction: MigrationDirection.move,
+      folder: 'A',
+      fromFolder: 'B',
+      startedMs: 2,
+      rollback: true,
+    );
+
+    tearDown(() => MigrationJournal.debugBeforeReplace = null);
+
+    test('the path always holds a whole journal', () async {
+      final old = await MigrationJournal.create(journalPath, forward);
+      await old.record('1001', MigrationState.done);
+      final before = File(journalPath).readAsStringSync();
+      // A leftover of an earlier kill is not taken for the new journal.
+      File(
+        '$journalPath${MigrationJournal.replaceSuffix}',
+      ).writeAsStringSync('torn');
+      MigrationJournal.debugBeforeReplace = () async {
+        // A kill here: the old journal is still there, whole.
+        expect(File(journalPath).readAsStringSync(), before);
+        final next = await MigrationJournal.load(
+          '$journalPath${MigrationJournal.replaceSuffix}',
+        );
+        expect(next!.header.rollback, isTrue);
+      };
+      final rj = await MigrationJournal.replace(old, back);
+      expect(rj.file.path, journalPath);
+      expect(
+        File('$journalPath${MigrationJournal.replaceSuffix}').existsSync(),
+        isFalse,
+      );
+      final loaded = (await MigrationJournal.load(journalPath))!;
+      expect(loaded.header.rollback, isTrue);
+      expect(loaded.header.folder, 'A');
+      expect(loaded.stateOf('1001'), isNull);
+      await rj.record('1001', MigrationState.done);
+      expect(
+        (await MigrationJournal.load(journalPath))!.stateOf('1001'),
+        MigrationState.done,
+      );
+    });
+
+    test('a kill before the swap leaves the old journal', () async {
+      final old = await MigrationJournal.create(journalPath, forward);
+      await old.record('1001', MigrationState.done);
+      final before = File(journalPath).readAsStringSync();
+      MigrationJournal.debugBeforeReplace = () async =>
+          throw const FileSystemException('killed');
+      await expectLater(
+        MigrationJournal.replace(old, back),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(File(journalPath).readAsStringSync(), before);
+      final loaded = (await MigrationJournal.load(journalPath))!;
+      expect(loaded.header.rollback, isFalse);
+      expect(loaded.stateOf('1001'), MigrationState.done);
+      // The next replace starts clean over the leftover.
+      MigrationJournal.debugBeforeReplace = null;
+      await MigrationJournal.replace(loaded, back);
+      expect(
+        (await MigrationJournal.load(journalPath))!.header.rollback,
+        isTrue,
+      );
+    });
+  });
 }
