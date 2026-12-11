@@ -225,8 +225,10 @@ minSdk is 28.
   for everything) is ignored and rebuilt from listings. On API 29 nothing is
   recorded as owned. With full read access a listing also drops the names
   that are neither in the folder nor in the database (files deleted outside
-  AgeLapse), so stale entries do not stay forever. Under partial access
-  nothing is dropped: an unseen name may only be invisible.
+  AgeLapse), so stale entries do not stay forever. A file in the folder an
+  unfinished rename is moving from counts as in the folder, so the photos it
+  has not moved yet stay recorded. Under partial access nothing is dropped:
+  an unseen name may only be invisible.
   The placed names (written by a capture, an import or a migration of this
   install, never names merely seen in a listing) and the database names are
   what "Delete project" removes from the folder; a foreign file that happens
@@ -305,7 +307,9 @@ Preconditions:
   flows ask for access first ("Allow all photos" under "Select photos"); if
   it is still missing the preflight returns `no_read_access`, nothing is
   moved or journaled, and the dialog "Photos not moved" says why. A pending
-  journal of such a move waits the same way and resumes once access is back.
+  journal of such a move waits the same way and resumes once access is back;
+  for a rename its dialog names the old folder, where the photos not moved
+  yet are.
 
 Steps per photo (every photo of the project, including those in Recently
 Deleted):
@@ -356,6 +360,8 @@ folders and names both ("in Pictures/AgeLapse/New and Pictures/AgeLapse/Old",
 (not yet moved to Pictures, or already moved back), which go with the project
 either way. "Delete photos" deletes the project's files from both folders and
 removes each one left empty; "Keep photos" leaves both folders as they are.
+The question is asked from Settings and from the project list (long press a
+project, then Delete Project) alike.
 The journal goes with the project's state. Photos that failed stay where they were and are still found; the
 result dialog says how many and points to Settings.
 
