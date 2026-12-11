@@ -604,6 +604,22 @@ class DB {
     'linked_source_managed_by_app': 'false',
     'linked_source_last_scan_started_at': '0',
     'linked_source_last_scan_completed_at': '0',
+    // Android shared photo storage (per project): where the source photos
+    // live ('internal' or 'shared'), the folder under Pictures/AgeLapse, and
+    // the two ask-twice prompt states, names the user chose not to import,
+    // the copy-on-import info (per project shown, global hidden), and a
+    // restore of the photos already in the folder ('pending' until done).
+    'photo_storage_mode': 'internal',
+    'photo_storage_folder': '',
+    'photo_storage_restore': '',
+    'photo_storage_offer': '',
+    'gallery_cleanup_offer': '',
+    'photo_storage_ignored': '[]',
+    'import_copy_info_shown': 'false',
+    'import_copy_info_hidden': 'false',
+    // Global: move or copy gallery imports into shared projects
+    // ('ask', 'move', 'copy').
+    'import_move_choice': 'ask',
     // Desktop updater (global): whether to check, the last newer release
     // found ("none" or JSON), and the version whose banner was dismissed.
     'check_for_updates': 'true',
@@ -792,6 +808,20 @@ class DB {
       limit: 1,
     );
     return rows.isEmpty ? null : rows.first;
+  }
+
+  /// Fingerprints of the *active* photos of [projectId] (the set
+  /// [findPhotoByFingerprint] matches against). Rows without one are left
+  /// out.
+  Future<Set<String>> activeFingerprints(int projectId) async {
+    final db = await database;
+    final rows = await db.query(
+      photoActiveView,
+      columns: ['fingerprint'],
+      where: 'projectID = ? AND fingerprint IS NOT NULL',
+      whereArgs: [projectId],
+    );
+    return {for (final r in rows) r['fingerprint'] as String};
   }
 
   /// Sets `fingerprint` on the row identified by (timestamp, projectId),
@@ -1759,6 +1789,22 @@ class DB {
       photoActiveView,
       where: 'projectID = ?',
       whereArgs: [projectID],
+    );
+  }
+
+  /// `timestamp`, `fileExtension`, `imageLength` and `deletedAt` of every
+  /// photo of [projectID], including soft-deleted ones (their source file
+  /// still exists until they are purged). Oldest first.
+  Future<List<Map<String, dynamic>>> getAllPhotoFilesIncludingDeleted(
+    int projectID,
+  ) async {
+    final db = await database;
+    return await db.query(
+      photoTable,
+      columns: ['timestamp', 'fileExtension', 'imageLength', 'deletedAt'],
+      where: 'projectID = ?',
+      whereArgs: [projectID],
+      orderBy: '$_orderByTimestamp ASC',
     );
   }
 

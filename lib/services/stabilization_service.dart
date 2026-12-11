@@ -12,6 +12,7 @@ import 'face_stabilizer.dart';
 import 'isolate_manager.dart';
 import 'isolate_pool.dart';
 import 'log_service.dart';
+import 'shared_photo_storage.dart';
 import 'ordered_reveal_gate.dart';
 import 'stabilization_benchmark.dart';
 import 'stabilization_progress.dart';
@@ -147,6 +148,15 @@ class StabilizationService {
         await _stopRun(previousRun.future, 'new run for project $projectId');
       }
       if (!_isCurrent(myGen)) {
+        run.complete(false);
+        return false;
+      }
+      // Photos are moving between app storage and Pictures; the run starts
+      // again when the move is done.
+      if (SharedPhotoStorage.instance.isMigrating(projectId)) {
+        LogService.instance.log(
+          'StabilizationService: photo move running, not starting',
+        );
         run.complete(false);
         return false;
       }
@@ -820,7 +830,11 @@ class StabilizationService {
 
     try {
       final rawPhotoPath =
-          '${await DirUtils.getRawPhotoDirPath(projectId)}/${photo['timestamp']}${photo['fileExtension']}';
+          await DirUtils.getRawPhotoPathFromTimestampAndProjectId(
+            photo['timestamp'].toString(),
+            projectId,
+            fileExtension: photo['fileExtension'] as String?,
+          );
       final result = await CrashLoopGuard.instance.runPhoto(
         projectId,
         photo['timestamp']?.toString(),

@@ -1,11 +1,15 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- For Android 12 and below -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
+    <!-- Android 10 writes photos into Pictures/AgeLapse with file APIs
+         (legacy storage). camera_android_camerax caps this at 28, which
+         would leave Android 10 without write access. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29"
+        tools:replace="android:maxSdkVersion"/>
     <!-- For Android 13+ -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
-    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
-    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO"/>
     <uses-permission android:name="android.permission.WRITE_MEDIA_IMAGES"/>
     <uses-permission android:name="android.permission.WRITE_MEDIA_VIDEO"/>
     <uses-permission android:name="android.permission.CAMERA"/>
@@ -19,6 +23,7 @@
     <application
             android:label="AgeLapse"
             android:name="${applicationName}"
+            android:requestLegacyExternalStorage="true"
             android:icon="@mipmap/ic_launcher">
 
         <!-- Local‐notifications receivers -->

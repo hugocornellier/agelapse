@@ -2,7 +2,9 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as path;
 import '../screens/create_project_page.dart';
+import '../services/shared_photo_flows.dart';
 import '../services/database_helper.dart';
+import '../services/shared_photo_storage.dart';
 import '../styles/styles.dart';
 import '../utils/dir_utils.dart';
 import '../utils/gallery_utils.dart';
@@ -112,6 +114,24 @@ class ProjectSelectionSheetState extends State<ProjectSelectionSheet> {
     );
     if (pngPath != null) {
       return pngPath;
+    }
+
+    if (await SharedPhotoStorage.instance.isShared(projectId)) {
+      // The photos are in Pictures/AgeLapse: take the oldest from the database.
+      final photos = await DB.instance.getPhotosByProjectID(projectId);
+      if (photos.isEmpty) return "";
+      final first = photos.reduce(
+        (a, b) =>
+            (int.tryParse(a['timestamp'].toString()) ?? 0) <=
+                (int.tryParse(b['timestamp'].toString()) ?? 0)
+            ? a
+            : b,
+      );
+      return DirUtils.getRawPhotoPathFromTimestampAndProjectId(
+        first['timestamp'].toString(),
+        projectId,
+        fileExtension: first['fileExtension'] as String?,
+      );
     }
 
     final String rawPhotoDirPath = await DirUtils.getRawPhotoDirPath(projectId);
@@ -631,6 +651,15 @@ class ProjectSelectionSheetState extends State<ProjectSelectionSheet> {
                     _getProjects();
                     if (!context.mounted) return;
                     Navigator.pop(context);
+                    // Rename the project's Pictures/AgeLapse folder too.
+                    final pageContext = this.context;
+                    if (pageContext.mounted) {
+                      await SharedPhotoFlows.afterRename(
+                        pageContext,
+                        project['id'],
+                        newName,
+                      );
+                    }
                   },
                 ),
                 const SizedBox(height: 8),
@@ -654,7 +683,20 @@ class ProjectSelectionSheetState extends State<ProjectSelectionSheet> {
 
     if (confirmed == true) {
       final deletedProjectId = project['id'];
-      await ProjectUtils.deleteProject(deletedProjectId);
+      // Photos in Pictures/AgeLapse: keep (default) or delete them too.
+      // [context] belongs to the options sheet, which is closed by now, so
+      // the question is asked on this sheet's own context.
+      final pageContext = this.context;
+      final deleteShared = pageContext.mounted
+          ? await SharedPhotoFlows.askDeleteSharedPhotos(
+              pageContext,
+              deletedProjectId,
+            )
+          : null;
+      await ProjectUtils.deleteProject(
+        deletedProjectId,
+        deleteSharedPhotos: deleteShared == true,
+      );
 
       // If we deleted the currently active project, navigate to ProjectsPage
       if (widget.currentProjectId != null &&

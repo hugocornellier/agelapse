@@ -10,6 +10,9 @@ class BoolSettingSwitch extends StatefulWidget {
   final String? infoContent;
   final bool? showDivider;
 
+  /// False shows the switch greyed out and ignores taps.
+  final bool enabled;
+
   const BoolSettingSwitch({
     super.key,
     required this.title,
@@ -18,6 +21,7 @@ class BoolSettingSwitch extends StatefulWidget {
     this.showInfo,
     this.infoContent,
     this.showDivider,
+    this.enabled = true,
   });
 
   @override
@@ -53,9 +57,10 @@ class BoolSettingSwitchState extends State<BoolSettingSwitch> {
       infoContent: widget.infoContent,
       title: widget.title,
       showDivider: widget.showDivider,
+      disabled: !widget.enabled,
       contentWidget: CupertinoSwitch(
         value: currentValue,
-        onChanged: _handleChanged,
+        onChanged: widget.enabled ? _handleChanged : null,
         activeTrackColor: AppColors.settingsAccent,
         thumbColor: AppColors.textPrimary,
         inactiveTrackColor: AppColors.settingsCardBorder,

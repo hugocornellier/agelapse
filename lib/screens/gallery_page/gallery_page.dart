@@ -15,6 +15,8 @@ import '../../services/log_service.dart';
 import '../../services/user_data_jobs.dart';
 import '../../services/face_stabilizer.dart';
 import '../../services/settings_cache.dart';
+import '../../services/shared_photo_flows.dart';
+import '../../services/shared_photo_storage.dart';
 import '../../services/stab_update_event.dart';
 import '../../services/thumbnail_service.dart';
 import '../../styles/styles.dart';
@@ -158,6 +160,7 @@ class GalleryPageState extends State<GalleryPage>
   late int projectId;
   late String projectIdStr;
   bool importingDialogActive = false;
+  VoidCallback? _afterImportCompleteDialog;
   VoidCallback? closeImportingDialog;
   int photosImported = 0, successfullyImported = 0;
   int gridAxisCount = int.parse(DB.defaultValues['gridAxisCount']!);
@@ -698,6 +701,17 @@ class GalleryPageState extends State<GalleryPage>
         ),
       );
       if (result == null || result.isEmpty) return;
+      if (!mounted) return;
+
+      // Android 10+: copy or move into Pictures/AgeLapse (issue #29).
+      final GalleryImportPrep? prep =
+          await SharedPhotoFlows.beforeGalleryImport(context, projectId, [
+            for (final AssetEntity a in result) int.tryParse(a.id),
+          ]);
+      if (prep == null || !mounted) return;
+      final shared = SharedPhotoStorage.instance;
+      shared.resetImportStats();
+      successfullyImported = 0;
 
       // Write all assets to temp files first
       final List<String> tempPaths = [];
@@ -713,13 +727,26 @@ class GalleryPageState extends State<GalleryPage>
           await tempFile.writeAsBytes(originBytes);
         }
         tempPaths.add(tempPath);
+        final int? mediaId = int.tryParse(asset.id);
+        if (mediaId != null && prep.moveIds.contains(mediaId)) {
+          shared.registerMoveSource(tempPath, mediaId);
+        }
       }
 
       if (tempPaths.isEmpty) return;
 
+      // G2 runs once the "Import Complete" dialog closes, so its snackbar
+      // is not hidden behind that dialog.
+      _afterImportCompleteDialog = () {
+        if (mounted && successfullyImported > 0) {
+          SharedPhotoFlows.afterGalleryImport(context, prep);
+        }
+      };
       try {
-        await _showImportPreview(tempPaths);
+        await _showImportPreview(tempPaths, fromGallery: true);
       } finally {
+        _afterImportCompleteDialog = null;
+        shared.clearMoveSources();
         // Clean up temp files after import or cancel
         for (final tempPath in tempPaths) {
           try {
@@ -1241,7 +1268,13 @@ class GalleryPageState extends State<GalleryPage>
 
   /// Shows the import preview dialog, then runs the actual import if confirmed.
   /// All user-initiated import paths should route through this.
-  Future<void> _showImportPreview(List<String> filePaths) async {
+  ///
+  /// [fromGallery] is set by the gallery picker, which already showed the
+  /// Android shared-storage prompts (issue #29) before the photos were read.
+  Future<void> _showImportPreview(
+    List<String> filePaths, {
+    bool fromGallery = false,
+  }) async {
     if (!mounted) return;
     // Keep images and zip archives (zips are extracted on import)
     final validPaths = filePaths
@@ -1260,6 +1293,14 @@ class GalleryPageState extends State<GalleryPage>
       }
       return;
     }
+
+    // Android 10+: imports from Files or a zip are copies; E offers to
+    // store the project in Pictures/AgeLapse first.
+    if (!fromGallery &&
+        !await SharedPhotoFlows.beforeFileImport(context, projectId)) {
+      return;
+    }
+    if (!mounted) return;
 
     // Show preview dialog
     final List<ImportPreviewItem>? result = await showImportPreviewDialog(
@@ -1337,6 +1378,8 @@ class GalleryPageState extends State<GalleryPage>
     if (importingDialogActive) {
       closeImportingDialog!();
     }
+    final after = _afterImportCompleteDialog;
+    _afterImportCompleteDialog = null;
     showStyledInfoDialog(
       context,
       'Imported: $imported\nSkipped (already imported): $skipped',
@@ -1345,7 +1388,7 @@ class GalleryPageState extends State<GalleryPage>
       iconColor: AppColors.success,
       primaryActionLabel: 'View Stabilized',
       onPrimaryAction: () => _tabController.animateTo(0),
-    );
+    ).then((_) => after?.call());
   }
 
   /// Shared completion steps for all import flows (file picker, drop zone,
@@ -1788,7 +1831,7 @@ class GalleryPageState extends State<GalleryPage>
   }
 
   Widget _buildImageTile(String imagePath) {
-    final bool isRawPhoto = imagePath.contains(DirUtils.photosRawDirname);
+    final bool isRawPhoto = DirUtils.isRawPhotoPath(imagePath);
     Widget tile;
     if (isRawPhoto) {
       tile = _buildRawThumbnail(imagePath);
@@ -2096,13 +2139,9 @@ class GalleryPageState extends State<GalleryPage>
         if (success) {
           deleted++;
           // Clear thumbnail cache
-          final String switched = toDelete.path.replaceAll(
-            DirUtils.photosRawDirname,
-            DirUtils.thumbnailDirname,
-          );
-          final String thumbnailPath = path.join(
-            path.dirname(switched),
-            "${path.basenameWithoutExtension(toDelete.path)}.jpg",
+          final String thumbnailPath = DirUtils.thumbnailPathForRaw(
+            toDelete.path,
+            projectId,
           );
           ThumbnailService.instance.clearCache(thumbnailPath);
         } else {
@@ -2601,11 +2640,7 @@ class GalleryPageState extends State<GalleryPage>
     if (isStabilized) {
       thumbnailPath = FaceStabilizer.getStabThumbnailPath(filepath);
     } else {
-      final String switched = filepath.replaceAll(
-        DirUtils.photosRawDirname,
-        DirUtils.thumbnailDirname,
-      );
-      thumbnailPath = path.join(path.dirname(switched), "$timestamp.jpg");
+      thumbnailPath = DirUtils.thumbnailPathForRaw(filepath, widget.projectId);
     }
 
     return GestureDetector(
@@ -2736,17 +2771,12 @@ class GalleryPageState extends State<GalleryPage>
       final int sdkInt = androidInfo.version.sdkInt;
       try {
         if (sdkInt >= 33) {
-          PermissionStatus imagesStatus = await Permission.photos.request();
-          PermissionStatus videosStatus = await Permission.videos.request();
-          PermissionStatus audioStatus = await Permission.audio.request();
-          if (imagesStatus.isGranted &&
-              videosStatus.isGranted &&
-              audioStatus.isGranted) {
-            return;
-          }
-          if (imagesStatus.isPermanentlyDenied ||
-              videosStatus.isPermanentlyDenied ||
-              audioStatus.isPermanentlyDenied) {
+          // Photos only (READ_MEDIA_IMAGES): imports never read videos or
+          // audio. Android 14 "Select photos" is enough to pick.
+          final PermissionStatus imagesStatus = await Permission.photos
+              .request();
+          if (imagesStatus.isGranted || imagesStatus.isLimited) return;
+          if (imagesStatus.isPermanentlyDenied) {
             await openAppSettings();
           }
         } else {
@@ -2815,13 +2845,9 @@ class GalleryPageState extends State<GalleryPage>
   }) async {
     final bool success = await ProjectUtils.deleteImage(image, projectId);
     if (success) {
-      final String switched = image.path.replaceAll(
-        DirUtils.photosRawDirname,
-        DirUtils.thumbnailDirname,
-      );
-      final String thumbnailPath = path.join(
-        path.dirname(switched),
-        "${path.basenameWithoutExtension(image.path)}.jpg",
+      final String thumbnailPath = DirUtils.thumbnailPathForRaw(
+        image.path,
+        projectId,
       );
       ThumbnailService.instance.clearCache(thumbnailPath);
       _loadImages();

@@ -279,12 +279,16 @@ class _ImportPreviewDialogState extends State<ImportPreviewDialog> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: AppTypography.sm,
-                    color: AppColors.textSecondary,
-                    fontWeight: FontWeight.w600,
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: AppTypography.sm,
+                      color: AppColors.textSecondary,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 4),
@@ -456,42 +460,63 @@ class _ImportPreviewDialogState extends State<ImportPreviewDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              children: [
-                DialogTitleRow(
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final title = DialogTitleRow(
                   icon: Icons.photo_library_outlined,
                   title: 'Review Import',
                   iconColor: AppColors.accent,
                   iconBackgroundColor: AppColors.accent.withValues(alpha: 0.15),
-                ),
-                const Spacer(),
-                Text(
-                  'Order by Filename (Force)',
-                  style: TextStyle(
-                    fontSize: AppTypography.sm,
-                    color: AppColors.textSecondary,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                SizedBox(
-                  height: 24,
-                  child: FittedBox(
-                    child: CupertinoSwitch(
-                      value: _useFilenameOrder,
-                      onChanged: _onToggleFilenameOrder,
-                      activeTrackColor: AppColors.accent,
+                );
+                final controls = <Widget>[
+                  Flexible(
+                    child: Text(
+                      'Order by Filename (Force)',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: AppTypography.sm,
+                        color: AppColors.textSecondary,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(width: 12),
-                Text(
-                  '${_items.length} files',
-                  style: TextStyle(
-                    fontSize: AppTypography.sm,
-                    color: AppColors.textSecondary,
+                  const SizedBox(width: 6),
+                  SizedBox(
+                    height: 24,
+                    child: FittedBox(
+                      child: CupertinoSwitch(
+                        value: _useFilenameOrder,
+                        onChanged: _onToggleFilenameOrder,
+                        activeTrackColor: AppColors.accent,
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                  const SizedBox(width: 12),
+                  Text(
+                    '${_items.length} files',
+                    style: TextStyle(
+                      fontSize: AppTypography.sm,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ];
+                // A phone is too narrow for the title and the controls on
+                // one line, so the controls go on a line of their own.
+                if (constraints.maxWidth < 560) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      title,
+                      const SizedBox(height: 10),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: controls,
+                      ),
+                    ],
+                  );
+                }
+                return Row(children: [title, const Spacer(), ...controls]);
+              },
             ),
             const SizedBox(height: 12),
             _buildDateInfoCard(),
