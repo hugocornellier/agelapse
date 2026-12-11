@@ -515,6 +515,20 @@ List<DuplicateMatch> withoutRecentGalleryCopies(
 
 /// Snackbar text after an import that moved photos (G2), or null when no
 /// photo was moved.
+/// After a gallery import: originals that were moved into the folder but
+/// did not match the photo, now kept aside there under their own names.
+/// Null when there are none.
+String? movedAsideMessage(List<String> paths, String folderDisplay) {
+  if (paths.isEmpty) return null;
+  final names = paths.map((e) => e.split('/').last).join(', ');
+  return paths.length == 1
+      ? 'One original changed while it was moved, so the project uses a '
+            'copy. The original is kept in $folderDisplay as $names.'
+      : '${paths.length} originals changed while they were moved, so the '
+            'project uses copies. The originals are kept in $folderDisplay '
+            'as $names.';
+}
+
 String? moveImportMessage({required int moved, required int copied}) {
   if (moved <= 0) return null;
   final noun = moved == 1 ? 'photo' : 'photos';

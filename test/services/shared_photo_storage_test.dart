@@ -50,6 +50,13 @@ class FakeNative {
   /// Names moveToFolder refuses to move (no access to them, say).
   final Set<String> failMove = {};
 
+  /// Gallery photos by MediaStore id (pathForId, moveMedia).
+  final Map<int, String> media = {};
+
+  /// Runs once on the file a moveMedia or rename just put in place (a file
+  /// that changes during the move).
+  void Function(String dest)? afterMove;
+
   /// Methods that answer with an error, as the native side does for any
   /// Throwable (an Error included) or a dialog that broke.
   final Set<String> errorOn = {};
@@ -140,11 +147,31 @@ class FakeNative {
       case 'rename':
         final from = File(a['path'] as String);
         final to = p.join(from.parent.path, a['name'] as String);
+        if (File(to).existsSync()) return null;
         from.renameSync(to);
         if (owned.remove(from.path)) owned.add(to);
+        _afterMove(to);
         return to;
+      case 'pathForId':
+        return media[a['id'] as int];
+      case 'moveMedia':
+        final id = a['id'] as int;
+        final from = File(media[id]!);
+        final to = File(p.join(dirOf(a['folder'] as String), a['name']));
+        if (to.existsSync()) return {'error': 'exists'};
+        to.parent.createSync(recursive: true);
+        from.renameSync(to.path);
+        media[id] = to.path;
+        _afterMove(to.path);
+        return {'path': to.path};
     }
     return null;
+  }
+
+  void _afterMove(String dest) {
+    final f = afterMove;
+    afterMove = null;
+    f?.call(dest);
   }
 
   Future<Map<String, Object?>> _delete(List<String> paths, bool ask) async {
@@ -1214,6 +1241,101 @@ void main() {
         expect(File(stays).existsSync(), isTrue);
       },
     );
+  });
+
+  group('fix3 F8: an original that changes during its move is kept aside', () {
+    /// A gallery photo picked for a Move import, and its staged copy.
+    Future<(int, File, File)> importMove(String folder, String ts) async {
+      final id = await newSharedProject(folder);
+      final gallery = Directory(p.join(native.pictures, '..', 'DCIM'));
+      gallery.createSync(recursive: true);
+      final original = File(p.join(gallery.path, 'IMG_$ts.jpg'))
+        ..writeAsStringSync('photo $ts');
+      native.media[int.parse(ts)] = original.path;
+      final staged = await stagePhoto(id, ts);
+      storage.resetImportStats();
+      storage.registerMoveSource('/import/$ts', int.parse(ts));
+      return (id, original, staged);
+    }
+
+    test('moved: renamed aside, the copy placed, the user told', () async {
+      final (id, original, staged) = await importMove('M8a', '1700000110000');
+      native.afterMove = (dest) => File(dest).writeAsStringSync('changed');
+      final placed = await storage.placeNewPhoto(
+        id,
+        staged.path,
+        importSourcePath: '/import/1700000110000',
+      );
+      final dir = native.dirOf('M8a');
+      expect(placed, p.join(dir, '1700000110000.jpg'));
+      expect(File(placed).readAsStringSync(), 'photo 1700000110000');
+      final aside = p.join(dir, 'IMG_1700000110000.jpg');
+      expect(File(aside).readAsStringSync(), 'changed');
+      expect(original.existsSync(), isFalse);
+      expect(storage.importMovedAside, [aside]);
+      expect(storage.importMoved, 0);
+      expect(storage.importCopiedInsteadOfMoved, 1);
+      // The folder check does not offer it as a new photo.
+      expect(await storage.ignoredNames(id), contains('IMG_1700000110000.jpg'));
+      await restart();
+      final scan = await storage.scanFolderChanges(id);
+      expect(scan?.added ?? const <String>[], isEmpty);
+      expect(
+        await storage.resolveRawPath(id, '1700000110000.jpg', staged.path),
+        placed,
+      );
+    });
+
+    test('its own name taken: a free name, nothing overwritten', () async {
+      final (id, _, staged) = await importMove('M8b', '1700000111000');
+      final mine = native.addForeign('M8b', 'IMG_1700000111000.jpg', 'mine');
+      native.afterMove = (dest) => File(dest).writeAsStringSync('changed');
+      final placed = await storage.placeNewPhoto(
+        id,
+        staged.path,
+        importSourcePath: '/import/1700000111000',
+      );
+      expect(File(placed).readAsStringSync(), 'photo 1700000111000');
+      expect(mine.readAsStringSync(), 'mine');
+      final aside = storage.importMovedAside.single;
+      expect(
+        p.basename(aside),
+        matches(RegExp(r'^IMG_1700000111000-original-\d+\.jpg$')),
+      );
+      expect(File(aside).readAsStringSync(), 'changed');
+    });
+
+    test('a file of the folder renamed in place: back to its name', () async {
+      final id = await newSharedProject('M8c');
+      final inFolder = native.addForeign(
+        'M8c',
+        'PXL_1.jpg',
+        'photo 1700000112000',
+      );
+      final staged = await stagePhoto(id, '1700000112000');
+      storage.resetImportStats();
+      storage.registerInPlaceSource('/import/x', inFolder.path);
+      native.afterMove = (dest) => File(dest).writeAsStringSync('changed');
+      final placed = await storage.placeNewPhoto(
+        id,
+        staged.path,
+        importSourcePath: '/import/x',
+      );
+      expect(File(placed).readAsStringSync(), 'photo 1700000112000');
+      expect(inFolder.readAsStringSync(), 'changed');
+      expect(storage.importMovedAside, [inFolder.path]);
+    });
+
+    test('the message names the file and the folder', () {
+      expect(
+        movedAsideMessage([
+          '/x/Pictures/AgeLapse/Mia/IMG_1.jpg',
+        ], 'Pictures/AgeLapse/Mia'),
+        'One original changed while it was moved, so the project uses a '
+        'copy. The original is kept in Pictures/AgeLapse/Mia as IMG_1.jpg.',
+      );
+      expect(movedAsideMessage(const [], 'x'), isNull);
+    });
   });
 
   group('F5: concurrent writes of the state files', () {

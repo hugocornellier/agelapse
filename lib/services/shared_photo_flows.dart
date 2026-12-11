@@ -1124,6 +1124,22 @@ class SharedPhotoFlows {
         _s.importCopiedInsteadOfMoved + prep.recentCopies + prep.albumCopies;
     final msg = moveImportMessage(moved: moved, copied: copied);
     final first = _s.firstMovedPath;
+    final aside = List.of(_s.importMovedAside);
+    if (aside.isNotEmpty) {
+      // Told first and longest: a file of the user's that is not where they
+      // left it.
+      final folder = aside.first.split('/').reversed.skip(1).first;
+      _snack(
+        context,
+        movedAsideMessage(aside, SharedPhotoStorage.displayPath(folder))!,
+        duration: const Duration(seconds: 12),
+        action: SnackBarAction(
+          label: 'View',
+          onPressed: () => unawaited(_s.viewInGallery(aside.first)),
+        ),
+      );
+      return;
+    }
     if (msg != null) {
       _snack(
         context,

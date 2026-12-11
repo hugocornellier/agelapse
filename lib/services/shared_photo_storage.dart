@@ -166,6 +166,11 @@ class SharedPhotoStorage {
   /// The first photo moved since [resetImportStats] (for G2's View action).
   String? firstMovedPath;
 
+  /// Originals an import moved into the folder whose bytes then did not
+  /// match the photo (since [resetImportStats]): each was renamed aside and
+  /// left for the user, and the project uses a copy. Their paths now.
+  final List<String> importMovedAside = [];
+
   /// Android 10+ with the channel answering.
   bool get isSupported => _ready && sdkInt >= 29;
 
@@ -1019,6 +1024,7 @@ class SharedPhotoStorage {
     importMoved = 0;
     importCopiedInsteadOfMoved = 0;
     firstMovedPath = null;
+    importMovedAside.clear();
   }
 
   /// One system dialog for permission to change the given gallery photos
@@ -1197,8 +1203,12 @@ class SharedPhotoStorage {
         return null;
       }
       if (await sha256Of(dest) != stagedHash) {
-        // Should not happen; keep both, the staged copy is used.
+        // Should not happen (the file changed during the move). It is the
+        // user's original, now under the photo's name: it goes aside, under
+        // its own name, so the folder never holds a wrong file as the
+        // photo, and the staged copy is placed instead.
         LogService.instance.log('[SharedPhotos] moved file differs: $dest');
+        await _setAside(projectId, dest, p.basename(original));
         return null;
       }
       await File(stagedPath).delete();
@@ -1219,6 +1229,44 @@ class SharedPhotoStorage {
       LogService.instance.log('[SharedPhotos] move failed: $e');
       return null;
     }
+  }
+
+  /// Renames [path], an original that did not turn out to be the photo,
+  /// to [originalName] (or a free name made from it) in the same folder,
+  /// adds that name to the ones the folder check leaves alone, and lists it
+  /// in [importMovedAside] for the user. Never deletes it.
+  Future<void> _setAside(
+    int projectId,
+    String path,
+    String originalName,
+  ) async {
+    final ext = p.extension(originalName);
+    final stem = p.basenameWithoutExtension(originalName);
+    final stamp = DateTime.now().millisecondsSinceEpoch;
+    String? aside;
+    for (final candidate in [
+      if (originalName != p.basename(path)) originalName,
+      '$stem-original-$stamp$ext',
+    ]) {
+      try {
+        aside = await _channel.invokeMethod<String>('rename', {
+          'path': path,
+          'name': candidate,
+        });
+      } catch (e) {
+        LogService.instance.log('[SharedPhotos] set aside failed: $e');
+      }
+      if (aside != null) break;
+    }
+    if (aside == null) {
+      // Still under the photo's name: the copy cannot take that name and
+      // stays in the app, and the file is reported as it is.
+      importMovedAside.add(path);
+      return;
+    }
+    _noteGone(projectId, p.basename(path));
+    await addIgnoredNames(projectId, [p.basename(aside)]);
+    importMovedAside.add(aside);
   }
 
   // ------------------------------------------------------------ delete
