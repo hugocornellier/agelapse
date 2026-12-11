@@ -461,6 +461,10 @@ class SharedPhotoStorage {
   Future<String> _journalPath(int projectId) async =>
       p.join(await DirUtils.getProjectDirPath(projectId), journalName);
 
+  /// Where the migration journal of [projectId] lives (tests).
+  @visibleForTesting
+  Future<String> debugJournalPath(int projectId) => _journalPath(projectId);
+
   /// How many photos a retry of the last move would move (see
   /// [photosLeftBehind]). Zero while a move is pending (it resumes on its
   /// own) and where shared storage is not supported.
@@ -1623,6 +1627,13 @@ class SharedPhotoStorage {
       return MigrationOutcome.blocked('running');
     }
     try {
+      if (await hasPendingMigration(projectId)) {
+        // An earlier migration is not finished. Its journal may be the only
+        // record of where some photos are (a rename that left photos in the
+        // old folder), so nothing new starts until it is finished
+        // ([resumePending]).
+        return MigrationOutcome.blocked('pending');
+      }
       final s = await _state(projectId);
       String folder;
       String? fromFolder;

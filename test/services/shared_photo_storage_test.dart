@@ -47,6 +47,9 @@ class FakeNative {
   /// Runs before each copyIn: lets a test put a file in the way.
   void Function(String folder, String name)? beforeCopyIn;
 
+  /// Names moveToFolder refuses to move (no access to them, say).
+  final Set<String> failMove = {};
+
   FakeNative(this.pictures);
 
   String dirOf(String folder) => p.join(pictures, 'AgeLapse', folder);
@@ -113,6 +116,20 @@ class FakeNative {
         return true;
       case 'freeBytes':
         return 1 << 40;
+      case 'moveToFolder':
+        final moved = <String, String>{};
+        final dir = dirOf(a['folder'] as String);
+        for (final src in (a['paths'] as List).cast<String>()) {
+          final name = p.basename(src);
+          if (failMove.contains(name) || !File(src).existsSync()) continue;
+          final to = p.join(dir, name);
+          if (File(to).existsSync()) continue;
+          Directory(dir).createSync(recursive: true);
+          File(src).renameSync(to);
+          if (owned.remove(src)) owned.add(to);
+          moved[src] = to;
+        }
+        return {'moved': moved};
       case 'rename':
         final from = File(a['path'] as String);
         final to = p.join(from.parent.path, a['name'] as String);
@@ -679,6 +696,100 @@ void main() {
       await storage.flushTrashMoves();
       await DB.instance.softDeletePhoto(1700000040000, id);
       expect(await storage.photosLeftBehindCount(id), 0);
+    });
+  });
+
+  group('fix3 F1: an unfinished move is never overwritten', () {
+    /// A shared project renamed while one photo cannot be moved: the rename
+    /// keeps its journal, and that photo is only found through it.
+    Future<(int, String)> renameLeavingOne(String from, String to) async {
+      final id = await newSharedProject(from);
+      await takePhoto(id, '1700000060000');
+      await takePhoto(id, '1700000061000');
+      native.failMove.add('1700000061000.jpg');
+      final o = await storage.onProjectRenamed(id, to);
+      expect(o!.result.failed.keys, ['1700000061000']);
+      expect(await storage.hasPendingMigration(id), isTrue);
+      final left = p.join(native.dirOf(from), '1700000061000.jpg');
+      expect(File(left).existsSync(), isTrue);
+      return (id, left);
+    }
+
+    test('pending move journal, then toInternal', () async {
+      final (id, left) = await renameLeavingOne('R1a', 'R1a new');
+      final journal = File(await storage.debugJournalPath(id));
+      final before = journal.readAsStringSync();
+
+      final o = await storage.migrate(id, MigrationDirection.toInternal);
+      expect(o.started, isFalse);
+      expect(o.blockedReason, 'pending');
+      // The journal is untouched, so the photo left behind is still found.
+      expect(journal.readAsStringSync(), before);
+      await restart();
+      final internal = p.join(
+        await DirUtils.getRawPhotoDirPath(id),
+        '1700000061000.jpg',
+      );
+      expect(
+        await storage.resolveRawPath(id, '1700000061000.jpg', internal),
+        left,
+      );
+      expect(await storage.isShared(id), isTrue);
+
+      // Once the move can finish, it does, and the switch works again.
+      native.failMove.clear();
+      final r = await storage.resumePending(id);
+      expect(r!.result.failed, isEmpty);
+      expect(await storage.hasPendingMigration(id), isFalse);
+      expect(File(left).existsSync(), isFalse);
+      final out = await storage.migrate(id, MigrationDirection.toInternal);
+      expect(out.result.failed, isEmpty);
+      expect(File(internal).readAsStringSync(), 'photo 1700000061000');
+      expect(
+        File(
+          p.join(await DirUtils.getRawPhotoDirPath(id), '1700000060000.jpg'),
+        ).readAsStringSync(),
+        'photo 1700000060000',
+      );
+    });
+
+    test('a retry is refused too while a move is pending', () async {
+      final (id, _) = await renameLeavingOne('R1b', 'R1b new');
+      final o = await storage.migrate(
+        id,
+        MigrationDirection.toShared,
+        retry: true,
+      );
+      expect(o.blockedReason, 'pending');
+      final j = await MigrationJournal.load(
+        await storage.debugJournalPath(id),
+      );
+      expect(j!.header.direction, MigrationDirection.move);
+    });
+
+    test('creating a journal never replaces one', () async {
+      final path = p.join(tmp.path, 'j', SharedPhotoStorage.journalName);
+      const h = MigrationHeader(
+        direction: MigrationDirection.move,
+        folder: 'B',
+        fromFolder: 'A',
+        startedMs: 1,
+      );
+      final j = await MigrationJournal.create(path, h);
+      await j.record('1', MigrationState.failed, 'move_failed');
+      final before = File(path).readAsStringSync();
+      await expectLater(
+        MigrationJournal.create(
+          path,
+          const MigrationHeader(
+            direction: MigrationDirection.toInternal,
+            folder: 'B',
+            startedMs: 2,
+          ),
+        ),
+        throwsA(isA<MigrationJournalExists>()),
+      );
+      expect(File(path).readAsStringSync(), before);
     });
   });
 

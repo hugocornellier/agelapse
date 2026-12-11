@@ -98,12 +98,24 @@ class MigrationJournal {
 
   MigrationJournal._(this.file, this.header);
 
+  /// Starts a new journal at [path]. Never replaces one: a journal still
+  /// there belongs to a migration that is not finished, and it may be the
+  /// only record of where some photos are (a rename that left photos in
+  /// the old folder). Throws [MigrationJournalExists] then; the caller
+  /// finishes or deletes the old journal first.
   static Future<MigrationJournal> create(
     String path,
     MigrationHeader header,
   ) async {
     final file = File(path);
     await file.parent.create(recursive: true);
+    try {
+      // Exclusive: fails when the file exists, without touching it.
+      await file.create(exclusive: true);
+    } on FileSystemException {
+      if (await file.exists()) throw MigrationJournalExists(path);
+      rethrow;
+    }
     await file.writeAsString('${jsonEncode(header.toJson())}\n', flush: true);
     return MigrationJournal._(file, header);
   }
@@ -175,6 +187,14 @@ class MigrationJournal {
   Future<void> delete() async {
     if (await file.exists()) await file.delete();
   }
+}
+
+/// [MigrationJournal.create] found a journal at its path and left it alone.
+class MigrationJournalExists implements Exception {
+  final String path;
+  MigrationJournalExists(this.path);
+  @override
+  String toString() => 'MigrationJournalExists($path)';
 }
 
 class MigrationCopyFailure implements Exception {

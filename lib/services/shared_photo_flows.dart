@@ -203,11 +203,50 @@ class SharedPhotoFlows {
     }
   }
 
+  /// Finishes a migration that is not done yet (its journal is still
+  /// there): asks for the read access it needs, then runs it. True when
+  /// nothing is pending any more.
+  static Future<bool> finishPendingMove(
+    BuildContext context,
+    int projectId,
+  ) async {
+    if (!_s.isSupported) return true;
+    final busy = _busyReason();
+    if (busy != null) {
+      showStyledInfoDialog(context, busy, title: 'Not now');
+      return false;
+    }
+    if (!await _s.hasPendingMigration(projectId)) return true;
+    await ensureReadAccessToMove(projectId);
+    if (!context.mounted) return false;
+    final o = await _runMigration(
+      context,
+      projectId,
+      title: 'Finishing moving photos',
+      run: (onProgress, isCancelled) => _s.resumePending(
+        projectId,
+        isCancelled: isCancelled,
+        onProgress: onProgress,
+      ),
+    );
+    final nowShared = await _s.isShared(projectId);
+    if (o != null && context.mounted) {
+      await _reportOutcome(context, projectId, o, nowShared);
+    }
+    return !await _s.hasPendingMigration(projectId);
+  }
+
   /// Settings "Photos not moved: Retry": runs the move to the project's
   /// current mode again. The engine skips photos already in place, so only
   /// the photos left behind move. Returns true when none is left.
   static Future<bool> retryMove(BuildContext context, int projectId) async {
     if (!_s.isSupported) return false;
+    final pending = await _s.hasPendingMigration(projectId);
+    if (!context.mounted) return false;
+    if (pending) {
+      // The unfinished move is what a retry means here.
+      return finishPendingMove(context, projectId);
+    }
     final shared = await _s.isShared(projectId);
     if (!context.mounted) return false;
     return setShared(
@@ -269,6 +308,10 @@ class SharedPhotoFlows {
               '${formatBytes(o.bytesNeeded ?? 0)} free to move the photos '
               'safely. Free some space and try again.',
         'running' => 'Photos of this project are already being moved.',
+        'pending' =>
+          'AgeLapse has not finished moving the photos of this project '
+              'yet. Finish that move first (Settings, Moving photos is not '
+              'finished), then try again.',
         'no_access' =>
           'Android did not allow AgeLapse to change the photos, so nothing '
               'was moved.',

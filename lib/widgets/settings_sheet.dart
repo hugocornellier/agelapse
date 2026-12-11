@@ -125,6 +125,7 @@ class SettingsSheetState extends State<SettingsSheet> {
   String _sharedFolder = '';
   ImportMoveChoice _importMoveChoice = ImportMoveChoice.ask;
   int _photosLeftBehind = 0;
+  bool _migrationPending = false;
   bool _linkedSourceEnabled = false;
   String _linkedSourceDisplayPath = '';
   TimeOfDay _selectedTime = const TimeOfDay(hour: 17, minute: 0);
@@ -320,6 +321,7 @@ class SettingsSheetState extends State<SettingsSheet> {
         : await s.folderForEnable(widget.projectId);
     _importMoveChoice = await s.importMoveChoice();
     _photosLeftBehind = await s.photosLeftBehindCount(widget.projectId);
+    _migrationPending = await s.hasPendingMigration(widget.projectId);
   }
 
   Future<Map<String, bool>> _initializeData() async {
@@ -1965,6 +1967,9 @@ class SettingsSheetState extends State<SettingsSheet> {
         key: const Key('setting_store_in_pictures'),
         title: 'Store photos in Pictures',
         initialValue: _sharedPhotos,
+        // An unfinished move must finish first: starting another one could
+        // lose track of the photos it has not moved yet.
+        enabled: !_migrationPending,
         showInfo: true,
         infoContent: _sharedPhotos
             ? "This project's photos are in $where. They show up as an "
@@ -1988,6 +1993,28 @@ class SettingsSheetState extends State<SettingsSheet> {
           setStateIfMounted(() {});
         },
       ),
+      if (_migrationPending)
+        SettingListTile(
+          title: 'Moving photos is not finished',
+          showInfo: true,
+          infoContent:
+              'AgeLapse could not finish moving the photos of this project '
+              'last time, so some are still in the old place. They work '
+              'normally. Store photos in Pictures can be changed again once '
+              'the move is finished. Finish moves the rest now.',
+          contentWidget: TextButton(
+            key: const Key('setting_finish_move'),
+            onPressed: () async {
+              await SharedPhotoFlows.finishPendingMove(
+                context,
+                widget.projectId,
+              );
+              await _loadSharedPhotoSettings();
+              setStateIfMounted(() {});
+            },
+            child: const Text('Finish'),
+          ),
+        ),
       if (_photosLeftBehind > 0)
         SettingListTile(
           title: _photosLeftBehind == 1
