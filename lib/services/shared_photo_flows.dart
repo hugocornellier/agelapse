@@ -275,7 +275,11 @@ class SharedPhotoFlows {
     BuildContext context,
     int projectId,
   ) async {
-    final where = SharedPhotoStorage.displayPath(await _s.folderOf(projectId));
+    // A rename that is not finished: the photos it could not see yet are
+    // in the folder it moves from.
+    final folder =
+        await _s.pendingFromFolder(projectId) ?? await _s.folderOf(projectId);
+    final where = SharedPhotoStorage.displayPath(folder);
     if (!context.mounted) return;
     await showStyledInfoDialog(
       context,

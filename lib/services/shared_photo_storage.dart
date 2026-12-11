@@ -463,6 +463,14 @@ class SharedPhotoStorage {
     return (await _state(projectId)).folder;
   }
 
+  /// The folder an unfinished move (a rename) is moving the photos from,
+  /// or null when no move is pending. The photos not moved yet are there.
+  Future<String?> pendingFromFolder(int projectId) async {
+    if (!isSupported) return null;
+    final from = (await _state(projectId)).fromFolder;
+    return from == null || from.isEmpty ? null : from;
+  }
+
   bool isMigrating(int projectId) => _gate.isMigrating(projectId);
 
   bool get anyMigrating => _gate.anyMigrating;

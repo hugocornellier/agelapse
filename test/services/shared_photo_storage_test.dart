@@ -1145,6 +1145,10 @@ void main() {
         expect(File(newCopy).existsSync(), isTrue);
         expect(File(left).existsSync(), isTrue);
 
+        // The photos not moved yet are in the old folder.
+        expect(await storage.pendingFromFolder(id), 'D7a');
+        expect(await storage.folderOf(id), 'D7a new');
+
         final files = await storage.sharedProjectFiles(id);
         expect(files.mine, ['1700000100000.jpg']);
         expect(files.fromFolder, 'D7a');
