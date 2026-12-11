@@ -662,6 +662,53 @@ Map<String, bool> decodeOwnership(String? json) {
 
 String encodeOwnership(Map<String, bool> owners) => jsonEncode(owners);
 
+/// Version of the stamped ownership file ([encodeOwnershipFile]).
+const int ownershipFileVersion = 2;
+
+/// The ownership file as stored: the owner map with the install it was
+/// written by ([installId], which changes on every install of the app, on
+/// this phone or another) and the Android version it was written on.
+///
+/// What a file says about owners is only true for the install that wrote
+/// it: after a reinstall, or a backup restored or moved to a new phone,
+/// "owned" files belong to an install that is gone. [decodeOwnershipFile]
+/// drops such a file.
+String encodeOwnershipFile({
+  required String installId,
+  required int sdkInt,
+  required Map<String, bool> owners,
+}) => jsonEncode({
+  'v': ownershipFileVersion,
+  'install': installId,
+  'sdk': sdkInt,
+  'owners': owners,
+});
+
+/// Reads an ownership file written by [encodeOwnershipFile]. Returns empty
+/// (nothing known, the safe side) for a broken file, a file of an older
+/// format (the plain map, which carries no install), a file written by
+/// another install, or when [installId] is unknown (empty). Owners written
+/// before Android 11 ([sdkInt] < 30) are dropped once the phone runs 11 or
+/// later: Android 10 does not tell owners, so they were never sure.
+Map<String, bool> decodeOwnershipFile(
+  String? json, {
+  required String installId,
+  required int sdkInt,
+}) {
+  if (json == null || json.isEmpty || installId.isEmpty) return {};
+  try {
+    final m = jsonDecode(json);
+    if (m is! Map || m['v'] != ownershipFileVersion) return {};
+    if (m['install'] != installId) return {};
+    final writtenOn = m['sdk'];
+    if (writtenOn is! int) return {};
+    if (writtenOn < 30 && sdkInt >= 30) return {};
+    return decodeOwnership(jsonEncode(m['owners']));
+  } catch (_) {
+    return {};
+  }
+}
+
 /// Ownership after a listing: [visible] files tell their owner for sure and
 /// win; [known] entries for files not visible now stay as they were (an
 /// invisible file may still be there).

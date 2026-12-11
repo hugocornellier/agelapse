@@ -81,9 +81,8 @@ class ProjectUtils {
       } catch (e) {
         LogService.instance.log('Failed to delete shared photos: $e');
       }
-    } else {
-      SharedPhotoStorage.instance.forget(projectId);
     }
+    await SharedPhotoStorage.instance.onProjectDeleted(projectId);
 
     // 2. Clear caches for this project
     ThumbnailService.instance.clearAllCache();

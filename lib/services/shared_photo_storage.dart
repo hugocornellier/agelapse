@@ -134,6 +134,15 @@ class SharedPhotoStorage {
   String? _picturesRoot;
   bool _ready = false;
 
+  /// Changes with every install of the app (Android's first install time),
+  /// so state written by another install (restored, moved to a new phone,
+  /// left from before a reinstall) is recognised and dropped.
+  String _installId = '';
+
+  /// Per-project ownership state, in app storage that backups and phone
+  /// transfers do not copy (`noBackupFilesDir`). Null: the project folder.
+  String? _stateDir;
+
   final Map<int, _ProjectState> _states = {};
   final Map<int, Future<_ProjectState>> _loading = {};
 
@@ -172,6 +181,8 @@ class SharedPhotoStorage {
       final info = await _channel.invokeMapMethod<String, dynamic>('getInfo');
       sdkInt = (info?['sdkInt'] as num?)?.toInt() ?? 0;
       _picturesRoot = info?['picturesRoot'] as String?;
+      _installId = (info?['installId'] as String?) ?? '';
+      _stateDir = info?['stateDir'] as String?;
       _ready = _picturesRoot != null;
       // Fills the documents path cache [DirUtils.thumbnailPathForRaw] uses.
       await DirUtils.getAppDocumentsDirPath();
@@ -358,9 +369,10 @@ class SharedPhotoStorage {
       }
       // What a listing shows is sure; what it does not show may only be
       // invisible (Select photos, no read permission), so its last known
-      // owner stays.
+      // owner stays. Android 10 does not tell owners (its listing says
+      // owned for every file), so nothing is learned there.
       final known = await _readOwners(projectId);
-      final merged = mergeOwnership(known, visible);
+      final merged = usesMediaStore ? mergeOwnership(known, visible) : known;
       s.sharedOwned.addAll(merged);
       // Through the same queue as every other write: two loads, or a load
       // and a note, never write the file at the same time.
@@ -383,6 +395,21 @@ class SharedPhotoStorage {
   }
 
   void forget(int projectId) => _invalidate(projectId);
+
+  /// After a project is deleted: drops its cached and stored state.
+  Future<void> onProjectDeleted(int projectId) async {
+    _invalidate(projectId);
+    await (_ownerWrites[projectId] ?? Future<void>.value());
+    _ownerPending.remove(projectId);
+    final dir = _stateDir;
+    if (dir == null || dir.isEmpty) return;
+    try {
+      final d = Directory(p.join(dir, 'project_$projectId'));
+      if (await d.exists()) await d.delete(recursive: true);
+    } catch (e) {
+      LogService.instance.log('[SharedPhotos] state delete failed: $e');
+    }
+  }
 
   Future<PhotoStorageMode> modeOf(int projectId) async {
     if (!isSupported) return PhotoStorageMode.internal;
@@ -483,8 +510,9 @@ class SharedPhotoStorage {
     return null;
   }
 
-  /// [owned] null means unknown (a file found in place, owner not listed).
-  void _noteShared(int projectId, String name, {bool? owned = true}) {
+  /// [owned] null means unknown (a file found in place, owner not listed,
+  /// anything on Android 10, which does not tell owners).
+  void _noteShared(int projectId, String name, {required bool? owned}) {
     final s = _states[projectId];
     if (s == null) return;
     s.sharedNames.add(name);
@@ -928,7 +956,8 @@ class SharedPhotoStorage {
         return stagedPath;
       }
       await File(stagedPath).delete();
-      _noteShared(projectId, name);
+      // Written through MediaStore, so this install owns it (API 30+).
+      _noteShared(projectId, name, owned: usesMediaStore ? true : null);
       await _recordSize(projectId, name, await File(dest).length());
       return dest;
     } on MigrationCopyFailure catch (e) {
@@ -973,7 +1002,7 @@ class SharedPhotoStorage {
         if (p.basename(original) == name) {
           // Already named as the photo: adopt it as it is.
           await File(stagedPath).delete();
-          _noteShared(projectId, name, owned: !usesMediaStore);
+          _noteShared(projectId, name, owned: usesMediaStore ? false : null);
           await _recordSize(projectId, name, await File(original).length());
           return original;
         }
@@ -1002,7 +1031,7 @@ class SharedPhotoStorage {
         return null;
       }
       await File(stagedPath).delete();
-      _noteShared(projectId, name, owned: !usesMediaStore);
+      _noteShared(projectId, name, owned: usesMediaStore ? false : null);
       await _recordSize(projectId, name, await File(dest).length());
       if (src.mediaId != null) {
         importMoved++;
@@ -1265,8 +1294,13 @@ class SharedPhotoStorage {
     }
   }
 
-  Future<File> _ownersFile(int projectId) async =>
-      File(p.join(await DirUtils.getProjectDirPath(projectId), ownersName));
+  Future<File> _ownersFile(int projectId) async {
+    final dir = _stateDir;
+    if (dir != null && dir.isNotEmpty) {
+      return File(p.join(dir, 'project_$projectId', ownersName));
+    }
+    return File(p.join(await DirUtils.getProjectDirPath(projectId), ownersName));
+  }
 
   /// Writes of the owners file, one after the other per project. Each write
   /// saves the latest state queued for it, so a burst of notes (a migration
@@ -1279,7 +1313,11 @@ class SharedPhotoStorage {
     try {
       final f = await _ownersFile(projectId);
       if (!await f.exists()) return {};
-      return decodeOwnership(await f.readAsString());
+      return decodeOwnershipFile(
+        await f.readAsString(),
+        installId: _installId,
+        sdkInt: sdkInt,
+      );
     } catch (_) {
       return {};
     }
@@ -1298,7 +1336,11 @@ class SharedPhotoStorage {
           if (latest == null) return;
           await _writeAtomic(
             await _ownersFile(projectId),
-            encodeOwnership(Map.of(latest.sharedOwned)),
+            encodeOwnershipFile(
+              installId: _installId,
+              sdkInt: sdkInt,
+              owners: Map.of(latest.sharedOwned),
+            ),
           );
         })
         .whenComplete(() {
@@ -1898,6 +1940,22 @@ class SharedPhotoStorage {
     return (count: gone.length, bytes: bytes);
   }
 
+  /// Sets up the storage as `getInfo` would on a phone, for tests that drive
+  /// it through a fake channel.
+  @visibleForTesting
+  void debugConfigure({
+    required int sdkInt,
+    required String picturesRoot,
+    required String installId,
+    String? stateDir,
+  }) {
+    this.sdkInt = sdkInt;
+    _picturesRoot = picturesRoot;
+    _installId = installId;
+    _stateDir = stateDir;
+    _ready = true;
+  }
+
   @visibleForTesting
   void debugReset() {
     _states.clear();
@@ -2038,7 +2096,11 @@ class _SharedMigrationOps implements MigrationOps {
         owned: s._states[projectId]?.sharedOwned[item.fileName],
       );
     } else {
-      s._noteShared(projectId, item.fileName);
+      s._noteShared(
+        projectId,
+        item.fileName,
+        owned: s.usesMediaStore ? true : null,
+      );
     }
   }
 }

@@ -121,6 +121,8 @@ class MainActivity : FlutterActivity() {
         "getInfo" -> mapOf(
             "sdkInt" to Build.VERSION.SDK_INT,
             "picturesRoot" to picturesRoot().absolutePath,
+            "installId" to installId(),
+            "stateDir" to File(noBackupFilesDir, "shared_photos").absolutePath,
         )
         "copyIn" -> copyIn(
             call.argument<String>("src")!!,
@@ -170,6 +172,16 @@ class MainActivity : FlutterActivity() {
         "removeEmptyFolder" -> removeEmptyFolder(call.argument<String>("folder")!!)
         else -> throw IllegalArgumentException("unknown method ${call.method}")
     }
+
+    /**
+     * Identifies this install of the app: its first install time, which a
+     * reinstall, a backup restore or a move to a new phone all change, while
+     * app updates and OS upgrades keep it. Empty when unknown.
+     */
+    private fun installId(): String = runCatching {
+        @Suppress("DEPRECATION")
+        packageManager.getPackageInfo(packageName, 0).firstInstallTime.toString()
+    }.getOrDefault("")
 
     @Suppress("DEPRECATION")
     private fun picturesRoot(): File =
