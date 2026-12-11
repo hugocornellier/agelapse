@@ -106,9 +106,19 @@ access) run on a second thread of their own, so the other calls go on while
 the user decides. Both threads and the dialog state live in the companion
 object, and a dialog starts from whatever activity is in the foreground, so
 a result that arrives after the activity was recreated (rotation, a config
-change) still wakes the waiting call. There is no time limit on a dialog: the
-call waits for the answer however long the user takes, and leaving the app for
-good (the activity finishing) releases it as "not done".
+change) still wakes the waiting call. A dialog call waits at most 10 minutes
+for the answer; leaving the app for good (the activity finishing) releases it
+sooner as "not done". After a timeout the call decides from the files and
+grants as they are, never from an assumed answer (`delete` and `deleteMedia`
+check each file, `moveToFolder` tries the move, which throws without the
+grant, `requestWrite` checks the URI grant, photo access checks the access the
+app holds). Each consent dialog gets its own request code (7400 + a sequence),
+so the late result of a dialog the call stopped waiting for is never taken as
+the answer to a newer one.
+
+Every call is answered exactly once: the handler catches `Throwable` (an
+`Error` such as `OutOfMemoryError` included), so a Dart call never waits
+forever on a native failure.
 
 A dialog is only started while the app is in the foreground (between
 `onResume` and `onPause`; a call that comes in during the second after a
@@ -124,14 +134,15 @@ and asks again when the app comes back.
 | --- | --- | --- |
 | `getInfo` | sdkInt, Pictures root, install id (`firstInstallTime`), state dir (`noBackupFilesDir/shared_photos`) | same |
 | `copyIn(src, folder, name, mime, dateTakenMs, modifiedMs)` | `File` copy to a hidden temp name, `renameTo`, `setLastModified`, media scan, then `DATE_TAKEN` on the row | `MediaStore.Images` insert with `RELATIVE_PATH`, `DISPLAY_NAME`, `MIME_TYPE`, `DATE_TAKEN`, `IS_PENDING=1`; stream copy; `IS_PENDING=0` |
-| `delete(paths, consent)` | `File.delete` + scan | `ContentResolver.delete` for owned rows; the rest in one `createDeleteRequest` when `consent` is true, else reported as failed. After the dialog the result is what is left on disk, not the answer (see below). A file it cannot see is reported `unseen`, not deleted, unless read access is full. `notAsked` when a dialog was needed but the app was in the background |
+| `delete(paths, consent)` | `File.delete` + scan | `ContentResolver.delete` for owned rows (deleted only when it deleted a row, or neither the row nor the file is left; zero rows is a failure); the rest in one `createDeleteRequest` when `consent` is true, else reported as failed. After the dialog the result is what is left on disk, not the answer (see below). A file it cannot see is reported `unseen`, not deleted, unless read access is full. `notAsked` when a dialog was needed but the app was in the background |
 | `moveToFolder(paths, folder)` | `File.renameTo` + scan of both paths | `RELATIVE_PATH` update; one `createWriteRequest` first for non-owned rows. A row counts as moved only when the update changed it and the file is at the destination; otherwise the old values are put back and it is reported failed |
 | `rename(path, name, dateTakenMs)` | `File.renameTo` + scan, then `DATE_TAKEN` | `DISPLAY_NAME` update, same check as `moveToFolder`, then `ensureDateTaken` |
 | `listFolder(folder)` | directory listing | MediaStore query on `RELATIVE_PATH`: name, size, modified time, owned |
 | `queryGallery()` | MediaStore query of all images on the primary volume outside `Pictures/AgeLapse/`: id, path, size | same |
 | `requestWrite(ids)` | no-op, granted | one `createWriteRequest` for the non-owned ids |
 | `moveMedia(id, folder, name, dateTakenMs)` | `File.renameTo` + scan, then `DATE_TAKEN` | `RELATIVE_PATH` + `DISPLAY_NAME` update of that row, same check as `moveToFolder`, then `ensureDateTaken` |
-| `deleteMedia(ids)` | `File.delete` + scan | one `createDeleteRequest`; reports the rows that are gone afterwards |
+| `deleteMedia(ids)` | `File.delete` + scan | one `createDeleteRequest`; reports the rows that are gone afterwards. An owned row counts as gone only when `ContentResolver.delete` deleted a row or the row is gone |
+| `rescanDateTaken(folder, limit)` | nothing | on the scan thread, returns at once: up to `limit` rows of the folder with an empty `DATE_TAKEN` and an EXIF date are rescanned (project open, see Filenames and metadata) |
 | `readAccess()` | `full` with the storage permission, else `none` | `full`, `partial` (API 34 "Select photos") or `none` |
 | `freeBytes` | `StatFs` of the primary volume | same |
 | `mediaInfo(ids)` | MediaStore query: `DATE_ADDED`, `DATE_TAKEN`, `RELATIVE_PATH`, `SIZE`, `DATA` per id (G3, and the duplicate check of D) | same |
@@ -266,6 +277,19 @@ Preconditions:
 - While a migration runs it is itself a `UserDataJobs` job; stabilization does
   not start, and capture and import are not offered (the progress dialog is
   modal).
+- No migration journal pending. A journal may be the only record of where
+  some photos are (a rename that left photos in the old folder), so a new
+  migration never starts over it: `migrate` returns `blocked('pending')`, and
+  `MigrationJournal.create` refuses to replace an existing file
+  (`MigrationJournalExists`). The Settings switch is disabled while a journal
+  is pending, with a "Moving photos is not finished" tile and a Finish button
+  (`SharedPhotoFlows.finishPendingMove`, the same resume the project open
+  runs); Retry finishes the pending move instead of starting a new one.
+- Photos in Recently Deleted are left out of a migration to Pictures (and of
+  a retry): their source is kept in the app on purpose while they are in the
+  trash. Before listing, a migration waits for a trash flush in progress, and
+  skips the photos still queued for the trash consent dialog (in either
+  direction), so a photo leaving the gallery is never copied back into it.
 - Free space, checked up front with `freeBytes`:
   - to shared: largest photo + 200 MB (each internal copy is deleted right after
     its shared copy is verified, both are on the same volume);
@@ -322,7 +346,17 @@ files of other apps that AgeLapse cannot see on Android 11+ and hidden files),
 so a folder with anything left in it (a declined deletion, a user's own file)
 stays. The folder name stays in the settings, so turning shared mode on again
 reuses it. A project delete with "Delete photos" does the same after deleting
-the files. Photos that failed stay where they were and are still found; the
+the files.
+
+Project delete with a journal pending: the photos are split, between the old
+and new folder of a rename, or between Pictures and the app for a move in
+either direction. The delete dialog counts the project's photos in both
+folders and names both ("in Pictures/AgeLapse/New and Pictures/AgeLapse/Old",
+"Your choice applies to both"), and says how many photos are only in AgeLapse
+(not yet moved to Pictures, or already moved back), which go with the project
+either way. "Delete photos" deletes the project's files from both folders and
+removes each one left empty; "Keep photos" leaves both folders as they are.
+The journal goes with the project's state. Photos that failed stay where they were and are still found; the
 result dialog says how many and points to Settings.
 
 Retry ("N photos not moved" in Settings, `SharedPhotoFlows.retryMove`): the
@@ -344,8 +378,18 @@ dialog "Photos not moved" says nothing changed and the photos still work.
 
 Journal:
 
-- `<app docs>/<projectId>/photo_storage_migration.log`, internal storage.
-- First line: JSON header (version, direction, folder, from-folder, start time).
+- `<noBackupFilesDir>/shared_photos/project_<id>/photo_storage_migration.log`,
+  next to the owners file, so Auto Backup never restores it (the same for the
+  sizes file `photo_storage_sizes.json`). Where the state dir is not known
+  (no channel) it stays in the project folder. A journal from before this
+  change, in the project folder, moves over once when the project's state is
+  first read: only if its start time is not older than this install (a journal
+  older than the install came back with a backup restore and describes files
+  of another device), otherwise it is dropped and logged. The same for the old
+  sizes file, judged by its modified time.
+- First line: JSON header (version, direction, folder, from-folder, start time,
+  `install`: the install id that wrote it). A journal stamped by another
+  install is deleted unread and never runs.
   Then one line per event, appended and flushed, so a kill or power loss loses
   at most the line being written; a torn last line is ignored.
 - Resume: when a project is opened (`MainNavigation`, before stabilization
@@ -498,7 +542,16 @@ by G (the first time with a dialog, later by the remembered choice). Then:
   original, the original row is moved (`RELATIVE_PATH` to the project folder,
   `DISPLAY_NAME` to `<timestamp><ext>`), verified at its new path, and the
   staging copy is deleted. If the bytes differ (the import rotated or converted
-  it) the photo is copied instead and the original is left alone. Moved files
+  it) the photo is copied instead and the original is left alone. If the
+  moved file no longer matches (it changed during the move; should not
+  happen), it is the user's original under the photo's name: it is renamed
+  aside in the folder (back to its own name, or `<name>-original-<ms><ext>`
+  when that is taken; never deleted), its name is added to the ones the folder
+  check ignores, the staged copy is placed as usual, and the import snackbar
+  says where the original is ("One original changed while it was moved, so
+  the project uses a copy. The original is kept in Pictures/AgeLapse/<folder>
+  as <name>.", with View). The same for a file of the folder imported in
+  place. Moved files
   stay owned by the app that made them; later changes to them need consent.
 - **Move, API 29**: there is no `createWriteRequest`. The AgeLapse dialog of G
   is the consent. The original is moved with `File.renameTo` under legacy
@@ -825,8 +878,12 @@ already handles a missing or unreadable file.
   came for 1.5 s, so a move does not wait for its scan and a folder of photos
   costs one scan, not one per photo. Each queued path is checked again just
   before the scan (a file moved on meanwhile is queued under its new path). A
-  rescan still queued when the process dies is lost: that photo keeps an empty
-  `DATE_TAKEN` until the system scanner visits it. A file without an EXIF date
+  rescan still queued when the process dies is lost, so when a project in
+  Pictures is opened (once per project per run of the app,
+  `SharedPhotoStorage.rescanDateTaken`, not waited for) the native side looks
+  for up to 100 photos of its folder with an empty `DATE_TAKEN` and an EXIF
+  date and rescans them on the scan thread. The call returns at once and no
+  other channel call waits for it. A file without an EXIF date
   keeps an empty `DATE_TAKEN`; galleries then sort it by its modified time,
   which every move preserves.
   `IS_PENDING` hides a file while it is written; a stale pending row from a
@@ -916,6 +973,23 @@ were too fast to show a gain there and the times are noisy. What the batch buys
 is the worst case: one scan, off the move call, instead of up to 30 s per photo.
 
 ## Known limits
+
+- A project delete during a pending journal deletes the project's photos that
+  are only in the app (the dialog says how many); it does not finish the move
+  first.
+- When a rename skips a photo still queued for the trash consent dialog, that
+  photo stays in the old folder until the flush deletes it, and the old
+  folder is removed only by a later rename or move back (an empty folder may
+  stay in the gallery until then).
+- A journal from before the no-backup move without an `install` stamp is
+  judged by its start time against the install time, and the old sizes file
+  by its modified time; a restore made within the same millisecond window is
+  not told apart (not seen in practice).
+- A dialog left open more than 10 minutes counts as not answered. If the user
+  approves it later the system may still carry the change out; every caller
+  decides from the files, and the trash copy is kept until the photo leaves
+  the trash, so nothing is lost, but the result shown may be "not done" for a
+  change that then happened.
 
 - A same-size edit made by another app is not detected.
 - After a reinstall, changing old files needs a consent dialog per batch.
