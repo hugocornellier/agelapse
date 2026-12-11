@@ -1166,6 +1166,26 @@ void main() {
       },
     );
 
+    test('files AgeLapse placed with no rows stay the project\'s in the old '
+        'folder after a restart', () async {
+      final id = await newSharedProject('D7e');
+      await takePhoto(id, '1700000108000');
+      await takePhoto(id, '1700000109000');
+      native.failMove.add('1700000109000.jpg');
+      await storage.onProjectRenamed(id, 'D7e new');
+      expect(await storage.hasPendingMigration(id), isTrue);
+      // Only what AgeLapse recorded as placed names them now.
+      await DB.instance.deletePhoto(1700000108000, id);
+      await DB.instance.deletePhoto(1700000109000, id);
+      await restart();
+      // Full access: the old folder's file is not taken for gone.
+      final files = await storage.sharedProjectFiles(id);
+      expect(files.mine, ['1700000108000.jpg']);
+      expect(files.fromFolder, 'D7e');
+      expect(files.fromMine, ['1700000109000.jpg']);
+      expect(files.others, 0);
+    });
+
     test('kept: a half done rename leaves both folders as they are', () async {
       final id = await newSharedProject('D7b');
       await takePhoto(id, '1700000102000');

@@ -372,6 +372,14 @@ class SharedPhotoStorage {
         }
       }
     } catch (_) {}
+    // The folder an unfinished move is moving from: its files are the
+    // project's too until the move finishes.
+    final from = s.fromFolder;
+    if (from != null && from.isNotEmpty) {
+      for (final f in await listFolder(from)) {
+        s.fromFolderNames.add(f.name);
+      }
+    }
     if (s.folder.isNotEmpty) {
       // Asked before the listing: full access then means the listing shows
       // every file in the folder.
@@ -399,7 +407,8 @@ class SharedPhotoStorage {
       if (full && listed != null) {
         final dbNames = await _dbNames(projectId);
         if (dbNames != null) {
-          final shown = {for (final f in visible) f.name};
+          // A file still in the folder a move is moving from is there too.
+          final shown = {for (final f in visible) f.name, ...s.fromFolderNames};
           bool stale(String n) => !shown.contains(n) && !dbNames.contains(n);
           merged.removeWhere((n, _) => stale(n));
           placed.removeWhere(stale);
@@ -411,12 +420,6 @@ class SharedPhotoStorage {
       // and a note, never write the file at the same time.
       if (!mapEquals(known, merged) || !setEquals(stored.placed, placed)) {
         _persistOwners(projectId, s);
-      }
-    }
-    final from = s.fromFolder;
-    if (from != null && from.isNotEmpty) {
-      for (final f in await listFolder(from)) {
-        s.fromFolderNames.add(f.name);
       }
     }
   }

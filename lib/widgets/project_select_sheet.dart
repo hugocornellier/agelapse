@@ -684,9 +684,12 @@ class ProjectSelectionSheetState extends State<ProjectSelectionSheet> {
     if (confirmed == true) {
       final deletedProjectId = project['id'];
       // Photos in Pictures/AgeLapse: keep (default) or delete them too.
-      final deleteShared = context.mounted
+      // [context] belongs to the options sheet, which is closed by now, so
+      // the question is asked on this sheet's own context.
+      final pageContext = this.context;
+      final deleteShared = pageContext.mounted
           ? await SharedPhotoFlows.askDeleteSharedPhotos(
-              context,
+              pageContext,
               deletedProjectId,
             )
           : null;
