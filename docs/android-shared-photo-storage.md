@@ -104,17 +104,27 @@ The default for new projects is one constant,
 on a background thread; calls that may show a system dialog (consent, photo
 access) run on a second thread of their own, so the other calls go on while
 the user decides. Both threads and the dialog state live in the companion
-object, and a dialog starts from whatever activity is live, so a result that
-arrives after the activity was recreated (rotation, a config change) still
-wakes the waiting call. There is no time limit on a dialog: the call waits for
-the answer however long the user takes, and leaving the app for good (the
-activity finishing) releases it as "not done".
+object, and a dialog starts from whatever activity is in the foreground, so
+a result that arrives after the activity was recreated (rotation, a config
+change) still wakes the waiting call. There is no time limit on a dialog: the
+call waits for the answer however long the user takes, and leaving the app for
+good (the activity finishing) releases it as "not done".
+
+A dialog is only started while the app is in the foreground (between
+`onResume` and `onPause`; a call that comes in during the second after a
+return waits for `onResume`). From the background Android may block the
+activity start or hold it back, and its result may never come, which would
+leave the dialog thread waiting forever and every later dialog call behind
+it. So a call made in the background shows nothing and returns at once as
+"not asked": the files count as not done, and `delete` says so
+(`notAsked: true`). The trash flush (Interactions) keeps such photos queued
+and asks again when the app comes back.
 
 | method | API 29 (legacy storage) | API 30+ |
 | --- | --- | --- |
-| `getInfo` | sdkInt, Pictures root | same |
+| `getInfo` | sdkInt, Pictures root, install id (`firstInstallTime`), state dir (`noBackupFilesDir/shared_photos`) | same |
 | `copyIn(src, folder, name, mime, dateTakenMs, modifiedMs)` | `File` copy to a hidden temp name, `renameTo`, `setLastModified`, media scan, then `DATE_TAKEN` on the row | `MediaStore.Images` insert with `RELATIVE_PATH`, `DISPLAY_NAME`, `MIME_TYPE`, `DATE_TAKEN`, `IS_PENDING=1`; stream copy; `IS_PENDING=0` |
-| `delete(paths, consent)` | `File.delete` + scan | `ContentResolver.delete` for owned rows; the rest in one `createDeleteRequest` when `consent` is true, else reported as failed. After the dialog the result is what is left on disk, not the answer (see below). A file it cannot see is reported `unseen`, not deleted, unless read access is full |
+| `delete(paths, consent)` | `File.delete` + scan | `ContentResolver.delete` for owned rows; the rest in one `createDeleteRequest` when `consent` is true, else reported as failed. After the dialog the result is what is left on disk, not the answer (see below). A file it cannot see is reported `unseen`, not deleted, unless read access is full. `notAsked` when a dialog was needed but the app was in the background |
 | `moveToFolder(paths, folder)` | `File.renameTo` + scan of both paths | `RELATIVE_PATH` update; one `createWriteRequest` first for non-owned rows. A row counts as moved only when the update changed it and the file is at the destination; otherwise the old values are put back and it is reported failed |
 | `rename(path, name, dateTakenMs)` | `File.renameTo` + scan, then `DATE_TAKEN` | `DISPLAY_NAME` update, same check as `moveToFolder`, then `ensureDateTaken` |
 | `listFolder(folder)` | directory listing | MediaStore query on `RELATIVE_PATH`: name, size, modified time, owned |
@@ -189,12 +199,28 @@ minSdk is 28.
   works on whatever was picked; the folder scan of a shared project only sees
   owned files plus the selected ones, so non-owned files it cannot see are
   never reported as missing (see "Changes made outside AgeLapse"). What
-  AgeLapse owns is kept in `<app docs>/<projectId>/photo_storage_owners.json`
-  (file name to owned yes/no), because under partial access a listing shows
-  only part of the folder: a listing updates the names it shows and keeps the
-  last known owner of the others. A move keeps the owner; a file found in
-  place (restore, user-added) has unknown ownership, which counts as not
-  owned.
+  AgeLapse owns is kept in
+  `<noBackupFilesDir>/shared_photos/project_<id>/photo_storage_owners.json`
+  (file name to owned yes/no/unknown, plus the names AgeLapse itself placed
+  there), because under partial access a listing shows only part of the
+  folder: a listing updates the names it shows and keeps the last known owner
+  of the others. A move keeps the owner; a file found in place (restore,
+  user-added, a migration that adopted a file already at the destination) has
+  unknown ownership, which counts as not owned.
+  Ownership belongs to one install: the file is outside Auto Backup and
+  device transfer (`noBackupFilesDir`), and it is stamped with the install id
+  (`firstInstallTime`) and the SDK level. A file with another stamp (a
+  reinstall, a restore, an OS upgrade from API 29, whose listings say owned
+  for everything) is ignored and rebuilt from listings. On API 29 nothing is
+  recorded as owned. With full read access a listing also drops the names
+  that are neither in the folder nor in the database (files deleted outside
+  AgeLapse), so stale entries do not stay forever. Under partial access
+  nothing is dropped: an unseen name may only be invisible.
+  The placed names (written by a capture, an import or a migration of this
+  install, never names merely seen in a listing) and the database names are
+  what "Delete project" removes from the folder; a foreign file that happens
+  to carry such a name is never taken for one of the project's files unless
+  AgeLapse put it there.
   Detecting it: `Permission.photos` asks for `READ_MEDIA_IMAGES` alone, and
   with "Select photos" Android then grants that permission in compat mode with
   its app op set to ignore. So partial access is "the permission is granted
@@ -275,6 +301,16 @@ when moving back) are journaled `done ... source_kept` and deleted together at
 the end with one `createDeleteRequest`. If that is declined, the extra copies
 stay in Pictures and the result says so; the project still works (the resolver
 prefers the target location).
+
+Each photo that reaches the destination tells the storage how it got there
+(`MoveOrigin`), and the owner it records follows from that:
+- `transferred` (this run copied or moved it): a move keeps the source's
+  owner, a copy made by AgeLapse is owned; it is a placed name;
+- `adopted` (a file with the same content was already at the destination, a
+  `name_in_use` clash that turned out identical, or a journal lost after the
+  copy): unknown owner, not placed, since it may be a file of an earlier
+  install;
+- `resumed` (a journal step from an earlier run): the owner already known.
 
 When every photo is processed the mode is set to the target and the journal is
 deleted. After a move back into the app (and after a rename, for the old
@@ -784,9 +820,15 @@ already handles a missing or unreadable file.
   scanner sets it, from EXIF. So after `moveMedia`,
   `rename` and `moveToFolder` the native side checks the row
   (`ensureDateTaken`): when `DATE_TAKEN` is empty and the file has an EXIF
-  date, it rescans the file, which restores it (checked on API 33 and 34). A file
-  without an EXIF date keeps an empty `DATE_TAKEN`; galleries then sort it by
-  its modified time, which every move preserves.
+  date, it queues the file for a rescan, which restores it (checked on API 33
+  and 34). The queue is scanned in one batch on its own thread once no move
+  came for 1.5 s, so a move does not wait for its scan and a folder of photos
+  costs one scan, not one per photo. Each queued path is checked again just
+  before the scan (a file moved on meanwhile is queued under its new path). A
+  rescan still queued when the process dies is lost: that photo keeps an empty
+  `DATE_TAKEN` until the system scanner visits it. A file without an EXIF date
+  keeps an empty `DATE_TAKEN`; galleries then sort it by its modified time,
+  which every move preserves.
   `IS_PENDING` hides a file while it is written; a stale pending row from a
   killed copy is removed by the next `copyIn` of that name and expires on its
   own after 7 days.
@@ -806,19 +848,46 @@ already handles a missing or unreadable file.
   in Pictures again. Consents of several deletes in a row are collected for
   800 ms into one dialog (`TrashQueue`); each queued photo keeps its own
   project and internal copy, so one dialog can cover photos of two projects.
-  After the dialog each shared file is checked (`decideTrashFlush`): still
-  there, the internal copy is dropped and the photo stays in Pictures; gone,
-  the internal copy is kept and is the photo's file (checked on API 34 with
-  the dialog left open 11 minutes before Allow). Permanent delete and the 30-day purge then work on the
-  internal file as today. If the move is refused, the file stays in Pictures
-  and permanent delete removes it through the channel (consent if needed; the
-  background purge never shows a dialog, it removes the row and adds the name to
+  The internal copy is never deleted while the photo is in the trash: after
+  the dialog each photo is checked (`decideTrashFlush`):
+  - shared file gone, internal copy there: the internal copy is the photo's
+    file (checked on API 34 with the dialog left open 11 minutes before
+    Allow);
+  - both there (refused, or not done yet): both are kept. An approval that
+    Android carries out later (after AgeLapse stopped waiting) then still
+    leaves one copy, and the resolver finds it;
+  - shared file there, internal copy gone: the shared file stays the photo's
+    file;
+  - both gone: logged, the photo is missing.
+  Restore first takes the photo out of the queue (no dialog for it any more),
+  waits for a flush that is already running, then: if the shared file is
+  still there with the same content, the internal copy is dropped and the
+  photo stays where it is; otherwise the internal copy is placed in Pictures
+  again. A dialog that could not come up because the app was in the
+  background (the user pressed Home right after the delete) leaves the photos
+  queued, and the dialog comes up when the app is back
+  (`retryTrashMoves`). A photo in the trash is not counted among the photos
+  "left behind" in app storage. Permanent delete and the 30-day purge remove
+  both copies: the internal file as today, and a shared file still in
+  Pictures through the channel (consent if needed; the background purge never
+  shows a dialog, it removes the row and adds the name to
   `photo_storage_ignored`).
 - **Change photo date**: renames the source file; shared files use the channel
   `rename`.
 - **Desktop linked-folder sync**: desktop only; no interaction.
-- **Android Auto Backup**: unchanged (photos were always far over its quota).
-  Photos in Pictures are backed up by the user's photo backup app.
+- **Android Auto Backup**: the manifest sets no backup rules, so Auto Backup
+  and device-to-device transfer are on, as before. With the photos in
+  Pictures, a shared project's app data (database, thumbnails, settings) can
+  now fit under the 25 MB quota, so a backup is more likely to be taken and
+  restored onto a new install or phone than before, when the photos kept app
+  data far over the quota. The photos in Pictures are not part of it; they
+  are backed up by the user's photo backup app. The ownership state is
+  therefore kept outside the backup (`noBackupFilesDir`) and stamped with the
+  install (see API 34+ above): a restored install starts with no ownership
+  knowledge instead of a wrong one. The sizes file
+  (`<app docs>/<projectId>/photo_storage_sizes.json`) is still backed up
+  with the database it belongs to; a stale size only makes the outside-changes
+  scan rebuild that photo's stabilized output and thumbnail.
 - **`.nomedia`**: never written; the photos are meant to be visible.
 - **Volumes**: primary only (`VOLUME_EXTERNAL_PRIMARY`); no SD card.
 
@@ -828,6 +897,23 @@ On API 30+ reads of shared files go through FUSE. Android 12+ has FUSE
 passthrough; Android 11 does not, but reading a 3 to 10 MB photo is still a few
 milliseconds, small next to face detection and warping. The gallery grid uses
 internal thumbnails and never reads shared files.
+
+A move or rename never waits for a media scan: the `DATE_TAKEN` rescans run in
+one batch after the moves (see Filenames and metadata). Before, each moved
+photo without `DATE_TAKEN` got its own scan, waited for in the call (up to
+30 s each), which made a migration of camera photos slow.
+
+Measured on an API 33 emulator (Dec 10), moving 50 photos whose `DATE_TAKEN`
+was empty but whose EXIF had a date:
+
+| Code | Move call | All 50 dates back |
+|---|---|---|
+| One scan per photo, in the call | 2.8, 5.6, 4.1, 3.9 s | inside the call |
+| One batched scan, after the call | 4.0, 3.9, 3.7, 4.1 s | 5.4 to 5.8 s after the call started |
+
+The files were small (500 bytes) and the host was heavily loaded, so the scans
+were too fast to show a gain there and the times are noisy. What the batch buys
+is the worst case: one scan, off the move call, instead of up to 30 s per photo.
 
 ## Known limits
 
@@ -847,7 +933,9 @@ internal thumbnails and never reads shared files.
 - Ownership is known from AgeLapse's own listings. If a file is replaced
   outside AgeLapse by another app's copy under the same name, the stored
   owner is stale until a listing with full read access shows it, and under
-  limited access such a file can be reported missing once.
+  limited access such a file can be reported missing once. Entries of files
+  deleted outside AgeLapse are dropped only by a listing with full read
+  access.
 - On API 30+ a photo without an EXIF date has an empty `DATE_TAKEN` in
   Pictures (after a copy, a move or a rename); galleries sort it by its
   modified time, which AgeLapse preserves. This was so before these changes
