@@ -226,8 +226,8 @@ class DirUtils {
       }
       return appRoot.path;
     } else {
-      return _documentsDirCache = (await getApplicationDocumentsDirectory())
-          .path;
+      return _documentsDirCache =
+          (await getApplicationDocumentsDirectory()).path;
     }
   }
 
