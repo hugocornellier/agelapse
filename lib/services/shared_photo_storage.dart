@@ -11,6 +11,7 @@ import '../utils/dir_utils.dart';
 import '../utils/photo_fingerprint.dart';
 import '../utils/photo_folder_name.dart';
 import '../utils/test_mode.dart' as test_config;
+import 'async_mutex.dart';
 import 'database_helper.dart';
 import 'log_service.dart';
 import 'photo_migration.dart';
@@ -361,7 +362,9 @@ class SharedPhotoStorage {
       final known = await _readOwners(projectId);
       final merged = mergeOwnership(known, visible);
       s.sharedOwned.addAll(merged);
-      if (!mapEquals(known, merged)) await _writeOwners(projectId, merged);
+      // Through the same queue as every other write: two loads, or a load
+      // and a note, never write the file at the same time.
+      if (!mapEquals(known, merged)) _persistOwners(projectId, s);
     }
     final from = s.fromFolder;
     if (from != null && from.isNotEmpty) {
@@ -1157,10 +1160,10 @@ class SharedPhotoStorage {
     final owned = _states[projectId]?.sharedOwned[p.basename(from)];
     _noteGone(projectId, p.basename(from));
     _noteShared(projectId, p.basename(to), owned: owned);
-    final sizes = await _readSizes(projectId);
-    final size = sizes.remove(p.basename(from));
-    if (size != null) sizes[p.basename(to)] = size;
-    await _writeSizes(projectId, sizes);
+    await _updateSizes(projectId, (sizes) {
+      final size = sizes.remove(p.basename(from));
+      if (size != null) sizes[p.basename(to)] = size;
+    });
   }
 
   /// The project's own files in its shared folder (what "Delete photos"
@@ -1227,22 +1230,49 @@ class SharedPhotoStorage {
     }
   }
 
-  Future<void> _writeSizes(int projectId, Map<String, int> sizes) async {
+  /// Read, change and write of the sizes file, one at a time per project, so
+  /// two updates never lose each other's entries.
+  final Map<int, AsyncMutex> _sizeLocks = {};
+
+  Future<void> _updateSizes(
+    int projectId,
+    void Function(Map<String, int> sizes) change,
+  ) => _sizeLocks.putIfAbsent(projectId, AsyncMutex.new).protect(() async {
+    final sizes = await _readSizes(projectId);
+    final before = Map.of(sizes);
+    change(sizes);
+    if (!mapEquals(before, sizes)) {
+      await _writeAtomic(await _sizesFile(projectId), jsonEncode(sizes));
+    }
+  });
+
+  int _tmpCounter = 0;
+
+  /// Writes [f] through a temporary file of its own (a name no other write
+  /// uses), then renames it over [f]: a reader sees the old or the new
+  /// content, never a mix.
+  Future<void> _writeAtomic(File f, String content) async {
+    final tmp = File('${f.path}.$pid.${_tmpCounter++}.tmp');
     try {
-      final f = await _sizesFile(projectId);
       await f.parent.create(recursive: true);
-      final tmp = File('${f.path}.tmp');
-      await tmp.writeAsString(jsonEncode(sizes), flush: true);
+      await tmp.writeAsString(content, flush: true);
       await tmp.rename(f.path);
-    } catch (_) {}
+    } catch (e) {
+      LogService.instance.log('[SharedPhotos] write ${f.path} failed: $e');
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } catch (_) {}
+    }
   }
 
   Future<File> _ownersFile(int projectId) async =>
       File(p.join(await DirUtils.getProjectDirPath(projectId), ownersName));
 
-  /// Writes of the owners file, one after the other per project.
+  /// Writes of the owners file, one after the other per project. Each write
+  /// saves the latest state queued for it, so a burst of notes (a migration
+  /// notes every photo) shares one write and the last state always wins.
   final Map<int, Future<void>> _ownerWrites = {};
-  final Set<int> _ownerWriteQueued = {};
+  final Map<int, _ProjectState> _ownerPending = {};
 
   Future<Map<String, bool>> _readOwners(int projectId) async {
     await (_ownerWrites[projectId] ?? Future<void>.value());
@@ -1255,26 +1285,21 @@ class SharedPhotoStorage {
     }
   }
 
-  Future<void> _writeOwners(int projectId, Map<String, bool> owners) async {
-    try {
-      final f = await _ownersFile(projectId);
-      await f.parent.create(recursive: true);
-      final tmp = File('${f.path}.tmp');
-      await tmp.writeAsString(encodeOwnership(owners), flush: true);
-      await tmp.rename(f.path);
-    } catch (_) {}
-  }
-
-  /// Saves [s]'s ownership map soon. Calls in a burst (a migration notes
-  /// every photo) share one write.
+  /// Saves [s]'s ownership map soon, after any write already running.
   void _persistOwners(int projectId, _ProjectState s) {
-    if (!_ownerWriteQueued.add(projectId)) return;
+    final queued = _ownerPending.containsKey(projectId);
+    _ownerPending[projectId] = s;
+    if (queued) return;
     final prev = _ownerWrites[projectId] ?? Future<void>.value();
     late final Future<void> next;
     next = prev
         .then((_) async {
-          _ownerWriteQueued.remove(projectId);
-          await _writeOwners(projectId, Map.of(s.sharedOwned));
+          final latest = _ownerPending.remove(projectId);
+          if (latest == null) return;
+          await _writeAtomic(
+            await _ownersFile(projectId),
+            encodeOwnership(Map.of(latest.sharedOwned)),
+          );
         })
         .whenComplete(() {
           if (identical(_ownerWrites[projectId], next)) {
@@ -1284,11 +1309,16 @@ class SharedPhotoStorage {
     _ownerWrites[projectId] = next;
   }
 
-  Future<void> _recordSize(int projectId, String name, int size) async {
-    final sizes = await _readSizes(projectId);
-    sizes[name] = size;
-    await _writeSizes(projectId, sizes);
+  /// Waits for the owners writes queued so far (tests, project delete).
+  @visibleForTesting
+  Future<void> debugFlushWrites() async {
+    while (_ownerWrites.isNotEmpty) {
+      await Future.wait(_ownerWrites.values.toList());
+    }
   }
+
+  Future<void> _recordSize(int projectId, String name, int size) =>
+      _updateSizes(projectId, (sizes) => sizes[name] = size);
 
   // ------------------------------------------------------------ migration
 
@@ -1652,11 +1682,12 @@ class SharedPhotoStorage {
     }
     // Sizes of what is now in the folder, for edit detection.
     if (h.direction != MigrationDirection.toInternal) {
-      final sizes = await _readSizes(projectId);
-      for (final f in await listFolder(h.folder)) {
-        sizes[f.name] = f.size;
-      }
-      await _writeSizes(projectId, sizes);
+      final listed = await listFolder(h.folder);
+      await _updateSizes(projectId, (sizes) {
+        for (final f in listed) {
+          sizes[f.name] = f.size;
+        }
+      });
     }
   }
 
@@ -1752,14 +1783,13 @@ class SharedPhotoStorage {
       limitedAccess: scanAccessLimited(access),
       confirmedOwned: ownershipConfirmed(s.sharedOwned),
     );
-    var changedSizes = false;
-    for (final f in folder) {
-      if (!sizes.containsKey(f.name) || result.changed.contains(f.name)) {
-        sizes[f.name] = f.size;
-        changedSizes = true;
+    await _updateSizes(projectId, (sizes) {
+      for (final f in folder) {
+        if (!sizes.containsKey(f.name) || result.changed.contains(f.name)) {
+          sizes[f.name] = f.size;
+        }
       }
-    }
-    if (changedSizes) await _writeSizes(projectId, sizes);
+    });
     return result;
   }
 
