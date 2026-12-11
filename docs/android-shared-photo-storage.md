@@ -179,7 +179,10 @@ minSdk is 28.
   `createDeleteRequest`), always one per batch, never per photo.
 - **API 33+ (Android 13+)**: reading files AgeLapse does not own (gallery
   originals for C2 and D, files after a reinstall) needs `READ_MEDIA_IMAGES`.
-  It is asked only when the user starts something that needs it.
+  It is asked only when the user starts something that needs it. Imports and
+  every other flow ask for this permission alone: AgeLapse never reads videos
+  or audio from the gallery, so `READ_MEDIA_VIDEO` and `READ_MEDIA_AUDIO` are
+  neither asked for nor declared.
 - **API 34+ (Android 14+)**: partial access (`READ_MEDIA_VISUAL_USER_SELECTED`).
   With "Select photos" only the chosen files are visible. The C2 scan then only
   sees those and says so ("AgeLapse can only see the photos you selected"); D

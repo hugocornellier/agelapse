@@ -2771,16 +2771,11 @@ class GalleryPageState extends State<GalleryPage>
       final int sdkInt = androidInfo.version.sdkInt;
       try {
         if (sdkInt >= 33) {
-          PermissionStatus imagesStatus = await Permission.photos.request();
-          PermissionStatus videosStatus = await Permission.videos.request();
-          PermissionStatus audioStatus = await Permission.audio.request();
-          if (imagesStatus.isGranted &&
-              videosStatus.isGranted &&
-              audioStatus.isGranted) {
-            return;
-          }
-          // Only photos are needed to import. A refused video or audio
-          // permission must not send the user to the system settings.
+          // Photos only (READ_MEDIA_IMAGES): imports never read videos or
+          // audio. Android 14 "Select photos" is enough to pick.
+          final PermissionStatus imagesStatus = await Permission.photos
+              .request();
+          if (imagesStatus.isGranted || imagesStatus.isLimited) return;
           if (imagesStatus.isPermanentlyDenied) {
             await openAppSettings();
           }

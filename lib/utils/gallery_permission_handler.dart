@@ -10,11 +10,13 @@ import '../services/log_service.dart';
 class GalleryPermissionHandler {
   /// Requests permissions for accessing photos/media based on platform and SDK version.
   ///
-  /// For Android SDK >= 33: Requests photos, videos, and audio permissions
+  /// For Android SDK >= 33: Requests the photos permission only (AgeLapse
+  /// imports photos; it never reads videos or audio from the gallery)
   /// For Android SDK < 33: Requests storage permission
   /// For iOS: Requests photos permission with storage fallback
   ///
-  /// Returns true if all required permissions are granted, false otherwise.
+  /// Returns true if the permission is granted (or limited to selected
+  /// photos), false otherwise.
   /// If permission is permanently denied, opens app settings.
   static Future<bool> requestGalleryPermissions() async {
     if (Platform.isAndroid) {
@@ -35,19 +37,10 @@ class GalleryPermissionHandler {
       final int sdkInt = androidInfo.version.sdkInt;
 
       if (sdkInt >= 33) {
-        // Android 13+ uses granular media permissions
-        PermissionStatus imagesStatus = await Permission.photos.request();
-        PermissionStatus videosStatus = await Permission.videos.request();
-        PermissionStatus audioStatus = await Permission.audio.request();
-
-        if (imagesStatus.isGranted &&
-            videosStatus.isGranted &&
-            audioStatus.isGranted) {
-          return true;
-        }
-
-        // Only photos are needed to import. A refused video or audio
-        // permission must not send the user to the system settings.
+        // Android 13+: photos only (READ_MEDIA_IMAGES). Android 14 "Select
+        // photos" counts as granted: the user picked what AgeLapse may see.
+        final PermissionStatus imagesStatus = await Permission.photos.request();
+        if (imagesStatus.isGranted || imagesStatus.isLimited) return true;
         if (imagesStatus.isPermanentlyDenied) {
           await openAppSettings();
         }
@@ -98,8 +91,8 @@ class GalleryPermissionHandler {
       final int sdkInt = androidInfo.version.sdkInt;
 
       if (sdkInt >= 33) {
-        return await Permission.photos.isGranted &&
-            await Permission.videos.isGranted;
+        final PermissionStatus status = await Permission.photos.status;
+        return status.isGranted || status.isLimited;
       } else {
         return await Permission.storage.isGranted;
       }
