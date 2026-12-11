@@ -852,6 +852,12 @@ class TrashQueue {
 
   bool get isEmpty => _byPath.isEmpty;
 
+  /// File names of [projectId]'s photos waiting for their dialog.
+  Set<String> namesFor(int projectId) => {
+    for (final e in _byPath.values)
+      if (e.projectId == projectId) e.path.split('/').last,
+  };
+
   /// Everything queued, in order, and an empty queue.
   List<PendingTrash> drain() {
     final out = _byPath.values.toList();

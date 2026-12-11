@@ -1599,14 +1599,43 @@ class SharedPhotoStorage {
     return null;
   }
 
-  Future<List<MigrationItem>> _items(int projectId) async {
+  /// The project's photos, trash included. [skipTrashed] leaves out the
+  /// photos in Recently Deleted: a move into Pictures must not put them back
+  /// in the gallery (their copy stays in the app until they leave the
+  /// trash, see [onSoftDeleted]).
+  Future<List<MigrationItem>> _items(
+    int projectId, {
+    bool skipTrashed = false,
+  }) async {
     final files = await DB.instance.getAllPhotoFilesIncludingDeleted(projectId);
     return [
       for (final f in files)
-        MigrationItem(
-          f['timestamp'].toString(),
-          (f['fileExtension'] as String?) ?? '',
-        ),
+        if (!skipTrashed || f['deletedAt'] == null)
+          MigrationItem(
+            f['timestamp'].toString(),
+            (f['fileExtension'] as String?) ?? '',
+          ),
+    ];
+  }
+
+  /// The photos a migration run of [projectId] in [direction] works on.
+  ///
+  /// A trash flush that is running (its consent dialog may be open) is
+  /// waited for first, and photos whose gallery file still waits for its
+  /// consent dialog are left out: the dialog may still delete that file,
+  /// so a run must not adopt it and delete the trash copy kept in the app.
+  Future<List<MigrationItem>> _migrationItems(
+    int projectId,
+    MigrationDirection direction,
+  ) async {
+    await _trashFlushChain;
+    final queued = _trashQueue.namesFor(projectId);
+    return [
+      for (final it in await _items(
+        projectId,
+        skipTrashed: direction == MigrationDirection.toShared,
+      ))
+        if (!queued.contains(it.fileName)) it,
     ];
   }
 
@@ -1742,7 +1771,7 @@ class SharedPhotoStorage {
       h,
       await DirUtils.getRawPhotoDirPath(projectId),
     );
-    final items = await _items(projectId);
+    final items = await _migrationItems(projectId, h.direction);
     final engine = PhotoMigrationEngine(journal, ops);
     final result = await engine.run(
       items,

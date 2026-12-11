@@ -898,6 +898,16 @@ void main() {
       );
     });
 
+    test('names waiting for a dialog, per project', () {
+      final q = TrashQueue()
+        ..add('/p/A/1.jpg', projectId: 1, internal: '/i/1/1.jpg')
+        ..add('/p/A/2.jpg', projectId: 1, internal: '/i/1/2.jpg')
+        ..add('/p/B/3.jpg', projectId: 2, internal: '/i/2/3.jpg');
+      expect(q.namesFor(1), {'1.jpg', '2.jpg'});
+      expect(q.namesFor(2), {'3.jpg'});
+      expect(q.namesFor(3), isEmpty);
+    });
+
     test('the same path queued twice is flushed once', () {
       final q = TrashQueue()
         ..add('/p/A/1.jpg', projectId: 1, internal: '/i/1/1.jpg')

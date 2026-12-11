@@ -793,6 +793,120 @@ void main() {
     });
   });
 
+  group('fix3 F2: photos in the trash stay out of the gallery', () {
+    Future<void> trash(int id, String ts, String rawPath) async {
+      await DB.instance.softDeletePhoto(int.parse(ts), id);
+      await storage.onSoftDeleted(id, rawPath);
+    }
+
+    test('a retry does not copy a trashed photo back', () async {
+      final id = await newSharedProject('T2a');
+      final kept = await takePhoto(id, '1700000070000');
+      final gone = await takePhoto(id, '1700000071000');
+      await trash(id, '1700000071000', gone);
+      final internal = p.join(
+        await DirUtils.getRawPhotoDirPath(id),
+        '1700000071000.jpg',
+      );
+      expect(File(gone).existsSync(), isFalse);
+      expect(File(internal).existsSync(), isTrue);
+
+      final o = await storage.migrate(
+        id,
+        MigrationDirection.toShared,
+        retry: true,
+      );
+      expect(o.result.failed, isEmpty);
+      expect(File(gone).existsSync(), isFalse);
+      expect(File(internal).readAsStringSync(), 'photo 1700000071000');
+      expect(File(kept).existsSync(), isTrue);
+    });
+
+    test('turning shared mode on leaves trashed photos in the app', () async {
+      final id = await DB.instance.addProject('T2b', 'face', 0);
+      await storage.setUpNewProject(id, shared: false);
+      await stagePhoto(id, '1700000072000');
+      final trashed = await stagePhoto(id, '1700000073000');
+      await DB.instance.softDeletePhoto(1700000073000, id);
+      final o = await storage.migrate(id, MigrationDirection.toShared);
+      expect(o.result.failed, isEmpty);
+      final dir = native.dirOf(await storage.folderOf(id));
+      expect(File(p.join(dir, '1700000072000.jpg')).existsSync(), isTrue);
+      expect(File(p.join(dir, '1700000073000.jpg')).existsSync(), isFalse);
+      expect(trashed.readAsStringSync(), 'photo 1700000073000');
+      // Restoring it puts it in Pictures, as for any restore.
+      await DB.instance.restorePhotoFromTrash(1700000073000, id);
+      await storage.onRestored(id, '1700000073000.jpg');
+      expect(File(p.join(dir, '1700000073000.jpg')).existsSync(), isTrue);
+    });
+
+    /// A trashed photo another app owns: its gallery file waits for the
+    /// consent dialog, its copy is kept in the app.
+    Future<(int, String, String)> queuedTrash(String folder) async {
+      final id = await newSharedProject(folder);
+      const ts = '1700000074000';
+      await DB.instance.addPhoto(ts, id, '.jpg', 5, 'o.jpg', 'portrait');
+      final shared = native.addForeign(folder, '$ts.jpg', 'photo $ts').path;
+      await trash(id, ts, shared);
+      final internal = p.join(await DirUtils.getRawPhotoDirPath(id), '$ts.jpg');
+      expect(File(shared).existsSync(), isTrue);
+      expect(File(internal).existsSync(), isTrue);
+      return (id, shared, internal);
+    }
+
+    for (final direction in [
+      MigrationDirection.toShared,
+      MigrationDirection.toInternal,
+    ]) {
+      test('a ${direction.name} run while the consent is queued', () async {
+        final (id, shared, internal) = await queuedTrash(
+          'T2c ${direction.name}',
+        );
+        final o = await storage.migrate(id, direction, retry: true);
+        expect(o.started, isTrue);
+        // The dialog comes after the run, and the user approves.
+        await storage.flushTrashMoves();
+        expect(native.consentDialogs, 1);
+        expect(File(shared).existsSync(), isFalse);
+        expect(File(internal).readAsStringSync(), 'photo 1700000074000');
+      });
+    }
+
+    test('a rename while the consent is queued leaves that photo', () async {
+      final (id, shared, internal) = await queuedTrash('T2e');
+      final o = await storage.onProjectRenamed(id, 'T2e new');
+      expect(o!.result.failed, isEmpty);
+      await storage.flushTrashMoves();
+      // Not moved into the new folder (it would be back in the gallery);
+      // the dialog took it out of the old one; the app keeps its copy.
+      expect(
+        File(p.join(native.dirOf('T2e new'), '1700000074000.jpg')).existsSync(),
+        isFalse,
+      );
+      expect(File(shared).existsSync(), isFalse);
+      expect(File(internal).readAsStringSync(), 'photo 1700000074000');
+    });
+
+    test('a run while the consent dialog is open waits for it', () async {
+      final (id, shared, internal) = await queuedTrash('T2d');
+      native.holdConsent = Completer<void>();
+      final flush = storage.flushTrashMoves();
+      await native.dialogOpened.future;
+      var done = false;
+      final run = storage
+          .migrate(id, MigrationDirection.toShared, retry: true)
+          .then((o) => done = true);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(done, isFalse);
+      expect(File(internal).existsSync(), isTrue);
+      native.holdConsent!.complete();
+      await flush;
+      await run;
+      expect(File(shared).existsSync(), isFalse);
+      expect(File(internal).readAsStringSync(), 'photo 1700000074000');
+    });
+  });
+
   group('F5: concurrent writes of the state files', () {
     test(
       'many photos and loads at once: every entry kept, no temp left',
