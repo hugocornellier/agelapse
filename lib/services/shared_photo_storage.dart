@@ -1981,6 +1981,7 @@ class SharedPhotoStorage {
         retryFailed: journal.header.direction == MigrationDirection.move,
         isCancelled: isCancelled,
         onProgress: onProgress,
+        resumed: true,
       );
     } finally {
       _gate.endMigration(projectId);
@@ -1994,6 +1995,7 @@ class SharedPhotoStorage {
     bool Function()? isCancelled,
     void Function(int done, int total)? onProgress,
     bool isRollback = false,
+    bool resumed = false,
   }) async {
     final h = journal.header;
     final ops = _SharedMigrationOps(
@@ -2040,6 +2042,19 @@ class SharedPhotoStorage {
       );
     }
 
+    if (result.cancelled && resumed && h.direction == MigrationDirection.move) {
+      // A rename the app could not finish earlier: the project already has
+      // its new name, so a cancel stops instead of moving photos back. The
+      // journal stays: it is the only record of the photos still in the old
+      // folder, and the next project open goes on with the move.
+      await reload(projectId);
+      return MigrationOutcome(
+        result: result,
+        stopped: true,
+        sourcesKept: kept < 0 ? 0 : kept,
+      );
+    }
+
     if (result.cancelled && !isRollback) {
       // Put back what was already moved, so the project ends as it started.
       final moved = [
@@ -2069,6 +2084,15 @@ class SharedPhotoStorage {
       );
       await reload(projectId);
       final rr = await _runItems(projectId, rj, moved, onProgress);
+      if (reverse == MigrationDirection.move && rr.failed.isNotEmpty) {
+        // Photos that could not go back are still in the new folder, which
+        // only the rollback journal lists now. Keep it, and leave the
+        // folder setting alone: the next project open finishes the
+        // rollback. (Moves between the app and Pictures need no such care:
+        // the resolver finds a photo left behind in the other place.)
+        await reload(projectId);
+        return MigrationOutcome(result: rr, rolledBack: true);
+      }
       await _complete(projectId, rj.header);
       await rj.delete();
       await reload(projectId);

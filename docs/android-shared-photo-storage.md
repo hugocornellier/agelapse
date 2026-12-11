@@ -410,6 +410,17 @@ Journal:
   photos already moved are moved back with the same engine in the other
   direction (rollback), so the project ends in the mode it started in. The
   rollback has its own journal and is resumable the same way.
+  - A rollback of a rename (a "move") that cannot put every photo back keeps
+    its journal and leaves the folder setting alone: the photos left in the
+    new folder are only listed through that journal. The next project open
+    finishes the rollback. The dialog "Move cancelled" says how many photos
+    could not be put back yet. (A rollback between the app and Pictures
+    finishes as before: the resolver finds a photo left behind in the other
+    place.)
+  - Cancel while finishing an unfinished rename (the resume on project open or
+    from Settings) stops instead of rolling back: the project already has its
+    new name. What moved stays moved, the journal stays, the next project open
+    goes on with the move, and the dialog "Move stopped" says so.
 
 Progress dialog (`runWithProgressDialog`): photo n of N, Cancel, not
 dismissable, screen kept on (`wakelock_plus`). It stays up at least 2 seconds:

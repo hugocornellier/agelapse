@@ -324,19 +324,32 @@ class SharedPhotoFlows {
       showStyledInfoDialog(context, msg, title: 'Photos not moved');
       return false;
     }
+    // A move left unfinished (a stopped rename, a rollback that could not
+    // put every photo back) goes on the next time the project is opened.
+    final later = await _s.hasPendingMigration(projectId)
+        ? ' AgeLapse goes on with it the next time you open the project.'
+        : '';
+    if (!context.mounted) return false;
     if (o.stopped) {
       showStyledInfoDialog(
         context,
         'Stopped. Photos moved so far stay moved; the others stay where they '
-        'were and still work.',
+        'were and still work.$later',
         title: 'Move stopped',
       );
       return false;
     }
     if (o.rolledBack) {
+      final n = o.result.failed.length;
       showStyledInfoDialog(
         context,
-        'Cancelled. All photos are back where they were.',
+        n == 0
+            ? 'Cancelled. All photos are back where they were.'
+            : n == 1
+            ? 'Cancelled. 1 photo could not be put back and stays where it '
+                  'is. It still works.$later'
+            : 'Cancelled. $n photos could not be put back and stay where '
+                  'they are. They still work.$later',
         title: 'Move cancelled',
       );
       return false;

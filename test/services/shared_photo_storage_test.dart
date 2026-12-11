@@ -1439,4 +1439,154 @@ void main() {
       },
     );
   });
+
+  group('review4 A: a cancelled rename never loses track of a photo', () {
+    Future<String> rawPath(int id, String name) async =>
+        p.join(await DirUtils.getRawPhotoDirPath(id), name);
+
+    Future<String> resolve(int id, String name) async =>
+        storage.resolveRawPath(id, name, await rawPath(id, name));
+
+    List<String> namesIn(String folder) {
+      final d = Directory(native.dirOf(folder));
+      if (!d.existsSync()) return [];
+      return [
+        for (final f in d.listSync().whereType<File>()) p.basename(f.path),
+      ]..sort();
+    }
+
+    test(
+      'cancel while finishing a rename stops and keeps the journal',
+      () async {
+        final id = await newSharedProject('A1');
+        const all = ['1700000100000', '1700000101000', '1700000102000'];
+        for (final ts in all) {
+          await takePhoto(id, ts);
+        }
+        // The rename moves one photo and leaves two in the old folder.
+        native.failMove.addAll(['1700000101000.jpg', '1700000102000.jpg']);
+        final o = await storage.onProjectRenamed(id, 'A1 new');
+        expect(o!.result.failed.length, 2);
+        expect(await storage.hasPendingMigration(id), isTrue);
+        expect(namesIn('A1 new'), ['1700000100000.jpg']);
+        await restart();
+
+        // Next open: the moved photo could not go back now (the old code
+        // rolled it back on Cancel and dropped the journal even then).
+        native.failMove
+          ..clear()
+          ..add('1700000100000.jpg');
+        var checks = 0;
+        final r = await storage.resumePending(
+          id,
+          isCancelled: () => ++checks > 2,
+        );
+        expect(r!.stopped, isTrue);
+        expect(r.rolledBack, isFalse);
+        expect(await storage.hasPendingMigration(id), isTrue);
+        final j = await MigrationJournal.load(
+          await storage.debugJournalPath(id),
+        );
+        expect(j!.header.direction, MigrationDirection.move);
+        expect(j.header.rollback, isFalse);
+        // Nothing was moved back: every photo is found where it is.
+        await restart();
+        for (final ts in all) {
+          final where = await resolve(id, '$ts.jpg');
+          expect(File(where).readAsStringSync(), 'photo $ts', reason: ts);
+          expect(
+            p.dirname(where),
+            isNot(await DirUtils.getRawPhotoDirPath(id)),
+          );
+        }
+        expect(await storage.folderOf(id), 'A1 new');
+
+        // The open after that finishes the move.
+        native.failMove.clear();
+        final done = await storage.resumePending(id);
+        expect(done!.result.failed, isEmpty);
+        expect(done.stopped, isFalse);
+        expect(await storage.hasPendingMigration(id), isFalse);
+        expect(namesIn('A1 new'), [for (final ts in all) '$ts.jpg']);
+        expect(Directory(native.dirOf('A1')).existsSync(), isFalse);
+        expect(await storage.folderOf(id), 'A1 new');
+      },
+    );
+
+    test(
+      'a rename rollback that cannot put a photo back keeps its journal',
+      () async {
+        final id = await newSharedProject('A2');
+        const all = ['1700000110000', '1700000111000', '1700000112000'];
+        for (final ts in all) {
+          await takePhoto(id, ts);
+        }
+        String? stuck;
+        var checks = 0;
+        final o = await storage.migrate(
+          id,
+          MigrationDirection.move,
+          newFolder: 'A2 new',
+          isCancelled: () {
+            if (++checks <= 2) return false;
+            // Cancel after two photos moved; one of them cannot go back.
+            stuck ??= namesIn('A2 new').first;
+            native.failMove.add(stuck!);
+            return true;
+          },
+        );
+        expect(o.rolledBack, isTrue);
+        expect(o.result.failed.keys, [p.basenameWithoutExtension(stuck!)]);
+        // The rollback journal stays, so the photo left in the new folder is
+        // still found, and the folder setting was not put back yet.
+        expect(await storage.hasPendingMigration(id), isTrue);
+        final j = await MigrationJournal.load(
+          await storage.debugJournalPath(id),
+        );
+        expect(j!.header.rollback, isTrue);
+        expect(j.header.direction, MigrationDirection.move);
+        expect(j.header.folder, 'A2');
+        expect(j.header.fromFolder, 'A2 new');
+        await restart();
+        expect(namesIn('A2 new'), [stuck]);
+        for (final ts in all) {
+          final where = await resolve(id, '$ts.jpg');
+          expect(File(where).readAsStringSync(), 'photo $ts', reason: ts);
+        }
+        expect(
+          await resolve(id, stuck!),
+          p.join(native.dirOf('A2 new'), stuck),
+        );
+
+        // The next open finishes the rollback.
+        native.failMove.clear();
+        final r = await storage.resumePending(id);
+        expect(r!.result.failed, isEmpty);
+        expect(await storage.hasPendingMigration(id), isFalse);
+        expect(await storage.folderOf(id), 'A2');
+        expect(namesIn('A2'), [for (final ts in all) '$ts.jpg']);
+        expect(Directory(native.dirOf('A2 new')).existsSync(), isFalse);
+      },
+    );
+
+    test('a rename rollback that puts every photo back finishes', () async {
+      final id = await newSharedProject('A3');
+      for (final ts in ['1700000120000', '1700000121000']) {
+        await takePhoto(id, ts);
+      }
+      var checks = 0;
+      final o = await storage.migrate(
+        id,
+        MigrationDirection.move,
+        newFolder: 'A3 new',
+        isCancelled: () => ++checks > 1,
+      );
+      expect(o.rolledBack, isTrue);
+      expect(o.result.failed, isEmpty);
+      expect(await storage.hasPendingMigration(id), isFalse);
+      expect(await storage.folderOf(id), 'A3');
+      expect(namesIn('A3'), ['1700000120000.jpg', '1700000121000.jpg']);
+      expect(Directory(native.dirOf('A3 new')).existsSync(), isFalse);
+    });
+  });
 }
