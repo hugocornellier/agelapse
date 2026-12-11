@@ -550,6 +550,33 @@ class SharedPhotoStorage {
     }
   }
 
+  /// Projects whose DATE_TAKEN rescan ran in this process.
+  final Set<int> _dateRescanned = {};
+
+  /// Most photos one project open queues for a DATE_TAKEN rescan.
+  static const int dateRescanLimit = 100;
+
+  /// On project open (API 30+, a project in Pictures), once per project
+  /// per run of the app: asks the native side to rescan, in the
+  /// background, up to [dateRescanLimit] photos of the folder whose
+  /// DATE_TAKEN is empty but whose file has an EXIF date. A rescan queued
+  /// after a move is lost when the app is closed before it runs; this
+  /// catches those up. Never waits for the scan.
+  Future<void> rescanDateTaken(int projectId) async {
+    if (!isSupported || !usesMediaStore) return;
+    if (!_dateRescanned.add(projectId)) return;
+    try {
+      final s = await _state(projectId);
+      if (s.folder.isEmpty) return;
+      await _channel.invokeMethod<bool>('rescanDateTaken', {
+        'folder': s.folder,
+        'limit': dateRescanLimit,
+      });
+    } catch (e) {
+      LogService.instance.log('[SharedPhotos] date rescan failed: $e');
+    }
+  }
+
   /// Where the migration journal of [projectId] lives (tests).
   @visibleForTesting
   Future<String> debugJournalPath(int projectId) => _journalPath(projectId);
@@ -2366,6 +2393,7 @@ class SharedPhotoStorage {
     _gate.clear();
     _moveSources.clear();
     _stateFilesReady.clear();
+    _dateRescanned.clear();
   }
 }
 

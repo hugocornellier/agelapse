@@ -203,6 +203,10 @@ class MainActivity : FlutterActivity() {
             call.argument<Boolean>("consent") ?: true,
         )
         "listFolder" -> listFolder(call.argument<String>("folder")!!)
+        "rescanDateTaken" -> rescanDateTaken(
+            call.argument<String>("folder")!!,
+            call.argument<Number>("limit")?.toInt() ?: 100,
+        )
         "listFolders" -> listFolders()
         "queryGallery" -> queryGallery()
         "requestWrite" -> requestWrite(call.argument<List<Number>>("ids")!!.map { it.toLong() })
@@ -369,6 +373,48 @@ class MainActivity : FlutterActivity() {
             if (exifDateTakenMs(uri) == null) return
             queueDateScan(path)
         }
+    }
+
+    /**
+     * API 30+, on project open: queues for a rescan up to [limit] photos of
+     * Pictures/AgeLapse/[folder] whose DATE_TAKEN is empty and whose file has
+     * an EXIF date. A rescan queued by [ensureDateTaken] is lost when the
+     * process dies before it runs; this picks those photos up again. The
+     * work runs on the scan thread, so the call returns at once and no
+     * other call waits for it. Returns false where there is nothing to do.
+     */
+    private fun rescanDateTaken(folder: String, limit: Int): Boolean {
+        if (!useMediaStore() || limit <= 0) return false
+        val context = applicationContext
+        scanWorker.execute {
+            runCatching {
+                val ids = mutableListOf<Long>()
+                contentResolver.query(
+                    collection(),
+                    arrayOf(MediaStore.MediaColumns._ID),
+                    "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND " +
+                        "(${MediaStore.Images.ImageColumns.DATE_TAKEN} IS NULL OR " +
+                        "${MediaStore.Images.ImageColumns.DATE_TAKEN}<=0)",
+                    arrayOf(relativePath(folder)),
+                    null,
+                )?.use { c ->
+                    while (c.moveToNext() && ids.size < limit) ids.add(c.getLong(0))
+                }
+                var queued = 0
+                for (id in ids) {
+                    val uri = ContentUris.withAppendedId(collection(), id)
+                    val path = dateTakenMissing(uri) ?: continue
+                    if (exifDateTakenMs(uri) == null) continue
+                    synchronized(pendingDateScans) { pendingDateScans.add(path) }
+                    queued++
+                }
+                if (queued > 0) {
+                    Log.i("AgeLapseShared", "date rescan of $queued photo(s) in $folder")
+                    runDateScans(context)
+                }
+            }
+        }
+        return true
     }
 
     /** The row's path when its DATE_TAKEN is empty, else null. */

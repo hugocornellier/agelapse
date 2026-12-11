@@ -431,6 +431,9 @@ class SharedPhotoFlows {
     int projectId,
   ) async {
     if (!_s.isSupported) return false;
+    // In the background, never waited for: photos whose date rescan was
+    // lost (the app closed right after a move).
+    unawaited(_s.rescanDateTaken(projectId));
     var changed = false;
     try {
       if (await _s.hasPendingMigration(projectId)) {

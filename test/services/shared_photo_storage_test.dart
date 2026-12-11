@@ -1338,6 +1338,43 @@ void main() {
     });
   });
 
+  group('fix3 F3: project open catches up lost date rescans', () {
+    Iterable<MethodCall> rescans() =>
+        native.calls.where((c) => c.method == 'rescanDateTaken');
+
+    test('asks once per project per run, bounded, for its folder', () async {
+      final id = await newSharedProject('T3a');
+      await storage.rescanDateTaken(id);
+      await storage.rescanDateTaken(id);
+      expect(rescans().length, 1);
+      final a = rescans().single.arguments as Map;
+      expect(a['folder'], 'T3a');
+      expect(a['limit'], SharedPhotoStorage.dateRescanLimit);
+      expect(SharedPhotoStorage.dateRescanLimit, lessThanOrEqualTo(100));
+      // The next run of the app asks again.
+      await restart();
+      await storage.rescanDateTaken(id);
+      expect(rescans().length, 2);
+    });
+
+    test('not for a project in the app, nor on Android 10', () async {
+      final id = await DB.instance.addProject('T3b', 'face', 0);
+      await storage.setUpNewProject(id, shared: false);
+      await storage.rescanDateTaken(id);
+      configure(sdk: 29);
+      final legacy = await newSharedProject('T3c');
+      await storage.rescanDateTaken(legacy);
+      expect(rescans(), isEmpty);
+    });
+
+    test('a failing call is only logged', () async {
+      final id = await newSharedProject('T3d');
+      native.errorOn.add('rescanDateTaken');
+      await storage.rescanDateTaken(id);
+      expect(rescans().length, 1);
+    });
+  });
+
   group('F5: concurrent writes of the state files', () {
     test(
       'many photos and loads at once: every entry kept, no temp left',
