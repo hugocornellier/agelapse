@@ -761,9 +761,7 @@ void main() {
         retry: true,
       );
       expect(o.blockedReason, 'pending');
-      final j = await MigrationJournal.load(
-        await storage.debugJournalPath(id),
-      );
+      final j = await MigrationJournal.load(await storage.debugJournalPath(id));
       expect(j!.header.direction, MigrationDirection.move);
     });
 
@@ -907,6 +905,153 @@ void main() {
     });
   });
 
+  group('fix3 F4: journal and sizes live outside Auto Backup', () {
+    String inState(int id, String name) =>
+        p.join(stateDir, 'project_$id', name);
+    Future<String> inProject(int id, String name) async =>
+        p.join(await DirUtils.getProjectDirPath(id), name);
+
+    test('written in the no-backup folder, stamped', () async {
+      final id = await newSharedProject('J4a');
+      await takePhoto(id, '1700000080000');
+      native.failMove.add('1700000080000.jpg');
+      await storage.onProjectRenamed(id, 'J4a new');
+      await storage.debugFlushWrites();
+      expect(
+        await storage.debugJournalPath(id),
+        inState(id, SharedPhotoStorage.journalName),
+      );
+      final j = await MigrationJournal.load(
+        inState(id, SharedPhotoStorage.journalName),
+      );
+      expect(j!.header.install, installId);
+      expect(
+        File(inState(id, SharedPhotoStorage.sizesName)).existsSync(),
+        isTrue,
+      );
+      expect(
+        File(await inProject(id, SharedPhotoStorage.journalName)).existsSync(),
+        isFalse,
+      );
+      expect(
+        File(await inProject(id, SharedPhotoStorage.sizesName)).existsSync(),
+        isFalse,
+      );
+      // Project delete takes them along.
+      await storage.onProjectDeleted(id);
+      expect(Directory(p.join(stateDir, 'project_$id')).existsSync(), isFalse);
+    });
+
+    /// A journal where earlier builds kept it, as a rename that left one
+    /// photo in the old folder wrote it.
+    Future<(int, String)> legacyJournal(String from, int startedMs) async {
+      final id = await newSharedProject('$from new');
+      await stagePhoto(id, '1700000081000', row: true);
+      final left = native.addForeign(from, '1700000081000.jpg', 'photo x');
+      native.owned.add(left.path);
+      final path = await inProject(id, SharedPhotoStorage.journalName);
+      final j = await MigrationJournal.create(
+        path,
+        MigrationHeader(
+          direction: MigrationDirection.move,
+          folder: '$from new',
+          fromFolder: from,
+          startedMs: startedMs,
+        ),
+      );
+      await j.record('1700000081000', MigrationState.failed, 'move_failed');
+      await restart();
+      return (id, left.path);
+    }
+
+    test('an old journal of this install moves over and resumes', () async {
+      final (id, left) = await legacyJournal(
+        'J4b',
+        int.parse(installId) + 1000,
+      );
+      expect(await storage.hasPendingMigration(id), isTrue);
+      expect(
+        File(await inProject(id, SharedPhotoStorage.journalName)).existsSync(),
+        isFalse,
+      );
+      final o = await storage.resumePending(id);
+      expect(o!.result.failed, isEmpty);
+      expect(File(left).existsSync(), isFalse);
+      expect(
+        File(
+          p.join(native.dirOf('J4b new'), '1700000081000.jpg'),
+        ).readAsStringSync(),
+        'photo x',
+      );
+      expect(await storage.hasPendingMigration(id), isFalse);
+    });
+
+    test('a journal restored from a backup never runs', () async {
+      final (id, left) = await legacyJournal(
+        'J4c',
+        int.parse(installId) - 1000,
+      );
+      expect(await storage.hasPendingMigration(id), isFalse);
+      expect(await storage.resumePending(id), isNull);
+      expect(
+        File(await inProject(id, SharedPhotoStorage.journalName)).existsSync(),
+        isFalse,
+      );
+      expect(File(left).readAsStringSync(), 'photo x');
+      expect(native.calls.where((c) => c.method == 'moveToFolder'), isEmpty);
+    });
+
+    test('a journal stamped by another install never runs', () async {
+      final id = await newSharedProject('J4d');
+      await takePhoto(id, '1700000082000');
+      native.failMove.add('1700000082000.jpg');
+      await storage.onProjectRenamed(id, 'J4d new');
+      expect(await storage.hasPendingMigration(id), isTrue);
+      await restart();
+      configure(install: '1765400099999');
+      native.failMove.clear();
+      expect(await storage.hasPendingMigration(id), isFalse);
+      expect(await storage.resumePending(id), isNull);
+      expect(
+        File(p.join(native.dirOf('J4d'), '1700000082000.jpg')).existsSync(),
+        isTrue,
+      );
+    });
+
+    test('an old sizes file moves over unless restored', () async {
+      final a = await newSharedProject('J4e');
+      final b = await newSharedProject('J4f');
+      for (final id in [a, b]) {
+        final f = File(await inProject(id, SharedPhotoStorage.sizesName));
+        await f.parent.create(recursive: true);
+        await f.writeAsString('{"1700000083000.jpg": 5}');
+      }
+      await File(
+        await inProject(b, SharedPhotoStorage.sizesName),
+      ).setLastModified(
+        DateTime.fromMillisecondsSinceEpoch(int.parse(installId) - 1000),
+      );
+      await restart();
+      // Any read of the state moves the files.
+      await storage.hasPendingMigration(a);
+      await storage.hasPendingMigration(b);
+      expect(
+        File(inState(a, SharedPhotoStorage.sizesName)).readAsStringSync(),
+        '{"1700000083000.jpg": 5}',
+      );
+      expect(
+        File(inState(b, SharedPhotoStorage.sizesName)).existsSync(),
+        isFalse,
+      );
+      for (final id in [a, b]) {
+        expect(
+          File(await inProject(id, SharedPhotoStorage.sizesName)).existsSync(),
+          isFalse,
+        );
+      }
+    });
+  });
+
   group('F5: concurrent writes of the state files', () {
     test(
       'many photos and loads at once: every entry kept, no temp left',
@@ -926,10 +1071,7 @@ void main() {
           expect(state.placed, contains('$ts.jpg'));
         }
         final sizesFile = File(
-          p.join(
-            await DirUtils.getProjectDirPath(id),
-            SharedPhotoStorage.sizesName,
-          ),
+          p.join(stateDir, 'project_$id', SharedPhotoStorage.sizesName),
         );
         final sizes = (jsonDecode(await sizesFile.readAsString()) as Map)
             .cast<String, int>();

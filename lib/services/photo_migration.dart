@@ -51,6 +51,11 @@ class MigrationHeader {
   /// cancel keeps what moved instead of rolling the whole project back.
   final bool retry;
 
+  /// The install that wrote the journal (its first install time). A
+  /// journal from another install (a backup restore) describes files of
+  /// another device and is never run.
+  final String? install;
+
   const MigrationHeader({
     required this.direction,
     required this.folder,
@@ -58,6 +63,7 @@ class MigrationHeader {
     required this.startedMs,
     this.rollback = false,
     this.retry = false,
+    this.install,
   });
 
   Map<String, dynamic> toJson() => {
@@ -68,6 +74,7 @@ class MigrationHeader {
     'started': startedMs,
     if (rollback) 'rollback': true,
     if (retry) 'retry': true,
+    if (install != null) 'install': install,
   };
 
   static MigrationHeader? fromJson(Map<String, dynamic> json) {
@@ -82,6 +89,7 @@ class MigrationHeader {
       startedMs: (json['started'] as num?)?.toInt() ?? 0,
       rollback: json['rollback'] == true,
       retry: json['retry'] == true,
+      install: json['install'] as String?,
     );
   }
 }

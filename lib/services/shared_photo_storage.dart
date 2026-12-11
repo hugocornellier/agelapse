@@ -431,6 +431,7 @@ class SharedPhotoStorage {
     _invalidate(projectId);
     await (_ownerWrites[projectId] ?? Future<void>.value());
     _ownerPending.remove(projectId);
+    _stateFilesReady.remove(projectId);
     final dir = _stateDir;
     if (dir == null || dir.isEmpty) return;
     try {
@@ -458,8 +459,91 @@ class SharedPhotoStorage {
 
   bool get anyMigrating => _gate.anyMigrating;
 
-  Future<String> _journalPath(int projectId) async =>
-      p.join(await DirUtils.getProjectDirPath(projectId), journalName);
+  /// Where [projectId]'s state files live: the no-backup folder, so a
+  /// backup restore never brings back state that describes files of
+  /// another install. The project folder only where the no-backup folder
+  /// is not known.
+  Future<String> _stateFilesDir(int projectId) async {
+    final dir = _stateDir;
+    if (dir != null && dir.isNotEmpty) {
+      return p.join(dir, 'project_$projectId');
+    }
+    return DirUtils.getProjectDirPath(projectId);
+  }
+
+  Future<String> _journalPath(int projectId) async {
+    await _ensureStateFiles(projectId);
+    return p.join(await _stateFilesDir(projectId), journalName);
+  }
+
+  final Map<int, Future<void>> _stateFilesReady = {};
+
+  /// Once per project and run: moves the journal and the sizes file from
+  /// the project folder (where earlier builds kept them, inside Auto
+  /// Backup) to the no-backup folder, and drops those another install
+  /// wrote.
+  Future<void> _ensureStateFiles(int projectId) {
+    final dir = _stateDir;
+    if (dir == null || dir.isEmpty) return Future<void>.value();
+    return _stateFilesReady[projectId] ??= _moveLegacyStateFiles(projectId);
+  }
+
+  Future<void> _moveLegacyStateFiles(int projectId) async {
+    final dir = _stateDir;
+    if (dir == null || dir.isEmpty) return;
+    final target = p.join(dir, 'project_$projectId');
+    final projectDir = await DirUtils.getProjectDirPath(projectId);
+    final installedMs = int.tryParse(_installId);
+    try {
+      final legacy = File(p.join(projectDir, journalName));
+      final moved = File(p.join(target, journalName));
+      if (await legacy.exists()) {
+        final j = await MigrationJournal.load(legacy.path);
+        // Started before this install: restored from a backup.
+        final thisInstall =
+            j != null &&
+            (installedMs == null || j.header.startedMs >= installedMs);
+        if (thisInstall && !await moved.exists()) {
+          await moved.parent.create(recursive: true);
+          await legacy.copy(moved.path);
+        } else {
+          LogService.instance.log(
+            '[SharedPhotos] dropped a migration journal from another '
+            'install (project $projectId)',
+          );
+        }
+        await legacy.delete();
+      }
+      if (await moved.exists()) {
+        final h = (await MigrationJournal.load(moved.path))?.header;
+        if (h != null &&
+            h.install != null &&
+            _installId.isNotEmpty &&
+            h.install != _installId) {
+          await moved.delete();
+          LogService.instance.log(
+            '[SharedPhotos] dropped a migration journal of install '
+            '${h.install} (project $projectId)',
+          );
+        }
+      }
+      final legacySizes = File(p.join(projectDir, sizesName));
+      final sizes = File(p.join(target, sizesName));
+      if (await legacySizes.exists()) {
+        // A restored file keeps its old modification time.
+        final written =
+            (await legacySizes.lastModified()).millisecondsSinceEpoch;
+        if ((installedMs == null || written >= installedMs) &&
+            !await sizes.exists()) {
+          await sizes.parent.create(recursive: true);
+          await legacySizes.copy(sizes.path);
+        }
+        await legacySizes.delete();
+      }
+    } catch (e) {
+      LogService.instance.log('[SharedPhotos] state file move failed: $e');
+    }
+  }
 
   /// Where the migration journal of [projectId] lives (tests).
   @visibleForTesting
@@ -1407,8 +1491,10 @@ class SharedPhotoStorage {
 
   // ------------------------------------------------------------ sizes
 
-  Future<File> _sizesFile(int projectId) async =>
-      File(p.join(await DirUtils.getProjectDirPath(projectId), sizesName));
+  Future<File> _sizesFile(int projectId) async {
+    await _ensureStateFiles(projectId);
+    return File(p.join(await _stateFilesDir(projectId), sizesName));
+  }
 
   Future<Map<String, int>> _readSizes(int projectId) async {
     try {
@@ -1705,6 +1791,7 @@ class SharedPhotoStorage {
           fromFolder: fromFolder,
           startedMs: DateTime.now().millisecondsSinceEpoch,
           retry: retry,
+          install: _installId.isEmpty ? null : _installId,
         ),
       );
       await reload(projectId);
@@ -1833,6 +1920,7 @@ class SharedPhotoStorage {
           fromFolder: h.direction == MigrationDirection.move ? h.folder : null,
           startedMs: DateTime.now().millisecondsSinceEpoch,
           rollback: true,
+          install: _installId.isEmpty ? null : _installId,
         ),
       );
       await reload(projectId);
@@ -2171,6 +2259,7 @@ class SharedPhotoStorage {
     _generation.clear();
     _gate.clear();
     _moveSources.clear();
+    _stateFilesReady.clear();
   }
 }
 
