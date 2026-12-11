@@ -8,6 +8,7 @@ import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.ExifInterface
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -19,6 +20,7 @@ import android.os.Looper
 import android.os.Process
 import android.os.StatFs
 import android.provider.MediaStore
+import android.util.Log
 import android.webkit.MimeTypeMap
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -33,6 +35,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Hosts the "shared_photos" channel that keeps a project's source photos in
@@ -59,8 +62,21 @@ class MainActivity : FlutterActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     companion object {
-        private const val consentRequestCode = 7301
+        /**
+         * Consent dialogs use request codes from here up, one per dialog
+         * ([consentSeq]), so the late result of a dialog AgeLapse stopped
+         * waiting for is never taken as the answer to a newer one.
+         */
+        private const val consentRequestBase = 7400
+        private const val consentRequestSpan = 100
         private const val photoAccessRequestCode = 7302
+
+        /**
+         * How long a call waits for the user to answer a system dialog.
+         * After that the call goes on and decides from the files (and URI
+         * grants) as they are, never from an assumed answer.
+         */
+        private const val dialogTimeoutMinutes = 10L
 
         /** Quiet time after the last move before the DATE_TAKEN rescans run. */
         private const val dateScanDelayMs = 1500L
@@ -92,6 +108,8 @@ class MainActivity : FlutterActivity() {
 
         @Volatile private var consentLatch: CountDownLatch? = null
         @Volatile private var consentGranted = false
+        @Volatile private var consentSeq = 0
+        @Volatile private var consentRequestCode = -1
         @Volatile private var photoAccessLatch: CountDownLatch? = null
     }
 
@@ -135,18 +153,32 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
-                val executor = if (mayShowDialog(call)) dialogWorker else worker
-                executor.execute {
-                    try {
-                        val value = handle(call)
-                        mainHandler.post { runCatching { result.success(value) } }
-                    } catch (e: Exception) {
-                        mainHandler.post {
-                            runCatching {
-                                result.error("shared_photos", e.message ?: e.toString(), null)
-                            }
+                // Every call gets exactly one answer, whatever goes wrong
+                // (an Error such as OutOfMemoryError included): a call
+                // without one would leave the Dart side waiting forever.
+                val answered = AtomicBoolean(false)
+                fun fail(e: Throwable) {
+                    if (!answered.compareAndSet(false, true)) return
+                    mainHandler.post {
+                        runCatching {
+                            result.error("shared_photos", e.message ?: e.toString(), null)
                         }
                     }
+                }
+                val executor = if (mayShowDialog(call)) dialogWorker else worker
+                try {
+                    executor.execute {
+                        try {
+                            val value = handle(call)
+                            if (answered.compareAndSet(false, true)) {
+                                mainHandler.post { runCatching { result.success(value) } }
+                            }
+                        } catch (e: Throwable) {
+                            fail(e)
+                        }
+                    }
+                } catch (e: Throwable) {
+                    fail(e)
                 }
             }
     }
@@ -516,11 +548,17 @@ class MainActivity : FlutterActivity() {
      * Shows the system dialog that lets the user approve changing or deleting
      * files this install does not own (photos moved in from the gallery, any
      * file after a reinstall). Blocks the dialog thread, never the main
-     * worker, until the user answers, with no time limit. The answer is only
-     * a hint: callers decide from the files themselves afterwards.
+     * worker, until the user answers or [dialogTimeoutMinutes] pass. The
+     * answer is only a hint: callers decide from the files themselves
+     * afterwards, and a timeout counts as no answer, not as a refusal. The
+     * system may still carry out an approval given after the timeout; the
+     * callers keep the copy they need for that (the trash copy stays until
+     * the photo leaves the trash).
      */
     private fun askConsent(intent: PendingIntent): Boolean {
         val latch = CountDownLatch(1)
+        val code = consentRequestBase + (++consentSeq % consentRequestSpan)
+        consentRequestCode = code
         consentLatch = latch
         consentGranted = false
         lastDialogNotAsked = false
@@ -533,15 +571,20 @@ class MainActivity : FlutterActivity() {
                     latch.countDown()
                 } else {
                     activity.startIntentSenderForResult(
-                        intent.intentSender, consentRequestCode, null, 0, 0, 0,
+                        intent.intentSender, code, null, 0, 0, 0,
                     )
                 }
             } catch (e: Exception) {
                 latch.countDown()
             }
         }
-        latch.await()
+        val answered = latch.await(dialogTimeoutMinutes, TimeUnit.MINUTES)
         consentLatch = null
+        consentRequestCode = -1
+        if (!answered) {
+            Log.w("AgeLapseShared", "consent dialog not answered in $dialogTimeoutMinutes min")
+            return false
+        }
         return consentGranted
     }
 
@@ -562,9 +605,15 @@ class MainActivity : FlutterActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode == consentRequestCode) {
-            consentGranted = resultCode == Activity.RESULT_OK
-            consentLatch?.countDown()
+        if (requestCode >= consentRequestBase &&
+            requestCode < consentRequestBase + consentRequestSpan
+        ) {
+            // A result for an older dialog (one AgeLapse stopped waiting
+            // for) is not the answer to the current one.
+            if (requestCode == consentRequestCode) {
+                consentGranted = resultCode == Activity.RESULT_OK
+                consentLatch?.countDown()
+            }
             return
         }
         @Suppress("DEPRECATION")
@@ -600,8 +649,9 @@ class MainActivity : FlutterActivity() {
                 latch.countDown()
             }
         }
-        latch.await()
+        latch.await(dialogTimeoutMinutes, TimeUnit.MINUTES)
         photoAccessLatch = null
+        // Decided by the access the app has now, whatever happened.
         return !isPartialAccess()
     }
 
@@ -781,11 +831,13 @@ class MainActivity : FlutterActivity() {
         }
         if (!consent) failed.addAll(needConsent.keys)
         if (consent && needConsent.isNotEmpty()) {
-            val ok = askConsent(
+            askConsent(
                 MediaStore.createWriteRequest(contentResolver, needConsent.values.toList()),
             )
             for ((p, uri) in needConsent) {
-                val done = ok && runCatching { tryMove(p, uri) }.getOrDefault(false)
+                // Decided by trying: an approval whose result was lost still
+                // lets the move go through, a refusal makes it throw.
+                val done = runCatching { tryMove(p, uri) }.getOrDefault(false)
                 if (!done) failed.add(p)
             }
         }
@@ -1014,6 +1066,19 @@ class MainActivity : FlutterActivity() {
         return null
     }
 
+    /**
+     * True when the app holds write access to [uri] now: the grant a write
+     * dialog gives, checked directly, so a result that was lost (activity
+     * recreated, timed out) does not decide.
+     */
+    private fun hasWriteGrant(uri: Uri): Boolean =
+        checkUriPermission(
+            uri,
+            Process.myPid(),
+            Process.myUid(),
+            Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+        ) == PackageManager.PERMISSION_GRANTED
+
     private fun isOwned(uri: Uri): Boolean {
         if (!useMediaStore()) return true
         contentResolver.query(
@@ -1033,7 +1098,8 @@ class MainActivity : FlutterActivity() {
         if (!useMediaStore()) return true
         val uris = ids.map { ContentUris.withAppendedId(collection(), it) }.filter { !isOwned(it) }
         if (uris.isEmpty()) return true
-        return askConsent(MediaStore.createWriteRequest(contentResolver, uris))
+        return askConsent(MediaStore.createWriteRequest(contentResolver, uris)) ||
+            uris.all { hasWriteGrant(it) }
     }
 
     /**
@@ -1045,7 +1111,8 @@ class MainActivity : FlutterActivity() {
         val uris = paths.mapNotNull { p -> idForPath(p)?.let { ContentUris.withAppendedId(collection(), it) } }
             .filter { !isOwned(it) }
         if (uris.isEmpty()) return true
-        return askConsent(MediaStore.createWriteRequest(contentResolver, uris))
+        return askConsent(MediaStore.createWriteRequest(contentResolver, uris)) ||
+            uris.all { hasWriteGrant(it) }
     }
 
     /**

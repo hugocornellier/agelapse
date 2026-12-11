@@ -50,6 +50,10 @@ class FakeNative {
   /// Names moveToFolder refuses to move (no access to them, say).
   final Set<String> failMove = {};
 
+  /// Methods that answer with an error, as the native side does for any
+  /// Throwable (an Error included) or a dialog that broke.
+  final Set<String> errorOn = {};
+
   FakeNative(this.pictures);
 
   String dirOf(String folder) => p.join(pictures, 'AgeLapse', folder);
@@ -66,6 +70,9 @@ class FakeNative {
 
   Future<Object?> handle(MethodCall call) async {
     calls.add(call);
+    if (errorOn.contains(call.method)) {
+      throw PlatformException(code: 'shared_photos', message: 'boom');
+    }
     final a = (call.arguments as Map?) ?? const {};
     switch (call.method) {
       case 'listFolder':
@@ -1049,6 +1056,48 @@ void main() {
           isFalse,
         );
       }
+    });
+  });
+
+  group('fix3 F6: a native error or an unanswered dialog loses nothing', () {
+    test('the trash consent call fails: both copies stay', () async {
+      final id = await newSharedProject('E6a');
+      const ts = '1700000090000';
+      await DB.instance.addPhoto(ts, id, '.jpg', 5, 'o.jpg', 'portrait');
+      final shared = native.addForeign('E6a', '$ts.jpg', 'photo $ts').path;
+      await DB.instance.softDeletePhoto(int.parse(ts), id);
+      await storage.onSoftDeleted(id, shared);
+      native.errorOn.add('delete');
+      await storage.flushTrashMoves();
+      final internal = p.join(await DirUtils.getRawPhotoDirPath(id), '$ts.jpg');
+      expect(File(shared).existsSync(), isTrue);
+      expect(File(internal).readAsStringSync(), 'photo $ts');
+      // The system carries out the approval later anyway: one copy left.
+      File(shared).deleteSync();
+      await storage.reload(id);
+      expect(await storage.resolveRawPath(id, '$ts.jpg', internal), internal);
+      // A permanent delete later takes the copy kept in the app.
+      native.errorOn.clear();
+      expect(await storage.deleteRawFile(id, shared), isTrue);
+      expect(File(internal).existsSync(), isFalse);
+    });
+
+    test('the move call fails: the photo stays where it was', () async {
+      final id = await newSharedProject('E6b');
+      final photo = await takePhoto(id, '1700000091000');
+      native.errorOn.add('moveToFolder');
+      final o = await storage.onProjectRenamed(id, 'E6b new');
+      expect(o!.result.failed.keys, ['1700000091000']);
+      expect(File(photo).readAsStringSync(), 'photo 1700000091000');
+      expect(await storage.hasPendingMigration(id), isTrue);
+      final internal = p.join(
+        await DirUtils.getRawPhotoDirPath(id),
+        '1700000091000.jpg',
+      );
+      expect(
+        await storage.resolveRawPath(id, '1700000091000.jpg', internal),
+        photo,
+      );
     });
   });
 
