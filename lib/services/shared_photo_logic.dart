@@ -899,17 +899,43 @@ List<String> projectFilesToDelete({
 /// Delete-photos dialog body for a project delete. [others] is the number
 /// of files in the folder that are not the project's; they stay, and so
 /// does the folder.
-String deleteSharedPhotosBody(int others) {
+String deleteSharedPhotosBody(
+  int others, {
+  bool twoFolders = false,
+  int appOnly = 0,
+}) {
   const base =
       "This project's photos are in your gallery, in the AgeLapse album. "
       'Keep them to have them in your gallery, and to use them again if '
       'you make a project with the same name.';
-  if (others <= 0) return base;
-  final what = others == 1
-      ? '1 other file in the folder is not part of this project'
-      : '$others other files in the folder are not part of this project';
-  final stays = others == 1 ? 'It stays' : 'They stay';
-  return '$base\n\n$what. $stays either way, and so does the folder.';
+  final parts = [base];
+  if (twoFolders) {
+    parts.add(
+      'Moving them to a new folder did not finish, so they are in two '
+      'folders. Your choice applies to both.',
+    );
+  }
+  if (appOnly > 0) {
+    final what = appOnly == 1
+        ? "1 of this project's photos is"
+        : "$appOnly of this project's photos are";
+    parts.add(
+      '$what only in AgeLapse, not in your gallery, and '
+      '${appOnly == 1 ? 'is' : 'are'} deleted with the project either way.',
+    );
+  }
+  if (others > 0) {
+    final where = twoFolders ? 'the folders' : 'the folder';
+    final what = others == 1
+        ? '1 other file in $where is not part of this project'
+        : '$others other files in $where are not part of this project';
+    final stays = others == 1 ? 'It stays' : 'They stay';
+    parts.add(
+      '$what. $stays either way, and so does '
+      '${twoFolders ? 'its folder' : 'the folder'}.',
+    );
+  }
+  return parts.join('\n\n');
 }
 
 // ------------------------------------------------------------ placement

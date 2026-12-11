@@ -980,6 +980,30 @@ void main() {
         ),
       );
     });
+
+    test('a move that did not finish: two folders, both covered', () {
+      final b = deleteSharedPhotosBody(2, twoFolders: true);
+      expect(b, contains('they are in two folders'));
+      expect(b, contains('Your choice applies to both'));
+      expect(b, contains('2 other files in the folders'));
+      expect(b, contains('so does its folder'));
+      expect(deleteSharedPhotosBody(0), isNot(contains('two folders')));
+    });
+
+    test('photos only in the app are said to go either way', () {
+      expect(
+        deleteSharedPhotosBody(0, appOnly: 1),
+        contains(
+          "1 of this project's photos is only in AgeLapse, not in your "
+          'gallery, and is deleted with the project either way.',
+        ),
+      );
+      expect(
+        deleteSharedPhotosBody(0, appOnly: 3),
+        contains("3 of this project's photos are only in AgeLapse"),
+      );
+      expect(deleteSharedPhotosBody(0), isNot(contains('only in AgeLapse')));
+    });
   });
 
   group('PlacementGate', () {

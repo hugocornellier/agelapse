@@ -523,21 +523,32 @@ Future<({bool storeInPictures, bool dontShowAgain})?> showImportCopyInfo(
 
 /// Project delete: also delete the photos in Pictures? Default (and Back)
 /// keeps them. [count] is the project's own photos there; [others] files
-/// in the folder are not the project's and stay either way.
+/// in the folder are not the project's and stay either way. [fromFolder]
+/// is the second folder of a move that did not finish; [appOnly] photos
+/// are only in AgeLapse and go with the project either way.
 Future<bool> showDeleteSharedPhotosDialog(
   BuildContext context, {
   required int count,
   required String folder,
   int others = 0,
+  String? fromFolder,
+  int appOnly = 0,
 }) async {
+  final where = fromFolder == null
+      ? _where(folder)
+      : '${_where(folder)} and ${_where(fromFolder)}';
   final r = await showSharedChoiceDialog(
     context,
     key: const Key('shared_delete_photos_dialog'),
     icon: Icons.delete_outline_rounded,
     title:
         'Also delete ${count == 1 ? 'this project\'s photo' : "this project's $count photos"} '
-        'in ${_where(folder)}?',
-    body: deleteSharedPhotosBody(others),
+        'in $where?',
+    body: deleteSharedPhotosBody(
+      others,
+      twoFolders: fromFolder != null,
+      appOnly: appOnly,
+    ),
     primaryLabel: 'Keep photos',
     secondaryLabel: 'Delete photos',
   );

@@ -1200,7 +1200,9 @@ class SharedPhotoFlows {
 
   /// Before a project delete: for a project with photos in Pictures, asks
   /// whether to delete them too (default keep). Returns null when there is
-  /// nothing in Pictures.
+  /// nothing in Pictures. A move that did not finish is counted as it
+  /// stands: photos in both folders, and the ones only in AgeLapse, which
+  /// go with the project either way.
   static Future<bool?> askDeleteSharedPhotos(
     BuildContext context,
     int projectId,
@@ -1208,12 +1210,15 @@ class SharedPhotoFlows {
     if (!_s.isSupported) return null;
     final files = await _s.sharedProjectFiles(projectId);
     final folder = await _s.folderOf(projectId);
-    if (files.mine.isEmpty || !context.mounted) return null;
+    final count = files.mine.length + files.fromMine.length;
+    if (count == 0 || !context.mounted) return null;
     return showDeleteSharedPhotosDialog(
       context,
-      count: files.mine.length,
+      count: count,
       others: files.others,
       folder: folder,
+      fromFolder: files.fromFolder,
+      appOnly: files.appOnly,
     );
   }
 }

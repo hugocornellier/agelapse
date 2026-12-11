@@ -136,6 +136,31 @@ void main() {
       expect(delete, isTrue);
     });
 
+    testWidgets('a move that did not finish names both folders', (
+      tester,
+    ) async {
+      await _pump(tester, (context) async {
+        await showDeleteSharedPhotosDialog(
+          context,
+          count: 3,
+          folder: 'Mia 2',
+          fromFolder: 'Mia',
+          appOnly: 2,
+        );
+      });
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining(
+          'Pictures/AgeLapse/Mia 2 and Pictures/AgeLapse/Mia',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('in two folders'), findsOneWidget);
+      expect(find.textContaining('2 of this project'), findsOneWidget);
+      await tester.tap(find.text('Keep photos'));
+      await tester.pumpAndSettle();
+    });
+
     testWidgets('without other files, nothing about them', (tester) async {
       bool? delete;
       await _pump(tester, (context) async {

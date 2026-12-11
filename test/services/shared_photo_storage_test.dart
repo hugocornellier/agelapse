@@ -1101,6 +1101,121 @@ void main() {
     });
   });
 
+  group('fix3 F7: project delete while a move is not finished', () {
+    test(
+      'a rename left half done: both folders are counted and deleted',
+      () async {
+        final id = await newSharedProject('D7a');
+        final moved = await takePhoto(id, '1700000100000');
+        await takePhoto(id, '1700000101000');
+        native.addForeign('D7a', 'IMG_1.jpg');
+        native.failMove.add('1700000101000.jpg');
+        await storage.onProjectRenamed(id, 'D7a new');
+        expect(await storage.hasPendingMigration(id), isTrue);
+        await restart();
+        final newCopy = p.join(native.dirOf('D7a new'), p.basename(moved));
+        final left = p.join(native.dirOf('D7a'), '1700000101000.jpg');
+        expect(File(newCopy).existsSync(), isTrue);
+        expect(File(left).existsSync(), isTrue);
+
+        final files = await storage.sharedProjectFiles(id);
+        expect(files.mine, ['1700000100000.jpg']);
+        expect(files.fromFolder, 'D7a');
+        expect(files.fromMine, ['1700000101000.jpg']);
+        expect(files.others, 1);
+        expect(files.appOnly, 0);
+
+        await storage.deleteSharedFolder(id);
+        await storage.onProjectDeleted(id);
+        expect(File(newCopy).existsSync(), isFalse);
+        expect(File(left).existsSync(), isFalse);
+        expect(Directory(native.dirOf('D7a new')).existsSync(), isFalse);
+        // The user's file stays, and so does its folder.
+        expect(
+          File(p.join(native.dirOf('D7a'), 'IMG_1.jpg')).existsSync(),
+          isTrue,
+        );
+        expect(File(await storage.debugJournalPath(id)).existsSync(), isFalse);
+      },
+    );
+
+    test('kept: a half done rename leaves both folders as they are', () async {
+      final id = await newSharedProject('D7b');
+      await takePhoto(id, '1700000102000');
+      await takePhoto(id, '1700000103000');
+      native.failMove.add('1700000103000.jpg');
+      await storage.onProjectRenamed(id, 'D7b new');
+      await storage.onProjectDeleted(id);
+      expect(
+        File(p.join(native.dirOf('D7b new'), '1700000102000.jpg')).existsSync(),
+        isTrue,
+      );
+      expect(
+        File(p.join(native.dirOf('D7b'), '1700000103000.jpg')).existsSync(),
+        isTrue,
+      );
+      expect(File(await storage.debugJournalPath(id)).existsSync(), isFalse);
+    });
+
+    test(
+      'a move to Pictures not finished: the rest are counted as app only',
+      () async {
+        final id = await DB.instance.addProject('D7c', 'face', 0);
+        await storage.setUpNewProject(id, shared: false);
+        await stagePhoto(id, '1700000104000');
+        await stagePhoto(id, '1700000105000');
+        native.beforeCopyIn = (folder, name) {
+          if (name == '1700000105000.jpg') {
+            throw PlatformException(code: 'shared_photos', message: 'full');
+          }
+        };
+        await storage.migrate(id, MigrationDirection.toShared);
+        native.beforeCopyIn = null;
+        final files = await storage.sharedProjectFiles(id);
+        expect(files.mine, ['1700000104000.jpg']);
+        expect(files.fromFolder, isNull);
+        expect(files.appOnly, 1);
+      },
+    );
+
+    test(
+      'a move back to the app not finished: the moved ones are app only',
+      () async {
+        final id = await newSharedProject('D7d');
+        final moved = await takePhoto(id, '1700000106000');
+        final stays = await takePhoto(id, '1700000107000');
+        // The app was closed halfway: the first photo is back in the app
+        // and gone from Pictures, the second is still in Pictures.
+        final j = await MigrationJournal.create(
+          await storage.debugJournalPath(id),
+          MigrationHeader(
+            direction: MigrationDirection.toInternal,
+            folder: 'D7d',
+            startedMs: DateTime.now().millisecondsSinceEpoch,
+            install: installId,
+          ),
+        );
+        final internal = p.join(
+          await DirUtils.getRawPhotoDirPath(id),
+          p.basename(moved),
+        );
+        File(moved).copySync(internal);
+        File(moved).deleteSync();
+        await j.record('1700000106000', MigrationState.done);
+        await restart();
+        expect(await storage.hasPendingMigration(id), isTrue);
+
+        final files = await storage.sharedProjectFiles(id);
+        expect(files.mine, [p.basename(stays)]);
+        expect(files.appOnly, 1);
+        // Kept: the photo in Pictures stays, the one in the app goes with
+        // the project (the dialog says so).
+        await storage.onProjectDeleted(id);
+        expect(File(stays).existsSync(), isTrue);
+      },
+    );
+  });
+
   group('F5: concurrent writes of the state files', () {
     test(
       'many photos and loads at once: every entry kept, no temp left',
