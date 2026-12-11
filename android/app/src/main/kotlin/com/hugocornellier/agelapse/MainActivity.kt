@@ -495,6 +495,10 @@ class MainActivity : FlutterActivity() {
 
     // ---------------------------------------------------------------- lookup
 
+    /** True when neither a MediaStore row nor a file is left at [path]. */
+    private fun isGone(path: String): Boolean =
+        idForPath(path) == null && !File(path).exists()
+
     private fun idForPath(path: String): Long? {
         contentResolver.query(
             collection(),
@@ -659,8 +663,11 @@ class MainActivity : FlutterActivity() {
             }
             val uri = ContentUris.withAppendedId(collection(), id)
             try {
-                contentResolver.delete(uri, null, null)
-                deleted.add(p)
+                // Zero rows: nothing was deleted (the row went away by
+                // itself, or the provider refused quietly). Only a file that
+                // is really gone counts as deleted.
+                val rows = contentResolver.delete(uri, null, null)
+                if (rows > 0 || isGone(p)) deleted.add(p) else failed.add(p)
             } catch (e: SecurityException) {
                 needConsent[p] = uri
             } catch (e: Exception) {
@@ -681,7 +688,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
             for (p in needConsent.keys) {
-                if (asked && idForPath(p) == null && !File(p).exists()) {
+                if (asked && isGone(p)) {
                     deleted.add(p)
                 } else {
                     failed.add(p)
@@ -1164,8 +1171,8 @@ class MainActivity : FlutterActivity() {
                         scanList.add(path)
                     }
                 } else {
-                    contentResolver.delete(uri, null, null)
-                    gone.add(id)
+                    val rows = contentResolver.delete(uri, null, null)
+                    if (rows > 0 || pathForId(id) == null) gone.add(id)
                 }
             } catch (e: SecurityException) {
                 needConsent[id] = uri
