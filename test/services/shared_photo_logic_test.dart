@@ -481,6 +481,29 @@ void main() {
         1,
       );
     });
+    test('a trashed photo kept inside the app is not left behind', () {
+      expect(
+        photosLeftBehind(
+          mode: PhotoStorageMode.shared,
+          projectNames: project,
+          internalNames: {'2.jpg', '3.png'},
+          sharedNames: {'1.jpg', '2.jpg', '4.jpg'},
+          trashedNames: {'2.jpg', '3.png'},
+        ),
+        0,
+      );
+      // In internal mode a trashed photo still in the folder does count.
+      expect(
+        photosLeftBehind(
+          mode: PhotoStorageMode.internal,
+          projectNames: project,
+          internalNames: {'1.jpg', '2.jpg', '3.png'},
+          sharedNames: {'4.jpg'},
+          trashedNames: {'4.jpg'},
+        ),
+        1,
+      );
+    });
     test('nothing left behind after a complete move', () {
       expect(
         photosLeftBehind(
@@ -793,17 +816,28 @@ void main() {
   });
 
   group('decideTrashFlush', () {
-    test('declined: the shared file stays, the internal copy goes', () {
+    test('declined: the shared file stays and so does the internal copy', () {
       expect(
-        decideTrashFlush(stillThere: true),
-        TrashFlushDecision.dropInternal,
+        decideTrashFlush(stillThere: true, internalExists: true),
+        TrashFlushDecision.keepBoth,
       );
     });
 
     test('approved: the internal copy is the only one and stays', () {
       expect(
-        decideTrashFlush(stillThere: false),
+        decideTrashFlush(stillThere: false, internalExists: true),
         TrashFlushDecision.keepInternal,
+      );
+    });
+
+    test('a missing internal copy is never reported as kept', () {
+      expect(
+        decideTrashFlush(stillThere: true, internalExists: false),
+        TrashFlushDecision.keepShared,
+      );
+      expect(
+        decideTrashFlush(stillThere: false, internalExists: false),
+        TrashFlushDecision.lost,
       );
     });
 
@@ -817,11 +851,24 @@ void main() {
         const stillThereAfterLateApproval = false;
         expect(reportedDeleted, isFalse);
         expect(
-          decideTrashFlush(stillThere: stillThereAfterLateApproval),
+          decideTrashFlush(
+            stillThere: stillThereAfterLateApproval,
+            internalExists: true,
+          ),
           TrashFlushDecision.keepInternal,
         );
       },
     );
+
+    test('no outcome drops the internal copy', () {
+      // Every decision leaves the internal copy where it is: a late
+      // approval after "still there" can then never take both copies.
+      for (final still in [true, false]) {
+        final d = decideTrashFlush(stillThere: still, internalExists: true);
+        expect(d, isNot(TrashFlushDecision.lost));
+        expect(d, isNot(TrashFlushDecision.keepShared));
+      }
+    });
   });
 
   group('TrashQueue', () {
@@ -836,6 +883,19 @@ void main() {
       );
       expect(q.isEmpty, isTrue);
       expect(q.drain(), isEmpty);
+    });
+
+    test('a restored photo is taken out, others stay', () {
+      final q = TrashQueue()
+        ..add('/p/A/1.jpg', projectId: 1, internal: '/i/1/1.jpg')
+        ..add('/p/A/11.jpg', projectId: 1, internal: '/i/1/11.jpg')
+        ..add('/p/B/1.jpg', projectId: 2, internal: '/i/2/1.jpg');
+      final removed = q.removeFor(1, '1.jpg');
+      expect([for (final e in removed) e.path], ['/p/A/1.jpg']);
+      expect(
+        [for (final e in q.drain()) e.path],
+        ['/p/A/11.jpg', '/p/B/1.jpg'],
+      );
     });
 
     test('the same path queued twice is flushed once', () {

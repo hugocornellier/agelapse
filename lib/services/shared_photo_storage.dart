@@ -468,12 +468,18 @@ class SharedPhotoStorage {
     if (!isSupported || await hasPendingMigration(projectId)) return 0;
     await reload(projectId);
     final st = await _state(projectId);
-    final items = await _items(projectId);
+    final rows = await DB.instance.getAllPhotoFilesIncludingDeleted(projectId);
+    String name(Map<String, dynamic> r) =>
+        '${r['timestamp']}${r['fileExtension'] ?? ''}';
     return photosLeftBehind(
       mode: st.mode,
-      projectNames: [for (final i in items) i.fileName],
+      projectNames: [for (final r in rows) name(r)],
       internalNames: st.internalNames,
       sharedNames: st.sharedNames,
+      trashedNames: {
+        for (final r in rows)
+          if (r['deletedAt'] != null) name(r),
+      },
     );
   }
 
@@ -1166,17 +1172,28 @@ class SharedPhotoStorage {
 
   Timer? _trashFlushTimer;
 
+  /// The flush running now, if any: flushes run one after the other, and a
+  /// restore waits for the one that may hold its photo.
+  Future<void> _trashFlushChain = Future<void>.value();
+
   /// Removes, with one consent dialog, the gallery files of photos just put
-  /// in the trash that AgeLapse does not own. Declined ones stay in Pictures
-  /// and their extra internal copy is dropped.
+  /// in the trash that AgeLapse does not own.
   ///
   /// What the dialog reported is not trusted: an approval can land after
   /// the result was lost (activity recreated, app in the background), and
-  /// then the system deletes the file anyway. So each shared file is checked
-  /// after the dialog, and the internal copy is dropped only while the
-  /// shared file is still there.
-  Future<void> flushTrashMoves() async {
+  /// then the system deletes the file anyway. So the files on disk decide
+  /// (see [decideTrashFlush]), and the internal copy is kept in every case:
+  /// it goes only when the photo leaves the trash.
+  Future<void> flushTrashMoves() {
     _trashFlushTimer?.cancel();
+    final next = _trashFlushChain.then((_) => _flushTrashOnce());
+    _trashFlushChain = next.catchError((Object e) {
+      LogService.instance.log('[SharedPhotos] trash flush failed: $e');
+    });
+    return _trashFlushChain;
+  }
+
+  Future<void> _flushTrashOnce() async {
     final pending = _trashQueue.drain();
     if (pending.isEmpty) return;
     final r = await deleteShared([
@@ -1184,9 +1201,9 @@ class SharedPhotoStorage {
     ], consent: true);
     for (final e in pending) {
       final path = e.path;
-      final projectId = e.projectId;
-      final internal = e.internal;
+      final name = p.basename(path);
       final stillThere = await File(path).exists();
+      final internalExists = await File(e.internal).exists();
       if (!stillThere != r.deleted.contains(path)) {
         LogService.instance.log(
           '[SharedPhotos] trash consent reported '
@@ -1194,34 +1211,68 @@ class SharedPhotoStorage {
           'is ${stillThere ? 'still there' : 'gone'}: $path',
         );
       }
-      switch (decideTrashFlush(stillThere: stillThere)) {
+      switch (decideTrashFlush(
+        stillThere: stillThere,
+        internalExists: internalExists,
+      )) {
+        case TrashFlushDecision.keepBoth:
+          _states[e.projectId]?.internalNames.add(name);
+        case TrashFlushDecision.keepShared:
+          LogService.instance.log(
+            '[SharedPhotos] trash: internal copy missing, the photo stays '
+            'in Pictures: $path',
+          );
         case TrashFlushDecision.keepInternal:
-          _noteInternal(projectId, p.basename(path));
-          break;
-        case TrashFlushDecision.dropInternal:
-          try {
-            await File(internal).delete();
-          } catch (_) {}
-          break;
+          _noteInternal(e.projectId, name);
+        case TrashFlushDecision.lost:
+          _noteGone(e.projectId, name);
+          LogService.instance.log(
+            '[SharedPhotos] trash: both copies are gone: $path',
+          );
       }
     }
   }
 
   /// Called after a photo is restored from the trash: puts it back in
   /// Pictures if the project is shared.
+  ///
+  /// A photo whose gallery file still waits for its consent dialog is taken
+  /// out of the queue first; one whose dialog is open is waited for. Only
+  /// then are the files looked at, so a late approval cannot delete the
+  /// gallery file after the restore has already settled on it.
   Future<void> onRestored(int projectId, String timestampedName) async {
+    _trashQueue.removeFor(projectId, timestampedName);
+    await _trashFlushChain;
     if (!await isShared(projectId)) return;
     final internal = p.join(
       await DirUtils.getRawPhotoDirPath(projectId),
       timestampedName,
     );
     if (!await File(internal).exists()) return;
+    final folder = await folderOf(projectId);
+    if (folder.isNotEmpty) {
+      final shared = p.join(sharedDirFor(folder), timestampedName);
+      try {
+        if (await File(shared).exists() &&
+            await sameContent(shared, internal)) {
+          // The gallery file never left (declined, or restored before the
+          // dialog): it is the photo again, and the trash copy goes.
+          await File(internal).delete();
+          _states[projectId]?.internalNames.remove(timestampedName);
+          _states[projectId]?.sharedNames.add(timestampedName);
+          return;
+        }
+      } catch (e) {
+        LogService.instance.log('[SharedPhotos] restore check failed: $e');
+      }
+    }
     final ts = timestampFromFileName(timestampedName);
     await placeNewPhoto(projectId, internal, dateTakenMs: ts);
   }
 
   /// Deletes one source file for good, wherever it is. [interactive] allows
-  /// a consent dialog for a file AgeLapse does not own.
+  /// a consent dialog for a file AgeLapse does not own. For a shared file the
+  /// copy kept in app storage while it was in the trash goes too.
   Future<bool> deleteRawFile(
     int projectId,
     String path, {
@@ -1237,13 +1288,23 @@ class SharedPhotoStorage {
         return false;
       }
     }
+    final name = p.basename(path);
+    try {
+      final internal = File(
+        p.join(await DirUtils.getRawPhotoDirPath(projectId), name),
+      );
+      if (await internal.exists()) await internal.delete();
+      _states[projectId]?.internalNames.remove(name);
+    } catch (e) {
+      LogService.instance.log('[SharedPhotos] trash copy delete failed: $e');
+    }
     final r = await deleteShared([path], consent: interactive);
     if (r.deleted.contains(path)) {
-      _noteGone(projectId, p.basename(path));
+      _noteGone(projectId, name);
       return true;
     }
     if (!interactive) {
-      await addIgnoredNames(projectId, [p.basename(path)]);
+      await addIgnoredNames(projectId, [name]);
     }
     return false;
   }

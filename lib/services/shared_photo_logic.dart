@@ -529,16 +529,20 @@ String? moveImportMessage({required int moved, required int copied}) {
 /// shared folder ([sharedNames]). [projectNames] are the `<ts><ext>` names
 /// of every photo of the project (trash included), so files in the folder
 /// that are not project photos never count. Settings offers "Retry moving
-/// photos" when this is above zero.
+/// photos" when this is above zero. In shared mode a photo in the trash
+/// ([trashedNames]) is kept inside the app on purpose and never counts.
 int photosLeftBehind({
   required PhotoStorageMode mode,
   required Iterable<String> projectNames,
   required Set<String> internalNames,
   required Set<String> sharedNames,
+  Set<String> trashedNames = const {},
 }) {
-  final where = mode == PhotoStorageMode.shared ? internalNames : sharedNames;
+  final shared = mode == PhotoStorageMode.shared;
+  final where = shared ? internalNames : sharedNames;
   var n = 0;
   for (final name in projectNames) {
+    if (shared && trashedNames.contains(name)) continue;
     if (where.contains(name)) n++;
   }
   return n;
@@ -789,16 +793,42 @@ bool moveNeedsReadAccess({
 // ------------------------------------------------------------ trash consent
 
 /// After the trash consent dialog for not-owned gallery files, whatever the
-/// dialog reported: the shared file decides. [stillThere] is true when the
-/// shared file still exists. A file still in Pictures keeps the photo there
-/// and the internal copy goes; a file that is gone (even approved late, after
-/// the dialog result was lost) keeps the internal copy, which is then the
-/// only one. Never both copies gone.
-enum TrashFlushDecision { keepInternal, dropInternal }
+/// dialog reported: the files on disk decide. [stillThere] is true when the
+/// shared file still exists, [internalExists] when the copy in app storage
+/// does.
+///
+/// The internal copy is never dropped here: it stays until the photo leaves
+/// the trash (permanent delete removes both copies, a restore keeps one), so
+/// an approval that lands late (after the result was lost, or one Android
+/// carries out after AgeLapse stopped waiting) can never take the only copy.
+enum TrashFlushDecision {
+  /// Declined: the photo stays in Pictures; the internal copy is kept too.
+  keepBoth,
 
-TrashFlushDecision decideTrashFlush({required bool stillThere}) => stillThere
-    ? TrashFlushDecision.dropInternal
-    : TrashFlushDecision.keepInternal;
+  /// Declined, and the internal copy is gone: the shared file is the only
+  /// one, and stays.
+  keepShared,
+
+  /// Approved: the internal copy is now the photo's file.
+  keepInternal,
+
+  /// Both gone: nothing left to keep (logged).
+  lost,
+}
+
+TrashFlushDecision decideTrashFlush({
+  required bool stillThere,
+  required bool internalExists,
+}) {
+  if (stillThere) {
+    return internalExists
+        ? TrashFlushDecision.keepBoth
+        : TrashFlushDecision.keepShared;
+  }
+  return internalExists
+      ? TrashFlushDecision.keepInternal
+      : TrashFlushDecision.lost;
+}
 
 /// A trashed photo whose gallery file waits for the consent dialog.
 class PendingTrash {
@@ -826,6 +856,19 @@ class TrashQueue {
   List<PendingTrash> drain() {
     final out = _byPath.values.toList();
     _byPath.clear();
+    return out;
+  }
+
+  /// Takes out the entries of photo [name] of [projectId] (it was restored
+  /// before its dialog came up). Returns them.
+  List<PendingTrash> removeFor(int projectId, String name) {
+    final out = [
+      for (final e in _byPath.values)
+        if (e.projectId == projectId && e.path.endsWith('/$name')) e,
+    ];
+    for (final e in out) {
+      _byPath.remove(e.path);
+    }
     return out;
   }
 }

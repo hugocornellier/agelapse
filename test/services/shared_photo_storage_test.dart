@@ -542,6 +542,126 @@ void main() {
     });
   });
 
+  group('F4: trash keeps a copy until the photo leaves the trash', () {
+    /// A project photo in Pictures that another app owns (moved in from the
+    /// gallery, or from before a reinstall): taking it out needs consent.
+    Future<(int, String, String)> foreignPhoto(String folder) async {
+      final id = await newSharedProject(folder);
+      const ts = '1700000040000';
+      await DB.instance.addPhoto(ts, id, '.jpg', 5, 'o.jpg', 'portrait');
+      final shared = native.addForeign(folder, '$ts.jpg', 'photo $ts').path;
+      final internal = p.join(await DirUtils.getRawPhotoDirPath(id), '$ts.jpg');
+      return (id, shared, internal);
+    }
+
+    test('approved: the photo lives on in app storage', () async {
+      final (id, shared, internal) = await foreignPhoto('F4a');
+      await storage.onSoftDeleted(id, shared);
+      expect(File(internal).existsSync(), isTrue);
+      await storage.flushTrashMoves();
+      expect(native.consentDialogs, 1);
+      expect(File(shared).existsSync(), isFalse);
+      expect(File(internal).readAsStringSync(), 'photo 1700000040000');
+      final path = await storage.resolveRawPath(
+        id,
+        '1700000040000.jpg',
+        internal,
+      );
+      expect(path, internal);
+    });
+
+    test('declined: both copies stay, permanent delete takes both', () async {
+      final (id, shared, internal) = await foreignPhoto('F4b');
+      native.consent = Consent.decline;
+      await storage.onSoftDeleted(id, shared);
+      await storage.flushTrashMoves();
+      expect(File(shared).existsSync(), isTrue);
+      expect(File(internal).existsSync(), isTrue);
+
+      native.consent = Consent.approve;
+      expect(await storage.deleteRawFile(id, shared), isTrue);
+      expect(File(shared).existsSync(), isFalse);
+      expect(File(internal).existsSync(), isFalse);
+    });
+
+    test('approved late, after a reported refusal: still one copy', () async {
+      final (id, shared, internal) = await foreignPhoto('F4c');
+      native.consent = Consent.decline;
+      await storage.onSoftDeleted(id, shared);
+      await storage.flushTrashMoves();
+      // Android carries out an approval after AgeLapse stopped waiting.
+      File(shared).deleteSync();
+      expect(File(internal).readAsStringSync(), 'photo 1700000040000');
+      await storage.reload(id);
+      expect(
+        await storage.resolveRawPath(id, '1700000040000.jpg', internal),
+        internal,
+      );
+    });
+
+    test('a copy gone missing is not reported kept', () async {
+      final (id, shared, internal) = await foreignPhoto('F4d');
+      await storage.onSoftDeleted(id, shared);
+      File(internal).deleteSync();
+      native.consent = Consent.decline;
+      await storage.flushTrashMoves();
+      // Nothing claims the photo moved into the app.
+      await storage.reload(id);
+      expect(
+        await storage.resolveRawPath(id, '1700000040000.jpg', internal),
+        shared,
+      );
+    });
+
+    test(
+      'restored before the dialog: no dialog, the gallery file stays',
+      () async {
+        final (id, shared, internal) = await foreignPhoto('F4e');
+        await storage.onSoftDeleted(id, shared);
+        await storage.onRestored(id, '1700000040000.jpg');
+        await storage.flushTrashMoves();
+        expect(native.consentDialogs, 0);
+        expect(File(shared).readAsStringSync(), 'photo 1700000040000');
+        expect(File(internal).existsSync(), isFalse);
+      },
+    );
+
+    test(
+      'restored while the dialog is open: waits, then keeps the photo',
+      () async {
+        final (id, shared, internal) = await foreignPhoto('F4f');
+        await storage.onSoftDeleted(id, shared);
+        native.holdConsent = Completer<void>();
+        final flush = storage.flushTrashMoves();
+        await native.dialogOpened.future;
+        var restored = false;
+        final restore = storage
+            .onRestored(id, '1700000040000.jpg')
+            .then((_) => restored = true);
+        // The restore does not touch the files while the dialog is open.
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(restored, isFalse);
+        expect(File(internal).existsSync(), isTrue);
+        // The user approves: the gallery file goes, then the restore puts the
+        // internal copy back in Pictures.
+        native.holdConsent!.complete();
+        await flush;
+        await restore;
+        final back = File(p.join(native.dirOf('F4f'), '1700000040000.jpg'));
+        expect(back.readAsStringSync(), 'photo 1700000040000');
+        expect(native.owned, contains(back.path));
+      },
+    );
+
+    test('a trashed photo kept in the app is not "left behind"', () async {
+      final (id, shared, _) = await foreignPhoto('F4g');
+      await storage.onSoftDeleted(id, shared);
+      await storage.flushTrashMoves();
+      await DB.instance.softDeletePhoto(1700000040000, id);
+      expect(await storage.photosLeftBehindCount(id), 0);
+    });
+  });
+
   group('F5: concurrent writes of the state files', () {
     test(
       'many photos and loads at once: every entry kept, no temp left',
