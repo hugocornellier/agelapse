@@ -170,6 +170,11 @@ jobs:
         with:
           target: ios
 
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
+        with:
+          platform: ios
+
       - name: Install iOS pods
         working-directory: ios
         run: |
@@ -226,6 +231,11 @@ jobs:
         uses: ./.github/actions/prefetch-native-artifacts
         with:
           target: macos
+
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
+        with:
+          platform: macos
 
       - name: Install macOS pods
         working-directory: macos
@@ -290,19 +300,14 @@ jobs:
         with:
           target: linux
 
-      - name: Prefetch mimalloc tarball (debug)
-        uses: ./.github/actions/prefetch-mimalloc
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
         with:
-          build-mode: debug
+          platform: linux
+          dest: build/linux/x64/debug build/linux/x64/release
 
       - name: Build Linux (debug)
         run: flutter build linux --debug
-
-      - name: Prefetch mimalloc tarball (release)
-        if: matrix.flutter-channel == 'stable'
-        uses: ./.github/actions/prefetch-mimalloc
-        with:
-          build-mode: release
 
       - name: Build Linux (release)
         if: matrix.flutter-channel == 'stable'
@@ -343,6 +348,12 @@ jobs:
         uses: ./.github/actions/prefetch-native-artifacts
         with:
           target: windows
+
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
+        with:
+          platform: windows
+          dest: build/windows/x64
 
       - name: Build Windows (debug)
         run: flutter build windows --debug

@@ -90,6 +90,11 @@ jobs:
         with:
           target: macos
 
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
+        with:
+          platform: macos
+
       - name: Install macOS pods
         working-directory: macos
         run: |
@@ -145,6 +150,11 @@ jobs:
         uses: ./.github/actions/prefetch-native-artifacts
         with:
           target: ios
+
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
+        with:
+          platform: ios
 
       - name: Install iOS pods
         working-directory: ios
@@ -340,10 +350,11 @@ jobs:
         with:
           target: linux
 
-      - name: Prefetch mimalloc tarball
-        uses: ./.github/actions/prefetch-mimalloc
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
         with:
-          build-mode: debug
+          platform: linux
+          dest: build/linux/x64/debug
 
       - name: Prewarm Linux build
         run: flutter build linux --debug
@@ -379,6 +390,12 @@ jobs:
         uses: ./.github/actions/prefetch-native-artifacts
         with:
           target: windows
+
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
+        with:
+          platform: windows
+          dest: build/windows/x64
 
       - name: Prewarm Windows build
         run: flutter build windows --debug
