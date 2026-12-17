@@ -120,6 +120,12 @@ jobs:
       - name: Install dependencies
         run: flutter pub get --enforce-lockfile
 
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
+        with:
+          platform: windows
+          dest: build/windows/x64
+
       - name: Build Windows release
         run: flutter build windows --release --build-name=${{ needs.prepare.outputs.version }} --build-number=${{ needs.prepare.outputs.build_number }}
 
@@ -184,10 +190,11 @@ jobs:
       - name: Install dependencies
         run: flutter pub get --enforce-lockfile
 
-      - name: Prefetch mimalloc tarball
-        uses: ./.github/actions/prefetch-mimalloc
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
         with:
-          build-mode: release
+          platform: linux
+          dest: build/linux/x64/release
 
       - name: Build Linux release
         run: flutter build linux --release --build-name=${{ needs.prepare.outputs.version }} --build-number=${{ needs.prepare.outputs.build_number }}

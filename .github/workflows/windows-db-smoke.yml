@@ -17,6 +17,8 @@ on:
       - integration_test/windows_db_smoke_test.dart
       - tool/prefetch_native_artifacts.dart
       - .github/actions/prefetch-native-artifacts/action.yml
+      - tool/prefetch_media_kit.py
+      - .github/actions/prefetch-media-kit/action.yml
       - .github/workflows/windows-db-smoke.yml
   push:
     branches: [main]
@@ -26,6 +28,8 @@ on:
       - integration_test/windows_db_smoke_test.dart
       - tool/prefetch_native_artifacts.dart
       - .github/actions/prefetch-native-artifacts/action.yml
+      - tool/prefetch_media_kit.py
+      - .github/actions/prefetch-media-kit/action.yml
       - .github/workflows/windows-db-smoke.yml
 
 concurrency:
@@ -55,6 +59,12 @@ jobs:
         uses: ./.github/actions/prefetch-native-artifacts
         with:
           target: windows
+
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
+        with:
+          platform: windows
+          dest: build/windows/x64
 
       - name: Assert sqlite3_flutter_libs is absent, sqlite3 present
         shell: bash

@@ -1,0 +1,48 @@
+name: Prefetch media_kit native archives
+description: >-
+  Downloads what media_kit's native build scripts fetch (libmpv and ANGLE on
+  Windows, mimalloc on Linux, the mpv headers on iOS and macOS) with retries
+  and checksum checks, before the app is built. Their own build scripts
+  download once with no retry, so one truncated download fails the whole job
+  ("Integrity check failed"). Run it after `flutter pub get` and, on iOS and
+  macOS, before `pod install`. See tool/prefetch_media_kit.py.
+inputs:
+  platform:
+    description: 'windows, linux, macos or ios'
+    required: true
+  dest:
+    description: >-
+      CMake build folder(s) that get the archives, space separated (windows
+      and linux only), e.g. build/windows/x64 or build/linux/x64/release
+    required: false
+    default: ''
+runs:
+  using: composite
+  steps:
+    # Keyed by the lockfile, which pins the media_kit versions and so the
+    # archives. The script checks every cached archive's MD5 before use.
+    - name: Restore cached media_kit archives
+      if: inputs.platform == 'windows' || inputs.platform == 'linux'
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/media-kit-archives
+        key: media-kit-archives-${{ runner.os }}-${{ hashFiles('pubspec.lock', 'tool/prefetch_media_kit.py') }}
+
+    - name: Download and verify media_kit archives
+      shell: bash
+      # Not PLATFORM: Windows env names ignore case, and tools such as
+      # ilammy/msvc-dev-cmd export Platform=x64, which would replace it.
+      env:
+        MEDIA_KIT_PLATFORM: ${{ inputs.platform }}
+        MEDIA_KIT_DEST: ${{ inputs.dest }}
+      run: |
+        set -eo pipefail
+        if [ "$RUNNER_OS" = Windows ]; then py=python; else py=python3; fi
+        set -- "$MEDIA_KIT_PLATFORM"
+        case "$MEDIA_KIT_PLATFORM" in
+          windows|linux)
+            set -- "$@" --cache "$RUNNER_TEMP/media-kit-archives"
+            for d in $MEDIA_KIT_DEST; do set -- "$@" --dest "$d"; done
+            ;;
+        esac
+        "$py" "$GITHUB_WORKSPACE/tool/prefetch_media_kit.py" "$@"

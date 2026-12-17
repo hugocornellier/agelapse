@@ -89,6 +89,11 @@ jobs:
         # Flutter SDK-pinned packages that cannot share stable's exact lock.
         run: flutter pub get ${{ inputs.flutter_channel == 'stable' && '--enforce-lockfile' || '' }}
 
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
+        with:
+          platform: macos
+
       - name: Install macOS pods
         working-directory: macos
         run: |
@@ -131,6 +136,11 @@ jobs:
 
       - name: Install dependencies
         run: flutter pub get ${{ inputs.flutter_channel == 'stable' && '--enforce-lockfile' || '' }}
+
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
+        with:
+          platform: ios
 
       - name: Install iOS pods
         working-directory: ios
@@ -280,10 +290,11 @@ jobs:
       - name: Install dependencies
         run: flutter pub get ${{ inputs.flutter_channel == 'stable' && '--enforce-lockfile' || '' }}
 
-      - name: Prefetch mimalloc tarball
-        uses: ./.github/actions/prefetch-mimalloc
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
         with:
-          build-mode: debug
+          platform: linux
+          dest: build/linux/x64/debug
 
       - name: Prewarm Linux build
         run: flutter build linux --debug
@@ -308,6 +319,12 @@ jobs:
 
       - name: Install dependencies
         run: flutter pub get ${{ inputs.flutter_channel == 'stable' && '--enforce-lockfile' || '' }}
+
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
+        with:
+          platform: windows
+          dest: build/windows/x64
 
       - name: Prewarm Windows build
         run: flutter build windows --debug
