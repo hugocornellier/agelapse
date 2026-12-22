@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_colorpicker/flutter_colorpicker.dart';
 import 'package:opencv_dart/opencv_dart.dart' as cv;
+import 'package:path/path.dart' as p;
 import 'package:permission_handler/permission_handler.dart'
     show openAppSettings;
 import 'package:provider/provider.dart';
@@ -2242,8 +2243,10 @@ class SettingsSheetState extends State<SettingsSheet> {
   }
 
   Future<String?> _pickLinkedSourceFolder() async {
-    final selectedPath = await FilePicker.getDirectoryPath();
-    if (selectedPath == null || selectedPath.trim().isEmpty) return null;
+    final selectedUri = await FilePicker.pickDirectory();
+    if (selectedUri == null || !selectedUri.hasAbsolutePath) return null;
+    // A directory Uri ends in a separator, which stored linked paths never had.
+    final selectedPath = p.normalize(selectedUri.toFilePath());
 
     final projectDirPath = await DirUtils.getProjectDirPath(widget.projectId);
     final validationError = LinkedSourceUtils.validateLinkedFolderPath(

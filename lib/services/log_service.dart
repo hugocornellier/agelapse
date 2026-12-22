@@ -140,13 +140,15 @@ class LogService {
       if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) {
         // Desktop: Native save dialog
         final dateStr = DateFormat('yyyy-MM-dd').format(DateTime.now());
+        const extensions = ['log', 'txt'];
         // file_picker >=12 requires `bytes` and writes the file itself.
         await FilePicker.saveFile(
           dialogTitle: 'Save AgeLapse Logs',
           fileName: 'agelapse_logs_$dateStr.log',
-          type: FileType.custom,
-          allowedExtensions: ['log', 'txt'],
           bytes: Uint8List.fromList(utf8.encode(exportContent)),
+          darwinOptions: const DarwinOptions(saveExtensions: extensions),
+          windowsOptions: const WindowsOptions(saveExtensions: extensions),
+          linuxOptions: const LinuxOptions(saveExtensions: extensions),
         );
       } else {
         // Mobile: Share dialog
