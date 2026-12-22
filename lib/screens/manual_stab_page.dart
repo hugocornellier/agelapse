@@ -23,6 +23,7 @@ import '../widgets/grid_painter_se.dart';
 import '../widgets/help_icon_button.dart';
 import '../widgets/info_tooltip_icon.dart';
 import '../widgets/desktop_page_scaffold.dart';
+import '../widgets/model_download_dialog.dart';
 import '../widgets/quick_guide_dialog.dart';
 import '../widgets/transform_tool/transform_tool_exports.dart';
 import '../widgets/unsaved_changes_dialog.dart';
@@ -327,6 +328,12 @@ class ManualStabilizationPageState extends State<ManualStabilizationPage>
       }
     } else {
       throw FileSystemException('Raw photo not found', localRawPath);
+    }
+
+    // Pose, cat and dog models are downloaded on demand: ask first.
+    if (!mounted || !await ensureModelsForProject(context, widget.projectId)) {
+      if (mounted) setState(() => _initError = kModelsNotDownloadedMessage);
+      return;
     }
 
     _faceStabilizer = FaceStabilizer(

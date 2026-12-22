@@ -455,11 +455,10 @@ class _CameraViewState extends State<CameraView>
 
       // Everything below is fire-and-forget; don't block the UI
       try {
-        // macOS/Linux: camera_desktop mirrors at the native source; pixels in
-        // the XFile are already mirrored, so no post-processing needed.
-        // Windows/iOS/Android: no source-level mirror; apply in post-processing.
-        final bool needsPostProcessMirror =
-            isMirrored && !Platform.isMacOS && !Platform.isLinux;
+        // Desktop: camera_desktop mirrors at the native source; pixels in the
+        // XFile are already mirrored, so no post-processing needed.
+        // iOS/Android: no source-level mirror; apply in post-processing.
+        final bool needsPostProcessMirror = isMirrored && isMobile;
 
         final bool saved = await CameraUtils.savePhoto(
           image,
@@ -731,17 +730,8 @@ class _CameraViewState extends State<CameraView>
             Center(
               child: _changingCameraLens
                   ? const Center(child: CircularProgressIndicator())
-                  : Platform.isWindows
-                  // Windows: camera_windows doesn't mirror at source, so flip in Dart.
-                  ? Transform.scale(
-                      scaleX: isMirrored ? 1 : -1,
-                      child: AspectRatio(
-                        aspectRatio: camera.aspectRatio,
-                        child: CameraPreview(_controller!, child: null),
-                      ),
-                    )
-                  : (Platform.isMacOS || Platform.isLinux)
-                  // macOS/Linux: camera_desktop mirrors at source; no Dart flip needed.
+                  : !isMobile
+                  // Desktop: camera_desktop mirrors at source; no Dart flip needed.
                   ? AspectRatio(
                       aspectRatio: camera.aspectRatio,
                       child: CameraPreview(_controller!, child: null),
@@ -1086,7 +1076,9 @@ class _CameraViewState extends State<CameraView>
       final camera = _cameras[_cameraIndex];
       _controller = CameraController(
         camera,
-        ResolutionPreset.max,
+        // On a Mac, max can be a 4:3 or 4K format since camera_desktop 3.0;
+        // up to 1080p keeps new photos the shape of a project's older ones.
+        Platform.isMacOS ? ResolutionPreset.veryHigh : ResolutionPreset.max,
         enableAudio: false,
         imageFormatGroup: ImageFormatGroup.jpeg,
       );
@@ -1114,8 +1106,8 @@ class _CameraViewState extends State<CameraView>
         );
       }
 
-      // Apply mirror setting via camera_desktop on macOS/Linux.
-      if (Platform.isMacOS || Platform.isLinux) {
+      // Apply mirror setting via camera_desktop on desktop.
+      if (!isMobile) {
         try {
           await CameraDesktopPlugin().setMirror(
             _controller!.cameraId,

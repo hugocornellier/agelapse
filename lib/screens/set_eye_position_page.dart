@@ -9,6 +9,7 @@ import '../widgets/collapsible_section_header.dart';
 import '../widgets/grid_painter_se.dart';
 import '../widgets/help_icon_button.dart';
 import '../widgets/info_tooltip_icon.dart';
+import '../widgets/model_download_dialog.dart';
 import '../utils/output_image_loader.dart';
 import '../widgets/desktop_icon_button.dart';
 import '../widgets/desktop_page_scaffold.dart';
@@ -441,7 +442,11 @@ class SetEyePositionPageState extends State<SetEyePositionPage> {
     );
   }
 
-  Future<void> _saveChanges() async {
+  /// Returns false when nothing was saved: saving deletes every stabilized
+  /// photo, so the models to make them again must be there first.
+  Future<bool> _saveChanges() async {
+    if (!await ensureModelsForProject(context, widget.projectId)) return false;
+    if (!mounted) return false;
     setState(() {
       _isSaving = true;
     });
@@ -486,7 +491,7 @@ class SetEyePositionPageState extends State<SetEyePositionPage> {
     // 6. Restart stabilization
     widget.stabCallback();
 
-    if (!mounted) return;
+    if (!mounted) return true;
     setState(() {
       _isSaving = false;
       _hasUnsavedChanges = false;
@@ -501,6 +506,7 @@ class SetEyePositionPageState extends State<SetEyePositionPage> {
         });
       }
     });
+    return true;
   }
 
   @override
@@ -517,8 +523,8 @@ class SetEyePositionPageState extends State<SetEyePositionPage> {
           );
 
           if (saveChanges == true) {
-            await _saveChanges();
-            if (context.mounted) {
+            final saved = await _saveChanges();
+            if (saved && context.mounted) {
               Navigator.of(context).pop();
             }
           } else if (saveChanges == false) {
@@ -571,8 +577,8 @@ class SetEyePositionPageState extends State<SetEyePositionPage> {
         additionalContent: _buildRestabilizationWarning(),
       ).then((saveChanges) async {
         if (saveChanges == true) {
-          await _saveChanges();
-          if (mounted) Navigator.of(context).pop();
+          final saved = await _saveChanges();
+          if (saved && mounted) Navigator.of(context).pop();
         } else if (saveChanges == false) {
           if (mounted) Navigator.of(context).pop();
         }

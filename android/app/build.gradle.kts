@@ -141,13 +141,13 @@ afterEvaluate {
                 }
             }
 
-            // Plugin sample images, plus hand_detection models: the app only
-            // reads HandDetector.modelVersion, so its models never load.
+            // Plugin sample images. (Since face_detection_tflite 7, pose_detection
+            // 4 and cat/dog_detection 5 the packages ship no model files, so the
+            // model entries above are no-ops kept for older package caches.)
             listOf(
                 "packages/pose_detection/assets/samples",
                 "packages/dog_detection/assets/samples",
                 "packages/animal_detection/assets/samples",
-                "packages/hand_detection/assets/models",
             ).forEach { rel ->
                 val d = flutterAssetsDir.resolve(rel)
                 if (d.isDirectory) {

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older. Keeps the downloaded detection models out of the
+     backup: they can be downloaded again and would use up its 25 MB. -->
+<full-backup-content>
+    <exclude domain="file" path="detection_models/" />
+</full-backup-content>

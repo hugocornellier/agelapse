@@ -387,7 +387,7 @@ void main() {
 
         // Store face data with embedding
         final embedding = Uint8List.fromList(
-          List.generate(768, (i) => i % 256),
+          List.generate(1024, (i) => i % 256),
         );
         await DB.instance.setPhotoFaceData(
           '3000000001',
@@ -403,7 +403,7 @@ void main() {
         );
 
         expect(storedEmbedding, isNotNull);
-        expect(storedEmbedding!.length, 768);
+        expect(storedEmbedding!.length, 1024);
       });
 
       testWidgets('getClosestSingleFacePhoto returns correct result', (
@@ -443,7 +443,7 @@ void main() {
 
         // Mark second with 1 face and embedding
         final embedding = Uint8List.fromList(
-          List.generate(768, (i) => i % 256),
+          List.generate(1024, (i) => i % 256),
         );
         await DB.instance.setPhotoFaceData(
           '4000000002',

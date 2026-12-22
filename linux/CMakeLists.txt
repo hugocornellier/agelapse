@@ -100,13 +100,13 @@ install(CODE "
       file(REMOVE \"\${_path}\")
     endif()
   endforeach()
-  # Strip plugin sample images, plus hand_detection models: the app only
-  # reads HandDetector.modelVersion, so its models never load.
+  # Strip plugin sample images. (The detection packages ship no model files
+  # since face_detection_tflite 7 and pose_detection 4: the model entries
+  # above are no-ops.)
   foreach(_dir
     \"${_STRIP_FLUTTER_ASSETS_DIR}/packages/pose_detection/assets/samples\"
     \"${_STRIP_FLUTTER_ASSETS_DIR}/packages/dog_detection/assets/samples\"
     \"${_STRIP_FLUTTER_ASSETS_DIR}/packages/animal_detection/assets/samples\"
-    \"${_STRIP_FLUTTER_ASSETS_DIR}/packages/hand_detection/assets/models\"
   )
     if(IS_DIRECTORY \"\${_dir}\")
       message(STATUS \"Stripping unused asset dir: \${_dir}\")

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 and newer. The same rule as backup_rules.xml. A direct
+     transfer to a new phone has no size limit and keeps the models. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="detection_models/" />
+    </cloud-backup>
+</data-extraction-rules>

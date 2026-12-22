@@ -4,7 +4,10 @@ import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:agelapse/services/cancellation_token.dart';
 import 'package:agelapse/utils/stabilizer_utils/stabilizer_utils.dart';
+import 'package:cat_detection/cat_detection.dart' as catdet;
+import 'package:dog_detection/dog_detection.dart' as dogdet;
 import 'package:face_detection_tflite/face_detection_tflite_native.dart' as fdl;
 
 /// A face detector whose every call fails, standing in for one whose native
@@ -24,6 +27,68 @@ class _BrokenFaceDetector implements fdl.FaceDetector {
   dynamic noSuchMethod(Invocation invocation) =>
       throw StateError('broken detector: ${invocation.memberName}');
 }
+
+/// A face [width] pixels wide in a 1000 pixel wide photo.
+class _FakeFace implements fdl.Face {
+  _FakeFace(this.width);
+
+  final double width;
+
+  @override
+  Size get originalSize => const Size(1000, 1000);
+
+  @override
+  fdl.BoundingBox get boundingBox => fdl.BoundingBox.ltrb(0, 0, width, width);
+
+  @override
+  fdl.FaceLandmarks get landmarks => const fdl.FaceLandmarks({});
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// Finds [faces], and embeds each one as given.
+class _FakeFaceDetector implements fdl.FaceDetector {
+  _FakeFaceDetector(this.faces);
+
+  final Map<fdl.Face, Float32List> faces;
+  int embedCalls = 0;
+  int disposeCalls = 0;
+  void Function()? onDetect;
+
+  @override
+  bool get isReady => disposeCalls == 0;
+
+  @override
+  Future<void> dispose() async {
+    disposeCalls++;
+  }
+
+  @override
+  Future<List<fdl.Face>> detectFacesFromBytes(
+    Uint8List imageBytes, {
+    fdl.FaceDetectionMode mode = fdl.FaceDetectionMode.full,
+  }) async {
+    onDetect?.call();
+    return faces.keys.toList();
+  }
+
+  @override
+  Future<Float32List> getFaceEmbedding(
+    fdl.Face face,
+    Uint8List imageBytes,
+  ) async {
+    embedCalls++;
+    return faces[face]!;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A unit vector along [axis].
+Float32List _axis(int axis, [int length = StabUtils.embeddingLength]) =>
+    Float32List(length)..[axis] = 1;
 
 void main() {
   group('FaceLike', () {
@@ -543,17 +608,59 @@ void main() {
         final cat = StabUtils.detectorModelVersionForProjectType('cat');
         final dog = StabUtils.detectorModelVersionForProjectType('dog');
         final pose = StabUtils.detectorModelVersionForProjectType('pregnancy');
-        final hand = StabUtils.detectorModelVersionForProjectType('hand');
 
         expect(face, StabUtils.faceModelVersion);
         expect(cat, contains('cat_detection:'));
         expect(dog, contains('dog_detection:'));
         expect(pose, contains('pose_detection:'));
-        expect(hand, contains('hand_detection:'));
 
-        expect({face, cat, dog, pose, hand}.length, 5);
+        expect({face, cat, dog, pose}.length, 4);
       },
     );
+
+    test('keys are pinned to the strings AgeLapse 2.8.0 wrote, so cached '
+        'detections and manual edits stay valid after the 2.9.0 upgrade', () {
+      expect(StabUtils.detectorModelVersionForProjectType('face'), '1.1.1');
+      expect(
+        StabUtils.detectorModelVersionForProjectType('cat'),
+        'cat_detection:3.0.0:mode=full:poseModel=rtmpose:landmarkModel=full:'
+        'pipeline_v3',
+      );
+      expect(
+        StabUtils.detectorModelVersionForProjectType('dog'),
+        'dog_detection:3.0.0:mode=full:poseModel=rtmpose:landmarkModel=full:'
+        'pipeline_v3',
+      );
+      expect(
+        StabUtils.detectorModelVersionForProjectType('pregnancy'),
+        'pose_detection:3.1.0:mode=boxesAndLandmarks:landmarkModel=heavy:'
+        'pipeline_v2',
+      );
+      // Muscle projects used the face key in 2.8.0 ('muscle' never matched
+      // the 'musc' project type) and keep it.
+      expect(StabUtils.detectorModelVersionForProjectType('musc'), '1.1.1');
+    });
+
+    test('cat and dog pinned keys still match what the packages report', () {
+      // If a package bump changes its key, this fails: decide then whether
+      // the cache must really be invalidated, and update the pinned key.
+      expect(
+        StabUtils.catModelVersion,
+        catdet.CatDetector.modelVersionFor(
+          mode: catdet.CatDetectionMode.full,
+          poseModel: catdet.AnimalPoseModel.rtmpose,
+          landmarkModel: catdet.CatLandmarkModel.full,
+        ),
+      );
+      expect(
+        StabUtils.dogModelVersion,
+        dogdet.DogDetector.modelVersionFor(
+          mode: dogdet.DogDetectionMode.full,
+          poseModel: dogdet.AnimalPoseModel.rtmpose,
+          landmarkModel: dogdet.DogLandmarkModel.full,
+        ),
+      );
+    });
 
     test('unknown project types fall back to face detector version', () {
       expect(
@@ -689,8 +796,8 @@ void main() {
           isNull,
         );
         expect(
-          await StabUtils.pickFaceIndexByEmbedding(Float32List(192), bytes),
-          0,
+          await StabUtils.pickFaceIndexByEmbedding(_axis(0), bytes),
+          -1, // Not a face index: the caller takes the centermost face
         );
         expect(spawned, hasLength(4));
         for (final detector in spawned) {
@@ -698,5 +805,79 @@ void main() {
         }
       },
     );
+  });
+
+  group('StabUtils face embeddings', () {
+    final bytes = Uint8List(16);
+    late _FakeFaceDetector detector;
+
+    Future<void> use(Map<fdl.Face, Float32List> faces) async {
+      detector = _FakeFaceDetector(faces);
+      await StabUtils.setFaceDetectorFactoryForTesting(() async => detector);
+    }
+
+    tearDown(() => StabUtils.setFaceDetectorFactoryForTesting(null));
+
+    test('picks the most similar face', () async {
+      await use({_FakeFace(300): _axis(0), _FakeFace(200): _axis(1)});
+      expect(await StabUtils.pickFaceIndexByEmbedding(_axis(1), bytes), 1);
+      expect(await StabUtils.pickFaceIndexByEmbedding(_axis(0), bytes), 0);
+    });
+
+    test('never compares a reference from the old model', () async {
+      await use({_FakeFace(300): _axis(0), _FakeFace(200): _axis(1)});
+      expect(
+        await StabUtils.pickFaceIndexByEmbedding(_axis(1, 192), bytes),
+        -1,
+      );
+      expect(detector.embedCalls, 0);
+    });
+
+    test('a face vector of another length is no match, not face 0', () async {
+      await use({_FakeFace(300): _axis(0, 192), _FakeFace(200): _axis(1, 192)});
+      expect(await StabUtils.pickFaceIndexByEmbedding(_axis(1), bytes), -1);
+    });
+
+    test('embedOnlyFace ignores small faces, as stabilization does', () async {
+      await use({_FakeFace(50): _axis(0), _FakeFace(300): _axis(1)});
+      expect(
+        await StabUtils.embedOnlyFace(bytes, shouldStop: () => false),
+        _axis(1),
+      );
+    });
+
+    test('embedOnlyFace returns null for no face and for two', () async {
+      await use({});
+      expect(
+        await StabUtils.embedOnlyFace(bytes, shouldStop: () => false),
+        isNull,
+      );
+      await use({_FakeFace(300): _axis(0), _FakeFace(200): _axis(1)});
+      expect(
+        await StabUtils.embedOnlyFace(bytes, shouldStop: () => false),
+        isNull,
+      );
+    });
+
+    test('embedOnlyFace stops between detecting and embedding', () async {
+      await use({_FakeFace(300): _axis(0)});
+      var stop = false;
+      detector.onDetect = () => stop = true;
+      await expectLater(
+        StabUtils.embedOnlyFace(bytes, shouldStop: () => stop),
+        throwsA(isA<CancelledException>()),
+      );
+      expect(detector.embedCalls, 0);
+      expect(detector.disposeCalls, 0);
+    });
+
+    test('embedOnlyFace throws on errors and drops the detector', () async {
+      await use({_FakeFace(300): _axis(0, 192)});
+      await expectLater(
+        StabUtils.embedOnlyFace(bytes, shouldStop: () => false),
+        throwsStateError,
+      );
+      expect(detector.disposeCalls, 1);
+    });
   });
 }
