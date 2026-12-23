@@ -18,13 +18,15 @@ set -euo pipefail
 # (ios-arm64_x86_64-simulator), so either path supports Apple Silicon
 # simulators. Run from the iOS pod root (the directory containing the podspec).
 # ---------------------------------------------------------------------------
-IOS_URL="https://github.com/sk3llo/ffmpeg_kit_flutter/releases/download/8.0.0-full-gpl/ffmpeg-kit-ios-full-gpl-8.0.0.zip"
+IOS_URL="https://github.com/sk3llo/ffmpeg_kit_flutter/releases/download/9.1-full-gpl/ffmpeg-kit-ios-full-gpl-9.1.zip"
+IOS_SHA256="65c6c1344635d2b1e5f3450dba1bf90de775bf592e6b749dc0b5f78780f5a852"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 OUT_DIR="ffmpeg_kit_flutter_new/Frameworks"
 STAGING="$(mktemp -d)"
 
-curl -L "$IOS_URL" -o "$STAGING/frameworks.zip"
+curl -fL --retry 5 --retry-all-errors "$IOS_URL" -o "$STAGING/frameworks.zip"
+echo "$IOS_SHA256  $STAGING/frameworks.zip" | shasum -a 256 -c -
 unzip -o "$STAGING/frameworks.zip" -d "$STAGING/Frameworks"
 
 # Delete bitcode from all frameworks before converting.

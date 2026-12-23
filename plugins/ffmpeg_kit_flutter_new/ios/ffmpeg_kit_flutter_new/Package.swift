@@ -11,10 +11,13 @@ import PackageDescription
 let package = Package(
   name: "ffmpeg_kit_flutter_new",
   platforms: [
-    .iOS("14.0")
+    .iOS("15.0")
   ],
   products: [
     .library(name: "ffmpeg-kit-flutter-new", targets: ["ffmpeg_kit_flutter_new"])
+  ],
+  dependencies: [
+    .package(name: "FlutterFramework", path: "../FlutterFramework")
   ],
   targets: [
     .target(
@@ -28,8 +31,10 @@ let package = Package(
         "libavutil",
         "libswresample",
         "libswscale",
+        .product(name: "FlutterFramework", package: "FlutterFramework"),
       ],
       cSettings: [
+        .headerSearchPath("include/ffmpeg_kit_flutter_new"),
         // The plugin sources are written for ARC (matches the podspec's
         // requires_arc); SwiftPM compiles Objective-C without ARC by default.
         .unsafeFlags(["-fobjc-arc"])

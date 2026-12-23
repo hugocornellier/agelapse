@@ -69,8 +69,8 @@ abstract class AbstractSession extends Session {
   ]) async {
     try {
       await FFmpegKitConfig.init();
-      final Map<dynamic, dynamic>? nativeSession =
-          await _platform.abstractSessionCreateFFmpegSession(argumentsArray);
+      final Map<dynamic, dynamic>? nativeSession = await _platform
+          .abstractSessionCreateFFmpegSession(argumentsArray);
 
       final session = new FFmpegSession();
 
@@ -90,6 +90,7 @@ abstract class AbstractSession extends Session {
         session._sessionId,
         logRedirectionStrategy,
       );
+      FFmpegKitFactory.releaseWhenCollected(session);
 
       return session;
     } on PlatformException catch (e, stack) {
@@ -130,8 +131,8 @@ abstract class AbstractSession extends Session {
   ]) async {
     try {
       await FFmpegKitConfig.init();
-      final Map<dynamic, dynamic>? nativeSession =
-          await _platform.abstractSessionCreateFFprobeSession(argumentsArray);
+      final Map<dynamic, dynamic>? nativeSession = await _platform
+          .abstractSessionCreateFFprobeSession(argumentsArray);
 
       final session = new FFprobeSession();
 
@@ -151,6 +152,7 @@ abstract class AbstractSession extends Session {
         session._sessionId,
         logRedirectionStrategy,
       );
+      FFmpegKitFactory.releaseWhenCollected(session);
 
       return session;
     } on PlatformException catch (e, stack) {
@@ -208,6 +210,7 @@ abstract class AbstractSession extends Session {
         session._sessionId,
         LogRedirectionStrategy.neverPrintLogs,
       );
+      FFmpegKitFactory.releaseWhenCollected(session);
 
       return session;
     } on PlatformException catch (e, stack) {
@@ -256,6 +259,10 @@ abstract class AbstractSession extends Session {
   /// Returns session start time.
   DateTime? getStartTime() => this._startTime;
 
+  /// The plugin calls this when the session completes: the start time is read
+  /// when the object is made, before the session runs.
+  void setStartTime(DateTime? startTime) => this._startTime = startTime;
+
   /// Returns session end time.
   Future<DateTime?> getEndTime() async {
     try {
@@ -295,18 +302,18 @@ abstract class AbstractSession extends Session {
       return await _platform
           .abstractSessionGetAllLogs(this.getSessionId(), waitTimeout)
           .then((allLogs) {
-        if (allLogs == null) {
-          return List.empty();
-        } else {
-          return allLogs
-              .map(
-                (dynamic logObject) => FFmpegKitFactory.mapToLog(
-                  logObject as Map<dynamic, dynamic>,
-                ),
-              )
-              .toList();
-        }
-      });
+            if (allLogs == null) {
+              return List.empty();
+            } else {
+              return allLogs
+                  .map(
+                    (dynamic logObject) => FFmpegKitFactory.mapToLog(
+                      logObject as Map<dynamic, dynamic>,
+                    ),
+                  )
+                  .toList();
+            }
+          });
     } on PlatformException catch (e, stack) {
       print("Plugin getAllLogs error: ${e.message}");
       return Future.error("getAllLogs failed.", stack);
@@ -404,15 +411,13 @@ abstract class AbstractSession extends Session {
     try {
       return await _platform
           .abstractSessionGetReturnCode(this.getSessionId())
-          .then((
-        returnCode,
-      ) {
-        if (returnCode == null) {
-          return null;
-        } else {
-          return new ReturnCode(returnCode);
-        }
-      });
+          .then((returnCode) {
+            if (returnCode == null) {
+              return null;
+            } else {
+              return new ReturnCode(returnCode);
+            }
+          });
     } on PlatformException catch (e, stack) {
       print("Plugin getReturnCode error: ${e.message}");
       return Future.error("getReturnCode failed.", stack);
@@ -426,8 +431,9 @@ abstract class AbstractSession extends Session {
   /// sessions that has COMPLETED state this method returns null.
   Future<String?> getFailStackTrace() async {
     try {
-      return await _platform
-          .abstractSessionGetFailStackTrace(this.getSessionId());
+      return await _platform.abstractSessionGetFailStackTrace(
+        this.getSessionId(),
+      );
     } on PlatformException catch (e, stack) {
       print("Plugin getFailStackTrace error: ${e.message}");
       return Future.error("getFailStackTrace failed.", stack);
@@ -444,8 +450,8 @@ abstract class AbstractSession extends Session {
     try {
       return await _platform
           .abstractSessionThereAreAsynchronousMessagesInTransmit(
-        this.getSessionId(),
-      );
+            this.getSessionId(),
+          );
     } on PlatformException catch (e, stack) {
       print(
         "Plugin thereAreAsynchronousMessagesInTransmit error: ${e.message}",
