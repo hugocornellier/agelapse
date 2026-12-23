@@ -394,18 +394,13 @@ jobs:
           AAR_DIR="/tmp/ffmpeg-kit-aar"
           mkdir -p $AAR_DIR
 
-          # Download the original AAR to extract classes.jar and AndroidManifest.xml.
-          # The Java bindings (classes.jar) come from com.antonkarpenko:ffmpeg-kit-full-gpl:3.0.1
-          # but we replace all native .so files with our minimal builds.
-          ORIG_AAR="/tmp/original.aar"
-          echo "Downloading original AAR for Java bindings..."
-          curl -fL --retry 5 --retry-all-errors -o "$ORIG_AAR" \
-            "https://repo1.maven.org/maven2/com/antonkarpenko/ffmpeg-kit-full-gpl/3.0.1/ffmpeg-kit-full-gpl-3.0.1.aar"
-
-          # Extract Java bindings and manifest (no native libs; we supply our own)
+          # The Java bindings are the ones the plugin ships, from
+          # com.antonkarpenko:ffmpeg-kit-full-gpl:3.0.1. The app takes only the
+          # native .so files from this AAR.
+          PLUGIN_ANDROID="$GITHUB_WORKSPACE/plugins/ffmpeg_kit_flutter_new/android"
+          cp "$PLUGIN_ANDROID/libs/classes.jar" "$AAR_DIR/"
+          cp "$PLUGIN_ANDROID/src/main/AndroidManifest.xml" "$AAR_DIR/"
           cd $AAR_DIR
-          unzip -o "$ORIG_AAR" classes.jar AndroidManifest.xml R.txt 2>/dev/null || true
-          unzip -o "$ORIG_AAR" "META-INF/*" 2>/dev/null || true
 
           TOOLCHAIN="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
           STRIP="${TOOLCHAIN}/bin/llvm-strip"
@@ -468,7 +463,6 @@ jobs:
 
           echo ""
           echo "=== Size comparison (minimal vs full-gpl original) ==="
-          echo "Original (FFmpeg full-gpl): $(du -h "$ORIG_AAR" | cut -f1)"
           echo "Minimal: $(du -h /tmp/ffmpeg-kit-minimal-gpl.aar | cut -f1)"
 
       - name: Upload AAR artifact
