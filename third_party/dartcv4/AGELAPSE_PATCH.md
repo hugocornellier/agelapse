@@ -1,8 +1,8 @@
 # AgeLapse patch
 
-This directory is a minimal vendoring of `dartcv4` 2.3.1 from pub.dev
+This directory is a minimal vendoring of `dartcv4` 2.3.3 from pub.dev
 (archive SHA-256
-`e78c39ea09decc04ee70be9684eb63c092e0cb006b37615d214a08b6e098d5a9`).
+`9fba490d5773d81f21bd609a20d3249f5c3088c59e776ba56df5de3e57670362`).
 Examples and upstream tests are omitted because this copy is used only as a
 dependency.
 
