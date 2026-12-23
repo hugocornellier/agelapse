@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-const _sqliteVersion = '3.7.0';
+const _sqliteVersion = '3.9.3';
 const _sqliteReleaseBase =
     'https://github.com/simolus3/sqlite3.dart/releases/download/'
     'sqlite3-$_sqliteVersion';
@@ -115,60 +115,60 @@ Iterable<_Artifact> _sqliteArtifacts(
     'android' => const [
       (
         'libsqlite3.arm.android.so',
-        'a42fa9d0f5c006d30b000d4904bc497705191c5d7330b178618546004295bb49',
+        'f7dc0c1630c36d53721d5624715acbd882f5177ff75d8821aea15b8f1d8717e8',
         'libsqlite3.so',
       ),
       (
         'libsqlite3.arm64.android.so',
-        '0c2d3bfc8c87abceb21ed72a4bb49964121c5fe1a8ef3848d83ba907d01b6161',
+        'e4355d77ffdf11117f63fdb1fcec266d93218ea5d9b85ede9d50be8c39cdaff2',
         'libsqlite3.so',
       ),
       (
         'libsqlite3.x64.android.so',
-        '949965f0eba976f707ae364cdcb42c342b5f0626081f8d7f0378fb7b52848772',
+        'e34495f9fd603f8a273e7d80e14cf529ab25959b06dea2c1bbbcd1f584b01345',
         'libsqlite3.so',
       ),
     ],
     'ios' => const [
       (
         'libsqlite3.arm64.ios.dylib',
-        '1cd28d9f4f2be1d855945d44b68229d2fc7a6a0db4a3fd8e88d7d7f719cd3de0',
+        'c88448636ed2f339d14cbfc25f0e63036454fc99751f6b3c086a01c66e21b1c1',
         'libsqlite3.dylib',
       ),
       (
         'libsqlite3.arm64.ios_sim.dylib',
-        '1218e774869d673134b8d901dc6654bb1879f4a3682e9bdd4899e20599d21a1b',
+        '7c9859e4c60188782b83009028632f97b7d13830c92e9e9ecd3fd2c53aea2678',
         'libsqlite3.dylib',
       ),
       (
         'libsqlite3.x64.ios_sim.dylib',
-        'c41f725b587170f6f899d97710e531af7ff2f49eb757d5246b5af0b8371ced9f',
+        'd96a71d509903a39ae0655c84b82bb18b2b67cad3a3c61bb430db0044a7c913e',
         'libsqlite3.dylib',
       ),
     ],
     'linux' => const [
       (
         'libsqlite3.x64.linux.so',
-        '0f947ebe629e8d9d02d7f408bef36e056bfc63ea47e02e0d45a7bae454f04ace',
+        '0a65852703763619a7a34633b4959b3b86c4103804a4dfe4e8b27b5de1c0647b',
         'libsqlite3.so',
       ),
     ],
     'macos' => const [
       (
         'libsqlite3.arm64.macos.dylib',
-        '649fdf22050829816ebec7dbeab5e7b974bd72487f84cbcf3529f3bd7b756430',
+        '82e25f505137c46ba82c86e091d431089faa682a4189fe9c45af49c72ae9c34c',
         'libsqlite3.dylib',
       ),
       (
         'libsqlite3.x64.macos.dylib',
-        '5b95619427b111ad23725ec42b48f84e707712d367cf35180e65ff486c4a8ba8',
+        '4ad83afe9708ce860a62b48bd8925e65144b4bd9282e7083b0a2877dcefbac57',
         'libsqlite3.dylib',
       ),
     ],
     'windows' => const [
       (
         'sqlite3.x64.windows.dll',
-        '98b4be674137b85ec111a7a29223e87aa41c3e964d61f73602471ddd7b9c56ce',
+        '61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292',
         'sqlite3.dll',
       ),
     ],
