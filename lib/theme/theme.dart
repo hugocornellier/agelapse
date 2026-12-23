@@ -369,6 +369,12 @@ class MaterialTheme {
     ),
     scaffoldBackgroundColor: colorScheme.surface,
     canvasColor: colorScheme.surface,
+    // material_ui 1.12.0 lowered the default dimming behind dialogs and sheets
+    // from 54% to 32%. AgeLapse keeps the darker one.
+    dialogTheme: const DialogThemeData(barrierColor: Colors.black54),
+    bottomSheetTheme: const BottomSheetThemeData(
+      modalBarrierColor: Colors.black54,
+    ),
   );
 
   List<ExtendedColor> get extendedColors => [];

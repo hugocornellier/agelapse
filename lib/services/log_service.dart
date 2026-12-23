@@ -144,8 +144,9 @@ class LogService {
         await FilePicker.saveFile(
           dialogTitle: 'Save AgeLapse Logs',
           fileName: 'agelapse_logs_$dateStr.log',
-          type: FileType.custom,
-          allowedExtensions: ['log', 'txt'],
+          darwinOptions: const DarwinOptions(saveExtensions: ['log', 'txt']),
+          windowsOptions: const WindowsOptions(saveExtensions: ['log', 'txt']),
+          linuxOptions: const LinuxOptions(saveExtensions: ['log', 'txt']),
           bytes: Uint8List.fromList(utf8.encode(exportContent)),
         );
       } else {
