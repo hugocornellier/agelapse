@@ -6,11 +6,23 @@
 	<dict>
 		<key>Info.plist</key>
 		<data>
-		SBYM9CX098exxlM/+4IHGDVxmNA=
+		V/PLF9cpQB7e73eIwRaD5NPN1wQ=
+		</data>
+		<key>PrivacyInfo.xcprivacy</key>
+		<data>
+		OkX0G+S4/SOY0YXMRarcJJh3Xt8=
 		</data>
 	</dict>
 	<key>files2</key>
-	<dict/>
+	<dict>
+		<key>PrivacyInfo.xcprivacy</key>
+		<dict>
+			<key>hash2</key>
+			<data>
+			qC0bXZKFordfZ/9nVuvJ9qVWXT1EAM/U+odHoLOArlg=
+			</data>
+		</dict>
+	</dict>
 	<key>rules</key>
 	<dict>
 		<key>^.*</key>

@@ -35,15 +35,13 @@ class MediaInformationJsonParser {
       await FFmpegKitConfig.init();
       return await _platform
           .mediaInformationJsonParserFrom(ffprobeJsonOutput)
-          .then((
-        properties,
-      ) {
-        if (properties == null || properties.isEmpty) {
-          return null;
-        } else {
-          return new MediaInformation(properties);
-        }
-      });
+          .then((properties) {
+            if (properties == null || properties.isEmpty) {
+              return null;
+            } else {
+              return new MediaInformation(properties);
+            }
+          });
     } on PlatformException catch (e, stack) {
       print("Plugin from error: ${e.message}");
       return Future.error("from failed.", stack);

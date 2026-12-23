@@ -268,11 +268,11 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: "5e212328208beb8f9671f8347c3e93c85004f113"
-      resolved-ref: "5e212328208beb8f9671f8347c3e93c85004f113"
+      ref: eb9d7aaa5a2e12bd426b9c411f8673ee190a46b0
+      resolved-ref: eb9d7aaa5a2e12bd426b9c411f8673ee190a46b0
       url: "https://github.com/hugocornellier/desktop_drop_custom.git"
     source: git
-    version: "0.7.0"
+    version: "0.8.4"
   device_info_plus:
     dependency: "direct main"
     description:
@@ -398,7 +398,7 @@ packages:
       path: "plugins/ffmpeg_kit_flutter_new"
       relative: true
     source: path
-    version: "4.1.0"
+    version: "6.0.0"
   ffmpeg_kit_flutter_platform_interface:
     dependency: transitive
     description:

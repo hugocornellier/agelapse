@@ -180,7 +180,7 @@ void main() {
         filterComplex,
         '-map',
         '[dt0]',
-        '-vsync',
+        '-fps_mode',
         'cfr',
         '-r',
         '30',
