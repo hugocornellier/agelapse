@@ -41,6 +41,7 @@ jobs:
           # Build harfbuzz (arm64, minimal, no glib, no freetype funcs)
           cd /tmp/harfbuzz-15.2.0
           cmake -B build-arm64 \
+            -DCMAKE_BUILD_TYPE=MinSizeRel \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_INSTALL_PREFIX=/tmp/deps-arm64 \
             -DCMAKE_PREFIX_PATH=/tmp/deps-arm64 \
@@ -74,6 +75,7 @@ jobs:
           # Build harfbuzz (x86_64)
           cd /tmp/harfbuzz-15.2.0
           cmake -B build-x86 \
+            -DCMAKE_BUILD_TYPE=MinSizeRel \
             -DCMAKE_OSX_ARCHITECTURES=x86_64 \
             -DCMAKE_INSTALL_PREFIX=/tmp/deps-x86 \
             -DCMAKE_PREFIX_PATH=/tmp/deps-x86 \

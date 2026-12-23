@@ -58,6 +58,7 @@ jobs:
           # Build harfbuzz (static, minimal)
           cd /tmp/harfbuzz-15.2.0
           cmake -B build -G "MSYS Makefiles" \
+            -DCMAKE_BUILD_TYPE=MinSizeRel \
             -DCMAKE_INSTALL_PREFIX=/tmp/deps \
             -DCMAKE_PREFIX_PATH=/tmp/deps \
             -DBUILD_SHARED_LIBS=OFF \

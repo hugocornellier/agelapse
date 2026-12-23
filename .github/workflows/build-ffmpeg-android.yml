@@ -97,6 +97,7 @@ jobs:
             cd /tmp/harfbuzz-${HARFBUZZ_VERSION}
             rm -rf build-${ABI}
             cmake -B build-${ABI} \
+              -DCMAKE_BUILD_TYPE=MinSizeRel \
               -DCMAKE_TOOLCHAIN_FILE="${NDK_HOME}/build/cmake/android.toolchain.cmake" \
               -DANDROID_ABI=$ABI \
               -DANDROID_PLATFORM=android-${API_LEVEL} \
