@@ -523,7 +523,7 @@ class VideoUtils {
   // [ffmpegFiltersListSendcmd].
   //
   // How the commands file is read (libavfilter/f_sendcmd.c, the same in
-  // ffmpeg 6.1 and 8.0):
+  // ffmpeg 6.1, 8.0 and 9.1):
   //   S. each interval is "START-END [flags] target command arg, ...;".
   //      START and END go through av_parse_time as durations; target,
   //      command and arg are each read with av_get_token, ending at

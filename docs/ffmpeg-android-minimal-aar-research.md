@@ -2,18 +2,22 @@
 
 ## Summary
 
-Investigation into reducing the Android FFmpegKit AAR from 108MB to ~12MB by building FFmpeg with `--disable-everything` and only enabling the codecs/filters AgeLapse actually uses.
+Investigation into reducing the Android FFmpegKit AAR from 108MB to ~10MB by building FFmpeg with `--disable-everything` and only enabling the codecs/filters AgeLapse actually uses.
 
-**Status: Implementation complete.** The CI workflow (`build-ffmpeg-android.yml`) now builds FFmpeg 6.1.2 (n6.1.2) from source and compiles the JNI wrapper from the arthenica/ffmpeg-kit v6.0.LTS source; no pre-built wrapper required. The wrapper compiles cleanly against FFmpeg 6 with only minor patches (JNI name rename + SAF disable).
+**Status: in use.** The CI workflow (`build-ffmpeg-android.yml`) builds FFmpeg 9.1 (n9.1) from source and compiles the JNI wrapper from the sk3llo/ffmpeg-kit source, so no pre-built wrapper is needed. The iOS workflow (`build-ffmpeg-ios.yml`) does the same with the wrapper's Apple sources.
 
-### Approach: FFmpeg 6 + arthenica v6.0.LTS wrapper
+### Approach: FFmpeg 9.1 + the sk3llo wrapper
 
-The prior blocker was that `libffmpegkit.so` from the Maven AAR was compiled against a patched FFmpeg 8 fork, and porting the wrapper to FFmpeg 8 required ~50+ structural API changes. The solution: build FFmpeg 6 instead, and compile the arthenica v6 wrapper source directly; it targets FFmpeg 6 and requires only two minimal patches:
+`plugins/ffmpeg_kit_flutter_new` is version 6.0.0 of the pub.dev package of that name. Its native wrapper is the fork at sk3llo/ffmpeg-kit, tag `android-apple-9.1.1` (`WRAPPER_TAG` in the workflows), which targets FFmpeg 9.1 and already uses the `antonkarpenko` package name of `classes.jar`. It compiles against vanilla FFmpeg without changes.
 
-1. **JNI rename**: `sed 's/arthenica/antonkarpenko/g'` on `ffmpegkit.c` and `ffmpegkit_abidetect.c`, matches the package name in `classes.jar`
-2. **SAF disable**: `sed 's| av_set_saf|//av_set_saf|g'` on `ffmpegkit.c`: `av_set_saf_open/close` are FFmpegKit-specific patches not present in vanilla FFmpeg 6
+The one patch goes to FFmpeg itself: in `libavutil/log.c`, `static atomic_int av_log_level` becomes `__thread atomic_int av_log_level`, so that sessions running at the same time keep their own log level.
 
-Additional patch to FFmpeg source: `libavutil/log.c` gets `static int av_log_level` → `__thread int av_log_level` for thread-safe concurrent session support.
+Two things to watch in the wrapper build:
+
+- The wrapper brings its own copy of FFmpeg's `fftools`. Its source folder must come before FFmpeg's on the include path, or `<fftools/...>` headers are taken from FFmpeg and the build fails.
+- The FFmpeg version, `WRAPPER_TAG`, the plugin's Dart/Java/Objective-C code and `classes.jar` belong together. Update them in one go.
+
+Every `.so` is linked for 16 KB pages, and the workflow checks it.
 
 ## What We Built
 
@@ -28,7 +32,7 @@ FFmpeg configure flags:
 --enable-decoder=png --enable-decoder=wrapped_avframe
 --enable-muxer=mp4 --enable-muxer=webm --enable-muxer=matroska
 --enable-demuxer=concat --enable-demuxer=image2
---enable-filter=split,format,scale,crop,gblur,overlay,colorchannelmixer,color,drawtext
+--enable-filter=split,format,scale,crop,gblur,overlay,colorchannelmixer,color,drawtext,sendcmd
 --enable-libx264 --enable-libvpx --enable-libfreetype --enable-libharfbuzz
 --enable-protocol=file --enable-indev=lavfi --enable-zlib
 --enable-avdevice  # required: NativeLoader.java hard-loads libavdevice.so
@@ -38,11 +42,11 @@ FFmpeg configure flags:
 
 | Library (arm64-v8a) | Full-GPL | Minimal | Reduction |
 |---|---|---|---|
-| libavcodec.so | 21.5 MB | 2.6 MB | 88% |
-| libavfilter.so | 10.3 MB | 4.0 MB | 61% |
-| libavformat.so | 7.9 MB | 393 KB | 95% |
+| libavcodec.so | 21.5 MB | 2.9 MB | 87% |
+| libavfilter.so | 10.3 MB | 2.1 MB | 80% |
+| libavformat.so | 7.9 MB | 453 KB | 94% |
 | libavdevice.so | 55 KB | ~20 KB | 64% |
-| **Total AAR** | **108 MB** | **~12 MB** | **89%** |
+| **Total AAR** | **108 MB** | **~10 MB** | **91%** |
 | **APK (arm64+armv7)** | **~512 MB** | **~370 MB** | **~28%** |
 
 ## The Former Blocker: `libffmpegkit.so` (now resolved)
@@ -58,26 +62,11 @@ FFmpeg configure flags:
 
 The pre-built `libffmpegkit.so` in the Maven AAR (`com.antonkarpenko:ffmpeg-kit-full-gpl:2.1.0`) was compiled against a **patched FFmpeg 8 fork** (patches not public). Pairing it with our minimal `.so` files failed because the wrapper's vendored `fftools` code references internal FFmpeg symbols removed by `--disable-everything`.
 
-### Why We Can't Port the Wrapper to FFmpeg 8
+### Resolution
 
-The upstream `arthenica/ffmpeg-kit` wrapper source targets **FFmpeg 6.x LTS**. Compiling it against FFmpeg 8.x (n8.0.1) requires porting ~50+ API changes across AVFrame members, AVStream side data API, fftools architecture refactor, and HDR Vivid struct changes. Estimated 3-5 days effort.
+At first (April 2026) the only public wrapper source was arthenica/ffmpeg-kit, which targets FFmpeg 6, and moving it to FFmpeg 8 meant porting 50+ API changes. So AgeLapse built FFmpeg 6.1.2 with the arthenica v6.0.LTS wrapper and two sed patches (JNI class name, SAF off).
 
-### Resolution: Build FFmpeg 6 + compile wrapper from source
-
-Instead of porting the wrapper forward, we build **FFmpeg 6.1.2** and compile the arthenica v6.0.LTS wrapper source against it. The wrapper targets FFmpeg 6 natively; no porting needed. Required patches are minimal:
-
-| Patch | Command | Reason |
-|---|---|---|
-| JNI class name rename | `sed 's/arthenica/antonkarpenko/g'` on `ffmpegkit.c`, `ffmpegkit_abidetect.c` | Package name in `classes.jar` uses `antonkarpenko` |
-| SAF disable | `sed 's\| av_set_saf\|//av_set_saf\|g'` on `ffmpegkit.c` | `av_set_saf_*` are FFmpegKit-specific patches absent from vanilla FFmpeg |
-| Thread-local log level | `sed 's/static int av_log_level/__thread int av_log_level/g'` on `libavutil/log.c` | Required for FFmpegKit's multi-session concurrent usage |
-
-## What's Ready for Future Work
-
-1. **CI workflow** (`build-minimal-aar.yml`) in the fork, successfully builds minimal FFmpeg `.so` files for all 3 ABIs
-2. **FFmpeg 8 API migration patches** (partial): sed-based patches for Categories 1-2 are written and tested
-3. **AAR packaging pipeline**: downloads original AAR, replaces `.so` files, repackages with correct checksums
-4. **Gradle integration research**: `exclusiveContent` in consuming app's `build.gradle.kts` forces local repo over Maven Central
+The sk3llo fork has since published its wrapper source for newer FFmpeg versions. AgeLapse 2.9.0 moved to it and to FFmpeg 9.1, and the sed patches are gone.
 
 ## Key Findings
 
@@ -95,7 +84,8 @@ Adding `packaging { jniLibs { excludes += setOf("lib/x86_64/**", "lib/x86/**") }
 
 ## References
 
-- FFmpegKit source: https://github.com/arthenica/ffmpeg-kit
+- Wrapper source in use: https://github.com/sk3llo/ffmpeg-kit
+- Original FFmpegKit source (retired): https://github.com/arthenica/ffmpeg-kit
 - FFmpeg 7 changelog (API removals): https://ffmpeg.org/index.html#news
 - Flutter FFmpegKit fork: https://github.com/hugocornellier/ffmpeg_kit_flutter
-- Maven artifact: `com.antonkarpenko:ffmpeg-kit-full-gpl:2.1.0`
+- Maven artifact: `com.antonkarpenko:ffmpeg-kit-full-gpl` (3.0.1 for `classes.jar`)
