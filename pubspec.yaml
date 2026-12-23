@@ -55,7 +55,7 @@ dependencies:
   path: ^1.9.1
   path_provider: ^2.1.6
   permission_handler: ^13.1.1
-  pose_detection: ^4.0.2
+  pose_detection: ^4.0.3
   provider: ^6.1.5+1
   saver_gallery: ^5.1.0
   sensors_plus: ^7.1.1

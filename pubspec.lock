@@ -1204,10 +1204,10 @@ packages:
     dependency: "direct main"
     description:
       name: pose_detection
-      sha256: "04a68d02a9e82cd4f2abac2863f984d3b73a9bf8410f6b1ef876e8d8beea934c"
+      sha256: "111ff3a9c896f341bc9cf787c4d3d5fa206b6c99c654726d1b3a4c4e66458909"
       url: "https://pub.dev"
     source: hosted
-    version: "4.0.2"
+    version: "4.0.3"
   posix:
     dependency: transitive
     description:
