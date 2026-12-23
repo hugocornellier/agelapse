@@ -17,9 +17,12 @@
  * along with FFmpegKit.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+import 'package:flutter/services.dart';
+
 import '../abstract_session.dart';
 import '../ffmpeg_session_complete_callback.dart';
 import '../ffprobe_session_complete_callback.dart';
+import '../level.dart';
 import '../log.dart';
 import '../log_callback.dart';
 import '../log_redirection_strategy.dart';
@@ -39,13 +42,23 @@ final logCallbackMap = new Map<int, LogCallback>();
 final statisticsCallbackMap = new Map<int, StatisticsCallback>();
 final logRedirectionStrategyMap = new Map<int, LogRedirectionStrategy>();
 
+// Sessions started asynchronously, until their completion event arrives. The
+// native side can drop a running session from its history, so a completion
+// can't always be matched to its session there.
+final activeSessionMap = new Map<int, AbstractSession>();
+
 class FFmpegKitFactory {
+  static int _logLevel = Level.avLogTrace;
+  static const _methodChannel = MethodChannel(
+    'flutter.arthenica.com/ffmpeg_kit',
+  );
+  static final _releaseOnCollect = Finalizer<int>(_releaseNativeSession);
   static LogCallback? _logCallback;
   static StatisticsCallback? _statisticsCallback;
   static FFmpegSessionCompleteCallback? _ffmpegSessionCompleteCallback;
   static FFprobeSessionCompleteCallback? _ffprobeSessionCompleteCallback;
   static MediaInformationSessionCompleteCallback?
-      _mediaInformationSessionCompleteCallback;
+  _mediaInformationSessionCompleteCallback;
 
   static Statistics mapToStatistics(Map<dynamic, dynamic> statisticsMap) =>
       new Statistics(
@@ -104,6 +117,12 @@ class FFmpegKitFactory {
 
   static String getVersion() => "8.0.0";
 
+  static int getLogLevel() => _logLevel;
+
+  static void setLogLevel(int logLevel) {
+    _logLevel = logLevel;
+  }
+
   static LogRedirectionStrategy? getLogRedirectionStrategy(int? sessionId) =>
       logRedirectionStrategyMap[sessionId];
 
@@ -154,8 +173,7 @@ class FFmpegKitFactory {
 
   static FFmpegSessionCompleteCallback? getFFmpegSessionCompleteCallback(
     int? sessionId,
-  ) =>
-      ffmpegSessionCompleteCallbackMap[sessionId];
+  ) => ffmpegSessionCompleteCallbackMap[sessionId];
 
   static void setFFmpegSessionCompleteCallback(
     int? sessionId,
@@ -167,8 +185,7 @@ class FFmpegKitFactory {
   }
 
   static FFmpegSessionCompleteCallback?
-      getGlobalFFmpegSessionCompleteCallback() =>
-          _ffmpegSessionCompleteCallback;
+  getGlobalFFmpegSessionCompleteCallback() => _ffmpegSessionCompleteCallback;
 
   static void setGlobalFFmpegSessionCompleteCallback(
     FFmpegSessionCompleteCallback? completeCallback,
@@ -178,8 +195,7 @@ class FFmpegKitFactory {
 
   static FFprobeSessionCompleteCallback? getFFprobeSessionCompleteCallback(
     int? sessionId,
-  ) =>
-      ffprobeSessionCompleteCallbackMap[sessionId];
+  ) => ffprobeSessionCompleteCallbackMap[sessionId];
 
   static void setFFprobeSessionCompleteCallback(
     int? sessionId,
@@ -191,8 +207,7 @@ class FFmpegKitFactory {
   }
 
   static FFprobeSessionCompleteCallback?
-      getGlobalFFprobeSessionCompleteCallback() =>
-          _ffprobeSessionCompleteCallback;
+  getGlobalFFprobeSessionCompleteCallback() => _ffprobeSessionCompleteCallback;
 
   static void setGlobalFFprobeSessionCompleteCallback(
     FFprobeSessionCompleteCallback? completeCallback,
@@ -201,8 +216,8 @@ class FFmpegKitFactory {
   }
 
   static MediaInformationSessionCompleteCallback?
-      getMediaInformationSessionCompleteCallback(int? sessionId) =>
-          mediaInformationSessionCompleteCallbackMap[sessionId];
+  getMediaInformationSessionCompleteCallback(int? sessionId) =>
+      mediaInformationSessionCompleteCallbackMap[sessionId];
 
   static void setMediaInformationSessionCompleteCallback(
     int? sessionId,
@@ -214,13 +229,50 @@ class FFmpegKitFactory {
   }
 
   static MediaInformationSessionCompleteCallback?
-      getGlobalMediaInformationSessionCompleteCallback() =>
-          _mediaInformationSessionCompleteCallback;
+  getGlobalMediaInformationSessionCompleteCallback() =>
+      _mediaInformationSessionCompleteCallback;
 
   static void setGlobalMediaInformationSessionCompleteCallback(
     MediaInformationSessionCompleteCallback? completeCallback,
   ) {
     _mediaInformationSessionCompleteCallback = completeCallback;
+  }
+
+  static void addActiveSession(AbstractSession session) {
+    final sessionId = session.getSessionId();
+    if (sessionId != null) {
+      activeSessionMap[sessionId] = session;
+    }
+  }
+
+  static AbstractSession? removeActiveSession(int? sessionId) =>
+      activeSessionMap.remove(sessionId);
+
+  static void removeCompleteCallbacks(int sessionId) {
+    ffmpegSessionCompleteCallbackMap.remove(sessionId);
+    ffprobeSessionCompleteCallbackMap.remove(sessionId);
+    mediaInformationSessionCompleteCallbackMap.remove(sessionId);
+  }
+
+  static void removeLogAndStatisticsCallbacks(int sessionId) {
+    logCallbackMap.remove(sessionId);
+    statisticsCallbackMap.remove(sessionId);
+    logRedirectionStrategyMap.remove(sessionId);
+  }
+
+  // The Android, iOS and macOS plugins keep the native session until
+  // [session] is collected.
+  static void releaseWhenCollected(Session session) {
+    final sessionId = session.getSessionId();
+    if (sessionId != null) {
+      _releaseOnCollect.attach(session, sessionId);
+    }
+  }
+
+  static void _releaseNativeSession(int sessionId) {
+    _methodChannel
+        .invokeMethod<void>('releaseSession', {'sessionId': sessionId})
+        .catchError((Object _) {}, test: (e) => e is MissingPluginException);
   }
 
   static DateTime? validDate(int? time) {

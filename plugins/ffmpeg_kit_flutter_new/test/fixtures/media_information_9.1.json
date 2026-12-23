@@ -1,0 +1,271 @@
+{
+  "audio_30s.wav": {
+    "chapters": [],
+    "format": {
+      "bit_rate": "1536020",
+      "duration": "30.000000",
+      "filename": "/media/audio_30s.wav",
+      "format_name": "wav",
+      "nb_programs": 0,
+      "nb_stream_groups": 0,
+      "nb_streams": 1,
+      "probe_score": 99,
+      "size": "5760078",
+      "tags": {
+        "encoder": "Lavf63.1.102"
+      }
+    },
+    "streams": [
+      {
+        "avg_frame_rate": "0/0",
+        "bit_rate": "1536000",
+        "bits_per_sample": 16,
+        "channels": 2,
+        "codec_long_name": "unknown",
+        "codec_name": "pcm_s16le",
+        "codec_tag": "0x0001",
+        "codec_tag_string": "[1][0][0][0]",
+        "codec_type": "audio",
+        "disposition": {
+          "attached_pic": 0,
+          "captions": 0,
+          "clean_effects": 0,
+          "comment": 0,
+          "default": 0,
+          "dependent": 0,
+          "descriptions": 0,
+          "dub": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "karaoke": 0,
+          "lyrics": 0,
+          "metadata": 0,
+          "multilayer": 0,
+          "non_diegetic": 0,
+          "original": 0,
+          "still_image": 0,
+          "timed_thumbnails": 0,
+          "visual_impaired": 0
+        },
+        "duration": "30.000000",
+        "duration_ts": 1440000,
+        "index": 0,
+        "initial_padding": 0,
+        "r_frame_rate": "0/0",
+        "sample_fmt": "s16",
+        "sample_rate": "48000",
+        "seek_preroll": 0,
+        "time_base": "1/48000"
+      }
+    ]
+  },
+  "av1_1080p.mkv": {
+    "chapters": [],
+    "format": {
+      "bit_rate": "4235692",
+      "duration": "10.000000",
+      "filename": "/media/av1_1080p.mkv",
+      "format_name": "matroska,webm",
+      "nb_programs": 0,
+      "nb_stream_groups": 0,
+      "nb_streams": 1,
+      "probe_score": 100,
+      "size": "5294616",
+      "start_time": "0.000000",
+      "tags": {
+        "ENCODER": "Lavf63.1.102"
+      }
+    },
+    "streams": [
+      {
+        "avg_frame_rate": "30/1",
+        "codec_long_name": "unknown",
+        "codec_name": "av1",
+        "codec_tag": "0x0000",
+        "codec_tag_string": "[0][0][0][0]",
+        "codec_type": "video",
+        "coded_height": 1080,
+        "coded_width": 1920,
+        "color_range": "tv",
+        "display_aspect_ratio": "16:9",
+        "disposition": {
+          "attached_pic": 0,
+          "captions": 0,
+          "clean_effects": 0,
+          "comment": 0,
+          "default": 0,
+          "dependent": 0,
+          "descriptions": 0,
+          "dub": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "karaoke": 0,
+          "lyrics": 0,
+          "metadata": 0,
+          "multilayer": 0,
+          "non_diegetic": 0,
+          "original": 0,
+          "still_image": 0,
+          "timed_thumbnails": 0,
+          "visual_impaired": 0
+        },
+        "extradata_size": 18,
+        "field_order": "progressive",
+        "has_b_frames": 0,
+        "height": 1080,
+        "index": 0,
+        "level": 8,
+        "mime_codec_string": "av01.0.08M.08",
+        "pix_fmt": "yuv420p",
+        "profile": "0",
+        "r_frame_rate": "30/1",
+        "sample_aspect_ratio": "1:1",
+        "start_pts": 0,
+        "start_time": "0.000000",
+        "tags": {
+          "DURATION": "00:00:10.000000000",
+          "ENCODER": "Lavc63.1.102 libsvtav1"
+        },
+        "time_base": "1/1000",
+        "width": 1920
+      }
+    ]
+  },
+  "cp1252.srt": {
+    "chapters": [],
+    "format": {
+      "filename": "/media/cp1252.srt",
+      "format_name": "srt",
+      "nb_programs": 0,
+      "nb_stream_groups": 0,
+      "nb_streams": 1,
+      "probe_score": 100,
+      "size": "55"
+    },
+    "streams": [
+      {
+        "avg_frame_rate": "0/0",
+        "codec_long_name": "unknown",
+        "codec_name": "subrip",
+        "codec_tag": "0x0000",
+        "codec_tag_string": "[0][0][0][0]",
+        "codec_type": "subtitle",
+        "disposition": {
+          "attached_pic": 0,
+          "captions": 0,
+          "clean_effects": 0,
+          "comment": 0,
+          "default": 0,
+          "dependent": 0,
+          "descriptions": 0,
+          "dub": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "karaoke": 0,
+          "lyrics": 0,
+          "metadata": 0,
+          "multilayer": 0,
+          "non_diegetic": 0,
+          "original": 0,
+          "still_image": 0,
+          "timed_thumbnails": 0,
+          "visual_impaired": 0
+        },
+        "index": 0,
+        "r_frame_rate": "0/0",
+        "time_base": "1/1000"
+      }
+    ]
+  },
+  "rotated_90.mp4": {
+    "chapters": [],
+    "format": {
+      "bit_rate": "4013540",
+      "duration": "10.000000",
+      "filename": "/media/rotated_90.mp4",
+      "format_name": "mov,mp4,m4a,3gp,3g2,mj2",
+      "nb_programs": 0,
+      "nb_stream_groups": 0,
+      "nb_streams": 1,
+      "probe_score": 100,
+      "size": "5016926",
+      "start_time": "0.000000",
+      "tags": {
+        "compatible_brands": "isomiso2avc1mp41",
+        "encoder": "Lavf63.1.102",
+        "major_brand": "isom",
+        "minor_version": "512"
+      }
+    },
+    "streams": [
+      {
+        "avg_frame_rate": "30/1",
+        "bit_rate": "4009939",
+        "bits_per_raw_sample": "8",
+        "chroma_location": "left",
+        "codec_long_name": "unknown",
+        "codec_name": "h264",
+        "codec_tag": "0x31637661",
+        "codec_tag_string": "avc1",
+        "codec_type": "video",
+        "coded_height": 1080,
+        "coded_width": 1920,
+        "display_aspect_ratio": "16:9",
+        "disposition": {
+          "attached_pic": 0,
+          "captions": 0,
+          "clean_effects": 0,
+          "comment": 0,
+          "default": 1,
+          "dependent": 0,
+          "descriptions": 0,
+          "dub": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "karaoke": 0,
+          "lyrics": 0,
+          "metadata": 0,
+          "multilayer": 0,
+          "non_diegetic": 0,
+          "original": 0,
+          "still_image": 0,
+          "timed_thumbnails": 0,
+          "visual_impaired": 0
+        },
+        "duration": "10.000000",
+        "duration_ts": 153600,
+        "extradata_size": 46,
+        "field_order": "progressive",
+        "has_b_frames": 2,
+        "height": 1080,
+        "id": "0x1",
+        "index": 0,
+        "is_avc": "true",
+        "level": 40,
+        "mime_codec_string": "avc1.640028",
+        "nal_length_size": "4",
+        "nb_frames": "300",
+        "pix_fmt": "yuv420p",
+        "profile": "100",
+        "r_frame_rate": "30/1",
+        "sample_aspect_ratio": "1:1",
+        "side_data_list": [
+          {
+            "displaymatrix": "\n00000000:            0      -65536           0\n00000001:        65536           0           0\n00000002:            0           0  1073741824\n",
+            "rotation": 90,
+            "side_data_type": "Display Matrix"
+          }
+        ],
+        "start_pts": 0,
+        "start_time": "0.000000",
+        "tags": {
+          "encoder": "Lavc63.1.102 libx264",
+          "handler_name": "VideoHandler",
+          "language": "und"
+        },
+        "time_base": "1/15360",
+        "width": 1920
+      }
+    ]
+  }
+}

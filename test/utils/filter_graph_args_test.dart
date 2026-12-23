@@ -19,9 +19,16 @@ void main() {
       );
     });
 
-    test('bundled ffmpeg n8.0.1 uses -/filter_complex', () {
+    test('ffmpeg n8.0.1 (bundled up to 2.8.0) uses -/filter_complex', () {
       expect(
         VideoUtils.filterGraphOptionFromVersion(_bundled801),
+        FilterGraphOption.optionFile,
+      );
+    });
+
+    test('bundled ffmpeg n9.1 uses -/filter_complex', () {
+      expect(
+        VideoUtils.filterGraphOptionFromVersion(_bundled91),
         FilterGraphOption.optionFile,
       );
     });
@@ -385,6 +392,19 @@ libavdevice    62.  1.100 / 62.  1.100
 libavfilter    11.  4.100 / 11.  4.100
 libswscale      9.  1.100 /  9.  1.100
 libswresample   6.  1.100 /  6.  1.100
+''';
+
+const _bundled91 = '''
+ffmpeg version n9.1 Copyright (c) 2000-2026 the FFmpeg developers
+built with gcc 16.2.0 (Rev7, Built by MSYS2 project)
+configuration: --enable-gpl --enable-libx264 --enable-libx265 --enable-libvpx --enable-libfreetype
+libavutil      61. 19.100 / 61. 19.100
+libavcodec     63. 24.100 / 63. 24.100
+libavformat    63. 16.100 / 63. 16.100
+libavdevice    63.  5.100 / 63.  5.100
+libavfilter    12.  8.100 / 12.  8.100
+libswscale     10.  5.100 / 10.  5.100
+libswresample   7.  6.100 /  7.  6.100
 ''';
 
 const _homebrew901 = '''

@@ -8,6 +8,9 @@ jobs:
     name: Build universal ffmpeg binary
     runs-on: macos-15
     timeout-minutes: 60
+    env:
+      # The app's own minimum. Without it the binary targets the runner's macOS.
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
 
     steps:
       - uses: actions/checkout@v7
@@ -18,15 +21,17 @@ jobs:
       - name: Download sources
         run: |
           cd /tmp
-          curl -L -o freetype.tar.xz https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz
-          curl -L -o harfbuzz.tar.xz https://github.com/harfbuzz/harfbuzz/releases/download/14.1.0/harfbuzz-14.1.0.tar.xz
+          curl -fL --retry 5 --retry-all-errors -o freetype.tar.xz https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz
+          curl -fL --retry 5 --retry-all-errors -o harfbuzz.tar.xz https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz
+          echo "93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5  freetype.tar.xz" | shasum -a 256 -c -
+          echo "e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb  harfbuzz.tar.xz" | shasum -a 256 -c -
           tar xf freetype.tar.xz
           tar xf harfbuzz.tar.xz
 
       - name: Build dependencies (arm64)
         run: |
           # Build freetype (arm64, no harfbuzz to break circular dep)
-          cd /tmp/freetype-2.13.3
+          cd /tmp/freetype-2.15.0
           mkdir build-arm64 && cd build-arm64
           ../configure \
             --host=aarch64-apple-darwin \
@@ -37,8 +42,9 @@ jobs:
           make -j$(sysctl -n hw.ncpu) && make install
 
           # Build harfbuzz (arm64, minimal, no glib, no freetype funcs)
-          cd /tmp/harfbuzz-14.1.0
+          cd /tmp/harfbuzz-15.2.0
           cmake -B build-arm64 \
+            -DCMAKE_BUILD_TYPE=MinSizeRel \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_INSTALL_PREFIX=/tmp/deps-arm64 \
             -DCMAKE_PREFIX_PATH=/tmp/deps-arm64 \
@@ -48,7 +54,7 @@ jobs:
             -DHB_HAVE_GOBJECT=OFF \
             -DHB_HAVE_ICU=OFF \
             -DHB_HAVE_CAIRO=OFF \
-            -DHB_BUILD_SUBSET=OFF
+            -DHB_BUILD_SUBSET=OFF -DHB_BUILD_RASTER=OFF -DHB_BUILD_VECTOR=OFF -DHB_BUILD_GPU=OFF
           cmake --build build-arm64 -j$(sysctl -n hw.ncpu)
           cmake --install build-arm64
 
@@ -59,7 +65,7 @@ jobs:
       - name: Build dependencies (x86_64)
         run: |
           # Build freetype (x86_64)
-          cd /tmp/freetype-2.13.3
+          cd /tmp/freetype-2.15.0
           mkdir build-x86 && cd build-x86
           ../configure \
             --host=x86_64-apple-darwin \
@@ -70,8 +76,9 @@ jobs:
           make -j$(sysctl -n hw.ncpu) && make install
 
           # Build harfbuzz (x86_64)
-          cd /tmp/harfbuzz-14.1.0
+          cd /tmp/harfbuzz-15.2.0
           cmake -B build-x86 \
+            -DCMAKE_BUILD_TYPE=MinSizeRel \
             -DCMAKE_OSX_ARCHITECTURES=x86_64 \
             -DCMAKE_INSTALL_PREFIX=/tmp/deps-x86 \
             -DCMAKE_PREFIX_PATH=/tmp/deps-x86 \
@@ -81,14 +88,14 @@ jobs:
             -DHB_HAVE_GOBJECT=OFF \
             -DHB_HAVE_ICU=OFF \
             -DHB_HAVE_CAIRO=OFF \
-            -DHB_BUILD_SUBSET=OFF
+            -DHB_BUILD_SUBSET=OFF -DHB_BUILD_RASTER=OFF -DHB_BUILD_VECTOR=OFF -DHB_BUILD_GPU=OFF
           cmake --build build-x86 -j$(sysctl -n hw.ncpu)
           cmake --install build-x86
 
       - name: Build ffmpeg (arm64)
         run: |
           cd /tmp
-          git clone --depth 1 -b n8.0.1 https://git.ffmpeg.org/ffmpeg.git ffmpeg-arm64
+          git clone --depth 1 -b n9.1 https://git.ffmpeg.org/ffmpeg.git ffmpeg-arm64
           cd ffmpeg-arm64
           export PKG_CONFIG_PATH=/tmp/deps-arm64/lib/pkgconfig
           ./configure \
@@ -143,7 +150,7 @@ jobs:
       - name: Build ffmpeg (x86_64)
         run: |
           cd /tmp
-          git clone --depth 1 -b n8.0.1 https://git.ffmpeg.org/ffmpeg.git ffmpeg-x86
+          git clone --depth 1 -b n9.1 https://git.ffmpeg.org/ffmpeg.git ffmpeg-x86
           cd ffmpeg-x86
           export PKG_CONFIG_PATH=/tmp/deps-x86/lib/pkgconfig
           ./configure \
@@ -208,6 +215,13 @@ jobs:
       - name: Verify binary
         run: |
           /tmp/ffmpeg-universal -version
+          for ARCH in arm64 x86_64; do
+            xcrun vtool -arch $ARCH -show-build /tmp/ffmpeg-universal |
+              grep -Eq "(minos|version) $MACOSX_DEPLOYMENT_TARGET$" || {
+              echo "::error::the $ARCH ffmpeg does not target macOS $MACOSX_DEPLOYMENT_TARGET"
+              exit 1
+            }
+          done
           echo "=== Checking drawtext filter ==="
           /tmp/ffmpeg-universal -filters 2>&1 | grep -E "^\s+T.*drawtext" || {
             echo "::error::drawtext filter not found!"

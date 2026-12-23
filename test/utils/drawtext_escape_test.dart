@@ -396,7 +396,7 @@ typedef _Interval = ({
 });
 
 /// A copy of libavfilter/f_sendcmd.c parse_intervals (the same in ffmpeg
-/// 6.1 and 8.0), keeping the interval times as written.
+/// 6.1, 8.0 and 9.1), keeping the interval times as written.
 List<_Interval> _parseSendcmd(String file) {
   const spaces = ' \f\t\n\r';
   const delims = ' \f\t\n\r,;';
@@ -484,7 +484,7 @@ String _show(String s) =>
 // A copy of the ffmpeg parsers the graph goes through (libavutil/avstring.c
 // av_get_token, libavfilter/graphparser.c parse_filter, libavutil/opt.c
 // av_opt_get_key_value, and the drawtext text expansion), the same in
-// ffmpeg 6.1 and 8.0. They work on bytes, but every special character is
+// ffmpeg 6.1, 8.0 and 9.1. They work on bytes, but every special character is
 // ASCII and UTF-8 never uses ASCII bytes inside a multi-byte character, so
 // working on UTF-16 code units gives the same result.
 

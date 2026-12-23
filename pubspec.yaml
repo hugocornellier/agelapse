@@ -19,7 +19,7 @@ dependencies:
   desktop_drop:
     git:
       url: https://github.com/hugocornellier/desktop_drop_custom.git
-      ref: 5e212328208beb8f9671f8347c3e93c85004f113
+      ref: eb9d7aaa5a2e12bd426b9c411f8673ee190a46b0
   device_info_plus: ^13.3.0
   downloadsfolder: ^2.0.0
   exif_reader: ^4.2.0
