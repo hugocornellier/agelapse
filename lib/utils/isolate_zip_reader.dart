@@ -188,8 +188,12 @@ class IsolateZipReader {
               throw Exception('entry not found: ${params[0]}');
             }
             final out = OutputFileStream(params[1]);
-            file.writeContent(out);
-            out.closeSync();
+            // Always closed: Windows cannot delete an open temp file.
+            try {
+              file.writeContent(out);
+            } finally {
+              out.closeSync();
+            }
             responses.send((id, null, null));
           case 'close':
             input?.closeSync();

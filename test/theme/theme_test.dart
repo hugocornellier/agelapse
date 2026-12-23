@@ -18,6 +18,38 @@ void main() {
       });
     });
 
+    testWidgets('dialogs and bottom sheets dim the page by 54%', (
+      tester,
+    ) async {
+      late BuildContext context;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme.dark(),
+          home: Builder(
+            builder: (c) {
+              context = c;
+              return const Scaffold();
+            },
+          ),
+        ),
+      );
+      Color? barrier() =>
+          tester.widgetList<ModalBarrier>(find.byType(ModalBarrier)).last.color;
+
+      showDialog<void>(context: context, builder: (_) => const SizedBox());
+      await tester.pumpAndSettle();
+      expect(barrier(), Colors.black54);
+      Navigator.of(context).pop();
+      await tester.pumpAndSettle();
+
+      showModalBottomSheet<void>(
+        context: context,
+        builder: (_) => const SizedBox(height: 100),
+      );
+      await tester.pumpAndSettle();
+      expect(barrier(), Colors.black54);
+    });
+
     group('lightScheme', () {
       test('returns MaterialScheme with light brightness', () {
         final scheme = MaterialTheme.lightScheme();

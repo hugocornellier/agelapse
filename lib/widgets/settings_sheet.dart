@@ -2244,6 +2244,9 @@ class SettingsSheetState extends State<SettingsSheet> {
   }
 
   Future<String?> _pickLinkedSourceFolder() async {
+    // The replacement, pickDirectory(), returns a Uri, which changes some
+    // Windows network paths (`\\my server\x` becomes `\\my%20server\x`).
+    // ignore: deprecated_member_use
     final selectedPath = await FilePicker.getDirectoryPath();
     if (selectedPath == null || selectedPath.trim().isEmpty) return null;
 
