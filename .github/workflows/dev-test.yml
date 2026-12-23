@@ -241,6 +241,7 @@ jobs:
             flutter build apk --debug && exit 0
             echo "flutter build apk attempt $attempt failed, retrying in $((attempt * 30))s..."
             [ "$attempt" -eq 3 ] && exit 1
+            bash tool/use_maven_central_mirror.sh
             sleep $((attempt * 30))
           done
 

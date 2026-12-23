@@ -13,10 +13,10 @@ packages:
     dependency: transitive
     description:
       name: animal_detection
-      sha256: "4f87a83003a30e78e554219955822db727e93ba437d4ef3e89f80183f23cf3f1"
+      sha256: "2102c1a9e22dfa99022dc9e65aa5ac8f810d0380534993ca19ea2ea2c4451717"
       url: "https://pub.dev"
     source: hosted
-    version: "5.0.2"
+    version: "5.0.3"
   animated_bottom_navigation_bar:
     dependency: "direct main"
     description:
@@ -125,10 +125,10 @@ packages:
     dependency: "direct main"
     description:
       name: cat_detection
-      sha256: "3416b264d43e6ab49913887e8042d5f00e8471d4bb2755ab8115b18a4e3314a1"
+      sha256: "600094017896cfa542fcfc382d123d86a1dafb552e1eef851ab4f371cfa8d5fe"
       url: "https://pub.dev"
     source: hosted
-    version: "5.0.2"
+    version: "5.0.3"
   change_case:
     dependency: transitive
     description:
@@ -181,10 +181,10 @@ packages:
     dependency: transitive
     description:
       name: code_assets
-      sha256: "828110d598123b5ea96c00c9f3c72105bf79f8ee36c20a39b26209ade421ec57"
+      sha256: "1ef22a0be3af9370bd9481ac76db114db92bfe75d5ca2b2d7bc911764478a4d9"
       url: "https://pub.dev"
     source: hosted
-    version: "2.1.0"
+    version: "2.2.0"
   collection:
     dependency: transitive
     description:
@@ -247,7 +247,15 @@ packages:
       path: "third_party/dartcv4"
       relative: true
     source: path
-    version: "2.3.1"
+    version: "2.3.3"
+  data_assets:
+    dependency: transitive
+    description:
+      name: data_assets
+      sha256: "8bfdbf25ec8a0f4b5a3c993042c4ab9996ba354f0b03d40f4e360f3730d71cae"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.20.0"
   dbus:
     dependency: transitive
     description:
@@ -293,10 +301,10 @@ packages:
     dependency: "direct main"
     description:
       name: dog_detection
-      sha256: "2d06c9aaa686adfcfecf7b343c6b5fc9d9aac5537835db017b8216a12afa734d"
+      sha256: fe7e4ae0e04c17bce26a68e9a614f79d5e2723209fe1a2d9b091e5b3db0d8449
       url: "https://pub.dev"
     source: hosted
-    version: "5.0.2"
+    version: "5.0.3"
   downloadsfolder:
     dependency: "direct main"
     description:
@@ -349,10 +357,10 @@ packages:
     dependency: "direct main"
     description:
       name: face_detection_tflite
-      sha256: "3240277f65c48e1963e34593a6a12e5f983dc4c4778c2f09f4716eb25314f76b"
+      sha256: "882e6b95359b8cf19b699a0510e648efbc1a4f78caa2318ece30dd5d6a5ab85d"
       url: "https://pub.dev"
     source: hosted
-    version: "7.0.2"
+    version: "7.0.3"
   fake_async:
     dependency: transitive
     description:
@@ -988,10 +996,10 @@ packages:
     dependency: transitive
     description:
       name: native_toolchain_cmake
-      sha256: "8ba223410102665483e873b83d2156720233a6a0181c07f9dc41cb2e961336b0"
+      sha256: "5fa031161ccd1dd7e84d4a6744b58484e505b116e650409b29fd2bb143b78a3e"
       url: "https://pub.dev"
     source: hosted
-    version: "0.3.2"
+    version: "0.4.0-beta.4"
   nested:
     dependency: transitive
     description:
@@ -1012,10 +1020,10 @@ packages:
     dependency: "direct main"
     description:
       name: opencv_dart
-      sha256: a135da49e35c1a42f433e8925561711e3c8b5dade59f999fd62787be628491e1
+      sha256: "4fbe847c9d8eb4a3d75d95b57c85c033c21fd3fec2ca33789338e1be558abdd7"
       url: "https://pub.dev"
     source: hosted
-    version: "2.2.2"
+    version: "2.3.3"
   package_config:
     dependency: transitive
     description:
@@ -1196,10 +1204,10 @@ packages:
     dependency: "direct main"
     description:
       name: pose_detection
-      sha256: "04a68d02a9e82cd4f2abac2863f984d3b73a9bf8410f6b1ef876e8d8beea934c"
+      sha256: "111ff3a9c896f341bc9cf787c4d3d5fa206b6c99c654726d1b3a4c4e66458909"
       url: "https://pub.dev"
     source: hosted
-    version: "4.0.2"
+    version: "4.0.3"
   posix:
     dependency: transitive
     description:

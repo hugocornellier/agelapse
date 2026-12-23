@@ -7,7 +7,7 @@ version: 2.8.0+50
 environment:
   sdk: ">=3.12.0 <4.0.0"
   # face/pose/hand/cat/dog now require 3.47.5: earlier flutter_test pins
-  # meta 1.18.0, which cannot coexist with dartcv4 2.3.1 (meta ^1.19.0).
+  # meta 1.18.0, which cannot coexist with dartcv4 2.3.3 (meta ^1.19.0).
   flutter: ">=3.47.5"
 
 dependencies:
@@ -23,10 +23,10 @@ dependencies:
   device_info_plus: ^13.3.0
   downloadsfolder: ^2.0.0-pre.2
   exif_reader: ^4.2.0
-  cat_detection: ^5.0.2
+  cat_detection: ^5.0.3
   crypto: ^3.0.7
-  dog_detection: ^5.0.2
-  face_detection_tflite: ^7.0.2
+  dog_detection: ^5.0.3
+  face_detection_tflite: ^7.0.3
   ffi: ^2.2.0
   ffmpeg_kit_flutter_new:
     path: plugins/ffmpeg_kit_flutter_new
@@ -50,12 +50,12 @@ dependencies:
   media_kit_libs_windows_video: ^1.0.11
   media_kit_video: ^2.0.1
   mime: ^2.1.0
-  opencv_dart: ^2.2.2
+  opencv_dart: ^2.3.3
   package_info_plus: ^10.2.2
   path: ^1.9.1
   path_provider: ^2.1.6
   permission_handler: ^13.1.1
-  pose_detection: ^4.0.2
+  pose_detection: ^4.0.3
   provider: ^6.1.5+1
   saver_gallery: ^5.1.0
   sensors_plus: ^7.1.1
