@@ -289,6 +289,51 @@ void main() {
       await expectTempCleanedUp();
     });
 
+    test('an entry with an unsupported compression is skipped', () async {
+      final zipPath = await sampleZip();
+      final zipFile = File(zipPath);
+      final bytes = await zipFile.readAsBytes();
+      final data = ByteData.sublistView(bytes);
+      // Mark trip/b.png as PPMd (method 98) in both of its zip headers.
+      const name = 'trip/b.png';
+      int marked = 0;
+      for (int i = 0; i + 46 < bytes.length; i++) {
+        final signature = data.getUint32(i, Endian.little);
+        final (int methodAt, int nameAt) = switch (signature) {
+          0x04034b50 => (i + 8, i + 30),
+          0x02014b50 => (i + 10, i + 46),
+          _ => (-1, -1),
+        };
+        if (methodAt < 0 || nameAt + name.length > bytes.length) continue;
+        final entryName = String.fromCharCodes(
+          bytes,
+          nameAt,
+          nameAt + name.length,
+        );
+        if (entryName != name) continue;
+        data.setUint16(methodAt, 98, Endian.little);
+        marked++;
+      }
+      expect(marked, 2);
+      await zipFile.writeAsBytes(bytes, flush: true);
+
+      for (final processor in [
+        GalleryUtils.processPickedZipFile,
+        GalleryUtils.processPickedZipFileDesktop,
+      ]) {
+        imported.clear();
+        final successes = await runZip(processor, zipPath);
+        expect(imported.map((i) => i.sourceFilename).toList(), [
+          'a.jpg',
+          'c.jpeg',
+          'IMG_0001.jpg',
+          'IMG_0001.jpg',
+        ]);
+        expect(successes, photos.length - 1);
+        await expectTempCleanedUp();
+      }
+    });
+
     test('a temp root that does not exist yet is created', () async {
       // macOS hands out a cache folder that nothing has created yet.
       for (final processor in [

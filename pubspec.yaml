@@ -12,25 +12,25 @@ environment:
 
 dependencies:
   animated_bottom_navigation_bar: ^1.4.2
-  archive: ^4.3.0
-  camera: ^0.12.1
+  archive: ^4.8.0
+  camera: ^0.12.2
   camera_desktop: ^3.0.0
-  chewie: ^1.17.2
+  chewie: ^1.18.1
   desktop_drop:
     git:
       url: https://github.com/hugocornellier/desktop_drop_custom.git
       ref: 5e212328208beb8f9671f8347c3e93c85004f113
   device_info_plus: ^13.3.0
-  downloadsfolder: ^2.0.0-pre.2
+  downloadsfolder: ^2.0.0
   exif_reader: ^4.2.0
   cat_detection: ^5.0.3
-  crypto: ^3.0.7
+  crypto: ^3.0.8
   dog_detection: ^5.0.3
   face_detection_tflite: ^7.0.3
   ffi: ^2.2.0
   ffmpeg_kit_flutter_new:
     path: plugins/ffmpeg_kit_flutter_new
-  file_picker: ^13.1.0
+  file_picker: ^13.6.3
   file_selector: ^1.1.0
   flutter:
     sdk: flutter
@@ -39,11 +39,11 @@ dependencies:
   flutter_litert: ^4.5.0
   flutter_local_notifications: ^23.2.0
   flutter_native_splash: ^2.4.8
-  flutter_svg: ^2.3.0
+  flutter_svg: ^2.5.1
   flutter_timezone: ^5.1.1
   fast_thumbnail:
     path: plugins/fast_thumbnail
-  heic_native: ^1.1.0
+  heic_native: ^1.2.0
   intl: ^0.20.3
   media_kit: ^1.2.6
   media_kit_libs_linux: ^1.2.1
@@ -53,27 +53,27 @@ dependencies:
   opencv_dart: ^2.3.3
   package_info_plus: ^10.2.2
   path: ^1.9.1
-  path_provider: ^2.1.6
+  path_provider: ^2.1.7
   permission_handler: ^13.1.1
   pose_detection: ^4.0.3
-  provider: ^6.1.5+1
+  provider: ^6.1.6
   saver_gallery: ^5.1.0
   sensors_plus: ^7.1.1
   share_plus: ^13.3.1
   smooth_page_indicator: ^3.0.0
-  sqflite: ^2.4.4
-  sqflite_common_ffi: ^2.4.3
-  timezone: ^0.11.1
+  sqflite: ^2.4.8
+  sqflite_common_ffi: ^2.4.8
+  timezone: ^0.11.2
   url_launcher: ^6.3.3
-  vibration: ^3.2.1
+  vibration: ^3.3.0
   video_player: ^2.14.1
   video_player_media_kit: ^2.0.0
-  video_player_win: ^3.3.0
+  video_player_win: ^3.3.2
   wakelock_plus: ^1.8.2
   wechat_assets_picker: ^10.1.3
   window_manager: ^0.5.2
-  material_ui: ^1.10.0
-  cupertino_ui: ^1.1.6
+  material_ui: ^1.14.0
+  cupertino_ui: ^1.1.8
 
 dependency_overrides:
   # dartcv4 otherwise discovers host Jasper on macOS and can embed an
@@ -100,10 +100,10 @@ dev_dependencies:
   # Build-time CLI tool only (see flutter_icons: config below); never imported.
   flutter_launcher_icons: ^0.14.4
   mocktail: ^1.0.5
-  image: ^4.10.1
+  image: ^4.14.0
   # integration_test/android_memory_probe_test.dart talks to the app's own VM
   # service to garbage collect and read Dart memory figures.
-  vm_service: ^15.3.0
+  vm_service: ^15.4.0
   video_player_platform_interface: ^6.9.0
 
 # dartcv4 builds OpenCV from a CMake hook and only honours these user-defines

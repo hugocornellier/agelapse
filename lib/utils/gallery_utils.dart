@@ -667,8 +667,12 @@ class GalleryUtils {
               name: f.name,
               writeTempFile: (String tempFilePath) async {
                 final out = OutputFileStream(tempFilePath);
-                f.writeContent(out);
-                out.closeSync();
+                // Always closed: Windows cannot delete an open temp file.
+                try {
+                  f.writeContent(out);
+                } finally {
+                  out.closeSync();
+                }
               },
             ),
           )
