@@ -13,6 +13,8 @@
     <uses-permission android:name="android.permission.WRITE_MEDIA_IMAGES"/>
     <uses-permission android:name="android.permission.WRITE_MEDIA_VIDEO"/>
     <uses-permission android:name="android.permission.CAMERA"/>
+    <!-- Pose, cat and dog models are downloaded on demand (ModelService). -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <!-- Notifications & Alarms -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
@@ -24,6 +26,8 @@
             android:label="AgeLapse"
             android:name="${applicationName}"
             android:requestLegacyExternalStorage="true"
+            android:fullBackupContent="@xml/backup_rules"
+            android:dataExtractionRules="@xml/data_extraction_rules"
             android:icon="@mipmap/ic_launcher">
 
         <!-- Local‐notifications receivers -->

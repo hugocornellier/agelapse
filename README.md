@@ -38,6 +38,15 @@ AgeLapse takes a raw photo, detects a set of landmarks on the person (eyes for f
 
 ## What's New / Changelog
 
+### v2.9.0 (unreleased)
+
+#### New Features
+- **Pose, cat and dog models download when you need them.** The app is smaller, and face projects still work with no internet from the first launch. The first time a project needs the pose, cat or dog models, AgeLapse shows the download size and asks. After that they work offline. Settings shows how much space they use and can remove them.
+
+#### Improvements
+- Updated detection engine for faces, poses, cats and dogs, and a new desktop camera version.
+- Photos that are already stabilized are left as they are. New photos use the updated models.
+
 ### v2.8.0 (December 2026)
 
 #### New Features

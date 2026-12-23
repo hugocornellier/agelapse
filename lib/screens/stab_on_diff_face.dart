@@ -10,6 +10,7 @@ import '../utils/stabilizer_utils/stabilizer_utils.dart';
 import '../utils/utils.dart';
 import '../widgets/confirm_action_dialog.dart';
 import '../widgets/desktop_page_scaffold.dart';
+import '../widgets/model_download_dialog.dart';
 import '../widgets/help_icon_button.dart';
 import '../widgets/quick_guide_dialog.dart';
 
@@ -69,6 +70,18 @@ class StabDiffFacePageState extends State<StabDiffFacePage> {
     });
 
     rawImagePath = await _getRawPhotoPath();
+    if (!mounted) return;
+
+    // Pose, cat and dog models are downloaded on demand: ask first.
+    if (!await ensureModelsForProject(context, widget.projectId)) {
+      if (!mounted) return;
+      setState(() {
+        loadingStatus = kModelsNotDownloadedMessage;
+        stabCompletedSuccessfully = false;
+        isLoading = false;
+      });
+      return;
+    }
     if (!mounted) return;
 
     faceStabilizer = FaceStabilizer(

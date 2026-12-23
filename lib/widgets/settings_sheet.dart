@@ -38,6 +38,8 @@ import 'confirm_action_dialog.dart';
 import 'delete_project_dialog.dart';
 import 'dropdown_with_custom_textfield.dart';
 import 'main_navigation.dart';
+import 'model_download_dialog.dart';
+import 'model_storage_setting.dart';
 import 'section_header.dart';
 import 'setting_list_tile.dart';
 
@@ -2490,6 +2492,10 @@ class SettingsSheetState extends State<SettingsSheet> {
     return Column(
       children: [
         const CheckForUpdatesSetting(),
+        ModelStorageSetting(
+          projectId: widget.projectId,
+          cancelStabCallback: widget.cancelStabCallback,
+        ),
         BoolSettingSwitch(
           title: 'RAW photo support',
           initialValue: _losslessStorage,
@@ -3884,11 +3890,21 @@ class SettingsSheetState extends State<SettingsSheet> {
   /// persists the new setting, and restarts stabilization; under a shared
   /// try/catch so any DB/file/cancel error is logged and surfaced via
   /// snackbar instead of crashing the UI.
+  ///
+  /// The restart deletes every stabilized photo, so the models to make them
+  /// again must be there first. If the user does not download them, nothing
+  /// changes.
   Future<void> _applySettingWithRestart(
     String changeLabel,
     Future<void> Function() body,
   ) async {
     try {
+      final ready = await ensureModelsForProject(context, widget.projectId);
+      if (!mounted) return;
+      if (!ready) {
+        setState(() {}); // Revert the control's visual state
+        return;
+      }
       await body();
     } catch (e, st) {
       LogService.instance.log('Settings change "$changeLabel" failed: $e\n$st');

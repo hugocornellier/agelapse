@@ -12,9 +12,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:cat_detection/cat_detection.dart' as cat;
 import 'package:dog_detection/dog_detection.dart' as dog;
 import 'package:face_detection_tflite/face_detection_tflite_native.dart' as fdl;
-import 'package:hand_detection/hand_detection.dart' as hand;
 import 'package:opencv_dart/opencv_dart.dart' as cv;
-import 'package:pose_detection/pose_detection.dart' as pose;
 
 import '../../services/async_mutex.dart';
 import '../../services/cancellation_token.dart';
@@ -22,6 +20,7 @@ import '../../services/database_helper.dart';
 import '../../services/isolate_manager.dart';
 import '../../services/isolate_pool.dart';
 import '../../services/log_service.dart';
+import '../../services/model_loading/model_service.dart';
 import '../camera_utils.dart';
 import '../dir_utils.dart';
 import '../photo_fingerprint.dart';
@@ -184,7 +183,9 @@ class StabUtils {
       (d) => d.isReady,
       () async {
         final detector = cat.CatDetector(mode: cat.CatDetectionMode.full);
-        await detector.initialize();
+        // Downloaded on demand: read from the verified cache only, never the
+        // network. A missing file throws ModelsNotReadyException.
+        await detector.initialize(models: ModelService.instance.catModels());
         return detector;
       },
     );
@@ -208,7 +209,7 @@ class StabUtils {
       (d) => d.isReady,
       () async {
         final detector = dog.DogDetector(mode: dog.DogDetectionMode.full);
-        await detector.initialize();
+        await detector.initialize(models: ModelService.instance.dogModels());
         return detector;
       },
     );
@@ -474,6 +475,14 @@ class StabUtils {
   // Face Embedding Methods for identity-based face matching
   // ============================================================
 
+  /// The model that makes the face embeddings, stored with each one. Follows
+  /// the package, unlike [faceModelVersion]: vectors from different models
+  /// can't be compared, and re-embedding a photo changes nothing visible.
+  static const String embeddingModelId = fdl.FaceDetector.modelVersion;
+
+  /// How many floats that model returns.
+  static const int embeddingLength = 256;
+
   /// Gets face embedding for the first detected face in the image.
   /// Used for single-face photos to store reference embeddings.
   /// Returns null if no faces detected or embedding extraction fails.
@@ -528,9 +537,60 @@ class StabUtils {
     });
   }
 
+  /// Embeds the only face in [bytes], for FaceEmbeddingRefresh. Detects like
+  /// stabilization does (full mode, small faces dropped).
+  ///
+  /// Returns null when the photo does not have exactly one face. Unlike the
+  /// methods above it throws on errors, so the two can be told apart, and
+  /// throws [CancelledException] once [shouldStop] returns true.
+  static Future<Float32List?> embedOnlyFace(
+    Uint8List bytes, {
+    required bool Function() shouldStop,
+  }) async {
+    void checkStop() {
+      if (shouldStop()) throw const CancelledException();
+    }
+
+    return await _faceDetectorMutex.protect(() async {
+      checkStop();
+      try {
+        await _ensureFDLite();
+        opDetectForEmbed++;
+        final detected = await _faceDetector!.detectFacesFromBytes(
+          bytes,
+          mode: fdl.FaceDetectionMode.full,
+        );
+        final faces = _convertFaces(detected).$2;
+        if (faces.length != 1) return null;
+
+        checkStop();
+        opEmbeds++;
+        final embedding = await _faceDetector!.getFaceEmbedding(
+          faces.single,
+          bytes,
+        );
+        if (embedding.length != embeddingLength) {
+          throw StateError('Unexpected embedding length ${embedding.length}');
+        }
+        return embedding;
+      } on CancelledException {
+        rethrow; // The detector is fine
+      } catch (_) {
+        await _discardFaceDetector(); // Fresh one on the next call
+        rethrow;
+      }
+    });
+  }
+
+  /// Frees the face detector's memory. The next call that needs it starts a
+  /// new one.
+  static Future<void> releaseFaceDetector() =>
+      _faceDetectorMutex.protect(_discardFaceDetector);
+
   /// Picks the face index with highest similarity to the reference embedding.
-  /// Returns -1 if no match found above threshold, or falls back to first face.
-  /// [referenceEmbedding] is the 192-dim embedding from a single-face photo.
+  /// Returns -1 if there is no face or matching is not possible.
+  /// [referenceEmbedding] is the current model's embedding from a single-face
+  /// photo; one of another length is from another model and never compared.
   /// [imageBytes] is the raw image bytes (needed for embedding extraction).
   /// [preDetectedFaces] optional pre-detected faces to avoid redundant detection.
   static Future<int> pickFaceIndexByEmbedding(
@@ -538,6 +598,14 @@ class StabUtils {
     Uint8List imageBytes, {
     List<fdl.Face>? preDetectedFaces,
   }) async {
+    if (referenceEmbedding.length != embeddingLength) {
+      LogService.instance.log(
+        "Reference embedding has ${referenceEmbedding.length} dims, expected "
+        "$embeddingLength; not matching by embedding",
+      );
+      return -1;
+    }
+
     // Serialize access to the face detector to prevent race conditions
     return await _faceDetectorMutex.protect(() async {
       try {
@@ -594,7 +662,7 @@ class StabUtils {
       } catch (e) {
         LogService.instance.log("Error in embedding-based face selection: $e");
         await _discardFaceDetector(); // Fresh one on the next call
-        return 0; // Fallback to first face
+        return -1; // The caller falls back to the centermost face
       }
     });
   }
@@ -624,31 +692,53 @@ class StabUtils {
     return bytes.buffer.asFloat32List(bytes.offsetInBytes, floatCount);
   }
 
-  static String get faceModelVersion => fdl.FaceDetector.modelVersion;
+  /// The cache key of the face detection pipeline.
+  ///
+  /// Pinned to the face_detection_tflite 6.x key ('1.1.1'), not
+  /// FaceDetector.modelVersion ('2.0.0' since 7.0.0): 7.0.0 changed only the
+  /// embedding model, and the four detection files are byte-identical to
+  /// 6.10.1 (test/assets/bundled_face_models_test.dart checks the hashes).
+  /// Embeddings are not part of the detection or transform cache. Following
+  /// the package key would turn every cached detection and every manual edit
+  /// of every face project into a miss on the next re-stabilization, for no
+  /// change in results.
+  static const String faceModelVersion = '1.1.1';
+
+  /// The cache keys of the other detectors, pinned to the strings AgeLapse
+  /// 2.8.0 wrote, for the same reason: they key the detection cache, the
+  /// transform cache (including manual edits) and hand-picked faces.
+  ///
+  /// - cat and dog: identical to what cat_detection and dog_detection 5.0.0
+  ///   report (their internal version did not change).
+  /// - pose: pose_detection 4.0.0 reports 'pose_detection:4.0.0:...' and
+  ///   swapped the person detector (yolov8n for yolox_tiny); the landmark
+  ///   model (pose_landmark_heavy) is byte-identical. Detections already
+  ///   cached stay valid results for their photos, so the key is kept and
+  ///   only photos detected from now on use the new person detector.
+  /// - musc: 2.8.0 looked up 'muscle', which no project type uses, so Muscle
+  ///   projects fell through to the face key. They keep that key ('1.1.1')
+  ///   so their caches and manual edits survive; their models are pose.
+  static const String catModelVersion =
+      'cat_detection:3.0.0:mode=full:poseModel=rtmpose:landmarkModel=full:'
+      'pipeline_v3';
+  static const String dogModelVersion =
+      'dog_detection:3.0.0:mode=full:poseModel=rtmpose:landmarkModel=full:'
+      'pipeline_v3';
+  static const String poseModelVersion =
+      'pose_detection:3.1.0:mode=boxesAndLandmarks:landmarkModel=heavy:'
+      'pipeline_v2';
 
   static String detectorModelVersionForProjectType(String projectType) {
     switch (projectType.toLowerCase()) {
       case 'cat':
-        return cat.CatDetector.modelVersionFor(
-          mode: cat.CatDetectionMode.full,
-          poseModel: cat.AnimalPoseModel.rtmpose,
-          landmarkModel: cat.CatLandmarkModel.full,
-        );
+        return catModelVersion;
       case 'dog':
-        return dog.DogDetector.modelVersionFor(
-          mode: dog.DogDetectionMode.full,
-          poseModel: dog.AnimalPoseModel.rtmpose,
-          landmarkModel: dog.DogLandmarkModel.full,
-        );
-      case 'hand':
-        return hand.HandDetector.modelVersion;
+        return dogModelVersion;
       case 'pregnancy':
       case 'muscle':
       case 'pose':
-        return pose.PoseDetector.modelVersionFor(
-          mode: pose.PoseMode.boxesAndLandmarks,
-          landmarkModel: pose.PoseLandmarkModel.heavy,
-        );
+        return poseModelVersion;
+      case 'musc':
       case 'face':
       default:
         return faceModelVersion;
@@ -847,6 +937,11 @@ class StabUtils {
           filterByFaceSize: filterByFaceSize,
           imageWidth: imageWidth,
         );
+      } on ModelsNotReadyException {
+        // Not a detection failure: the caller asks for the download and the
+        // photo is left as it is.
+        onError();
+        rethrow;
       } catch (e) {
         LogService.instance.log("Error detecting $errorLabel faces: $e");
         onError();

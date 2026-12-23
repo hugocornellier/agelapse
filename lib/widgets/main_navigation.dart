@@ -15,6 +15,7 @@ import '../screens/info_page.dart';
 import '../screens/camera_page/camera_page.dart';
 import '../services/database_helper.dart';
 import '../services/log_service.dart';
+import '../services/model_loading/model_service.dart';
 import '../services/project_folder_sync_service.dart';
 import '../services/reminder_scheduler.dart';
 import '../services/settings_cache.dart';
@@ -32,9 +33,11 @@ import '../utils/gallery_utils.dart';
 import 'package:path/path.dart' as path;
 import '../styles/styles.dart';
 import '../utils/platform_utils.dart';
+import '../utils/stabilizer_utils/stabilizer_utils.dart';
 import '../utils/utils.dart';
 import '../widgets/custom_app_bar.dart';
 import '../widgets/global_drop_overlay.dart';
+import '../widgets/model_download_dialog.dart';
 import '../widgets/desktop_page_scaffold.dart';
 
 class MainNavigation extends StatefulWidget {
@@ -88,6 +91,15 @@ class MainNavigationState extends State<MainNavigation>
   bool _compileStoppedForBackground = false;
   bool _wasInBackground = false;
   bool _hasUnseenVideo = false;
+
+  /// The model download prompt is on screen.
+  bool _modelPromptShowing = false;
+
+  /// The user said no to the model download prompt. Automatic starts (tab
+  /// switches, resume, folder sync) do not ask again until the user does
+  /// something that needs the models (import, the stabilize button) or the
+  /// project is opened again.
+  bool _modelPromptDeclined = false;
   String? _lastCompileError;
   DateTime? _lastCompileErrorAt;
 
@@ -138,6 +150,7 @@ class MainNavigationState extends State<MainNavigation>
   @override
   void initState() {
     super.initState();
+    ModelService.instance.modelsNeeded.addListener(_onModelsNeeded);
     WidgetsBinding.instance.addObserver(this);
     UserDataJobs.instance.addCheck(_isWritingUserData);
     SharedPhotoFlows.pathsChanged.addListener(_onSharedPathsChanged);
@@ -252,6 +265,7 @@ class MainNavigationState extends State<MainNavigation>
 
   @override
   void dispose() {
+    ModelService.instance.modelsNeeded.removeListener(_onModelsNeeded);
     UserDataJobs.instance.removeCheck(_isWritingUserData);
     SharedPhotoFlows.pathsChanged.removeListener(_onSharedPathsChanged);
     WidgetsBinding.instance.removeObserver(this);
@@ -484,6 +498,9 @@ class MainNavigationState extends State<MainNavigation>
     Future<void> Function(dynamic file) processFileCallback,
   ) async {
     if (pickedFiles == null || pickedFiles.isEmpty) return;
+    // Ask about missing models before the import, not after it: the photos
+    // are imported either way, and stabilize once the models are there.
+    await _ensureProjectModels(userAction: true);
     setStateIfMounted(() {
       _isImporting = true;
     });
@@ -558,17 +575,60 @@ class MainNavigationState extends State<MainNavigation>
   /// - Isolate management and instant cancellation
   /// - Progress streaming via reactive updates
   /// - Video compilation with FFmpeg process tracking
-  Future<void> _startStabilization() async {
+  Future<void> _startStabilization({bool userAction = false}) async {
     // Wait for import to finish before starting stabilization
     while (_isImporting || _isSyncingProjectFolder) {
       await Future.delayed(const Duration(milliseconds: 100));
     }
+    if (!mounted) return;
+
+    // Pose, cat and dog models are downloaded on demand: ask first. Without
+    // them nothing is stabilized and no photo is marked failed; the service
+    // checks again itself, for the callers that do not come through here.
+    // With no photo waiting, the run only compiles the video: no models.
+    final waiting = await StabUtils.getUnstabilizedPhotos(widget.projectId);
+    if (!mounted) return;
+    if (waiting.isNotEmpty &&
+        !await _ensureProjectModels(userAction: userAction)) {
+      return;
+    }
+    if (!mounted) return;
 
     // Delegate to service; progress comes via stream subscription
     await StabilizationService.instance.startStabilization(
       widget.projectId,
       onUserRanOutOfSpace: userRanOutOfSpaceCallback,
     );
+  }
+
+  /// Shows the model download prompt when this project's models are
+  /// missing. True when the project can stabilize now.
+  Future<bool> _ensureProjectModels({bool userAction = false}) async {
+    final projectType = await DB.instance.getProjectTypeByProjectId(
+      widget.projectId,
+    );
+    final pack = ModelService.packForProjectType(projectType);
+    if (pack == null) return true;
+    if (await ModelService.instance.isReady(pack)) return true;
+    if (!mounted || _modelPromptShowing) return false;
+    if (_modelPromptDeclined && !userAction) return false;
+    _modelPromptShowing = true;
+    try {
+      final ok = await ensureModels(context, pack);
+      _modelPromptDeclined = !ok;
+      return ok;
+    } finally {
+      _modelPromptShowing = false;
+    }
+  }
+
+  /// A stabilization run (from any caller) stopped because this project's
+  /// models are missing: ask, and start again once they are there.
+  void _onModelsNeeded() {
+    final request = ModelService.instance.modelsNeeded.value;
+    if (request == null || request.projectId != widget.projectId) return;
+    if (!mounted || _modelPromptShowing || _modelPromptDeclined) return;
+    unawaited(_startStabilization());
   }
 
   Future<void> _runStartupSyncIfNeeded() async {
@@ -626,7 +686,7 @@ class MainNavigationState extends State<MainNavigation>
     await DB.instance.setNewVideoNeeded(widget.projectId);
     // Trigger the stabilization service to immediately start video compilation
     // (it will skip stabilization if no photos need it)
-    await _startStabilization();
+    await _startStabilization(userAction: true);
   }
 
   List<Widget> get _widgetOptions => [
@@ -634,7 +694,7 @@ class MainNavigationState extends State<MainNavigation>
       projectId: widget.projectId,
       projectName: widget.projectName,
       stabilizingRunningInMain: _stabilizingActive,
-      stabCallback: _startStabilization,
+      stabCallback: () => _startStabilization(userAction: true),
       cancelStabCallback: _cancelStabilizationProcess,
       goToPage: _onItemTapped,
       setUserOnImportTutorialTrue: setUserOnImportTutorialTrue,
@@ -648,7 +708,7 @@ class MainNavigationState extends State<MainNavigation>
     GalleryPage(
       projectId: widget.projectId,
       projectName: widget.projectName,
-      stabCallback: _startStabilization,
+      stabCallback: () => _startStabilization(userAction: true),
       userRanOutOfSpaceCallback: userRanOutOfSpaceCallback,
       cancelStabCallback: _cancelStabilizationProcess,
       processPickedFiles: processPickedFiles,
@@ -696,7 +756,7 @@ class MainNavigationState extends State<MainNavigation>
       currentFrame: _currentFrame,
       unstabilizedPhotoCount: _unstabilizedPhotoCount,
       photoIndex: _photoIndex,
-      stabCallback: _startStabilization,
+      stabCallback: () => _startStabilization(userAction: true),
       cancelStabCallback: _cancelStabilizationProcess,
       goToPage: _onItemTapped,
       hideNavBar: hideNavBar,
@@ -924,7 +984,7 @@ class MainNavigationState extends State<MainNavigation>
         videoCreationActiveInMain: _videoCreationActive,
         isSyncingProjectFolder: _isSyncingProjectFolder,
         selectedIndex: _selectedIndex,
-        stabCallback: _startStabilization,
+        stabCallback: () => _startStabilization(userAction: true),
         cancelStabCallback: _cancelStabilizationProcess,
         importRunningInMain: _isImporting,
         settingsCache: _settingsCache,

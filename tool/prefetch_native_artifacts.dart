@@ -7,8 +7,8 @@ const _sqliteReleaseBase =
     'https://github.com/simolus3/sqlite3.dart/releases/download/'
     'sqlite3-$_sqliteVersion';
 const _liteRtReleaseBase =
-    'https://github.com/hugocornellier/flutter_litert/releases/download/'
-    'litert-desktop-gpu-v1.0.0';
+    'https://github.com/google-ai-edge/flutter_litert/releases/download/'
+    'litert-desktop-gpu-v2.4.1';
 
 final class _Artifact {
   const _Artifact({
@@ -51,7 +51,7 @@ Future<void> main(List<String> arguments) async {
     if (target == 'linux' || target == 'windows')
       ..._liteRtArtifacts(
         target,
-        _packageRoot(projectDirectory, 'flutter_litert', '3.9.3'),
+        _packageRoot(projectDirectory, 'flutter_litert', '4.5.0'),
       ),
   ];
 
@@ -199,14 +199,14 @@ Iterable<_Artifact> _liteRtArtifacts(
     'linux' => const [
       (
         'libLiteRtWebGpuAccelerator.so',
-        'd732c738e5206dd3374d0496a3f00deb4e02aec37bf5678c5617bad422bb0249',
+        'c4343e7fa26a382432a48add27339f7a4b5d30502b3cca65a474bf6bcfc22d1e',
         'linux/lib/libLiteRtWebGpuAccelerator.so',
       ),
     ],
     'windows' => const [
       (
         'libLiteRtWebGpuAccelerator.dll',
-        '65fb92e4b0c3f1bba389964ffac5544bfebe5edf029c5a94a87864fa3e3ee124',
+        '0533c725fa90919139b4ac67293eab62fad202645308d591a5624656da97730a',
         'windows/libLiteRtWebGpuAccelerator.dll',
       ),
       (

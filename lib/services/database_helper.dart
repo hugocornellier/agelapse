@@ -13,6 +13,7 @@ import 'package:path/path.dart';
 
 import '../utils/dir_utils.dart';
 import '../utils/settings_utils.dart';
+import '../utils/stabilizer_utils/stabilizer_utils.dart';
 import '../utils/test_mode.dart' as test_config;
 import 'log_service.dart';
 
@@ -873,6 +874,11 @@ class DB {
       'captureOffsetMinutes': 'INTEGER',
       'faceCount': 'INTEGER',
       'faceEmbedding': 'BLOB',
+      // The model that made faceEmbedding; NULL = AgeLapse 2.8.0 or older.
+      'faceEmbeddingModel': 'TEXT',
+      // Attempts to replace an old model's embedding, see
+      // FaceEmbeddingRefresh.
+      'faceEmbeddingTries': 'INTEGER NOT NULL DEFAULT 0',
       'sourceFilename': 'TEXT',
       'sourceRelativePath': 'TEXT',
       'sourceLocationType': 'TEXT',
@@ -1651,7 +1657,8 @@ class DB {
 
   /// Stores face count and optional embedding for a photo.
   /// [faceCount] is the number of faces detected.
-  /// [embedding] is the 192-dim Float32List as bytes (only stored for single-face photos).
+  /// [embedding] is the current model's embedding as bytes (only stored for
+  /// single-face photos).
   Future<void> setPhotoFaceData(
     String timestamp,
     int projectId,
@@ -1661,7 +1668,7 @@ class DB {
     final db = await database;
     final Map<String, Object?> data = {'faceCount': faceCount};
     if (embedding != null) {
-      data['faceEmbedding'] = embedding;
+      data.addAll(_embeddingColumns(embedding));
     }
     await db.update(
       photoTable,
@@ -1671,9 +1678,32 @@ class DB {
     );
   }
 
+  /// How many times a photo's old embedding is retried before giving up.
+  static const int maxEmbeddingTries = 3;
+
+  static Map<String, Object?> _embeddingColumns(Uint8List embedding) => {
+    'faceEmbedding': embedding,
+    'faceEmbeddingModel': StabUtils.embeddingModelId,
+    'faceEmbeddingTries': 0,
+  };
+
+  // Vectors from different models must never be compared. The length is
+  // checked too: an older AgeLapse opening this database replaces the vector
+  // but leaves the model column alone. Both take [_embeddingArgs].
+  static const String _currentEmbeddingClause =
+      'faceCount = 1 AND faceEmbeddingModel = ? AND length(faceEmbedding) = ?';
+  static const String _oldEmbeddingClause =
+      'faceCount = 1 AND faceEmbedding IS NOT NULL '
+      'AND (faceEmbeddingModel IS NOT ? OR length(faceEmbedding) != ?)';
+  static const List<Object> _embeddingArgs = [
+    StabUtils.embeddingModelId,
+    StabUtils.embeddingLength * 4,
+  ];
+
   /// Gets the closest single-face photo by timestamp for embedding-based face matching.
-  /// Returns the embedding bytes and timestamp of the nearest photo with exactly 1 face.
-  /// Returns null if no single-face photos exist for this project.
+  /// Returns the embedding bytes and timestamp of the nearest photo with exactly 1 face
+  /// and an embedding from the current model; older embeddings are skipped.
+  /// Returns null if this project has no such photo.
   Future<Map<String, dynamic>?> getClosestSingleFacePhoto(
     String targetTimestamp,
     int projectId,
@@ -1685,16 +1715,84 @@ class DB {
       SELECT timestamp, faceEmbedding
       FROM $photoActiveView
       WHERE projectID = ?
-        AND faceCount = 1
-        AND faceEmbedding IS NOT NULL
+        AND $_currentEmbeddingClause
       ORDER BY ABS($_orderByTimestamp - CAST(? AS INTEGER))
       LIMIT 1
     ''',
-      [projectId, targetTimestamp],
+      [projectId, ..._embeddingArgs, targetTimestamp],
     );
 
     if (results.isEmpty) return null;
     return results.first;
+  }
+
+  /// The next face-project photo whose embedding is from an older model and
+  /// that still has tries left, newest first, or null when none is left.
+  /// Pass the last photo's id as [beforeId] to move on.
+  Future<Map<String, Object?>?> getNextOldEmbeddingPhoto({
+    int? beforeId,
+  }) async {
+    final db = await database;
+    final results = await db.rawQuery(
+      '''
+      SELECT id, timestamp, projectID, fileExtension
+      FROM $photoActiveView
+      WHERE $_oldEmbeddingClause
+        AND faceEmbeddingTries < $maxEmbeddingTries
+        AND projectID IN (
+          SELECT id FROM $projectTable WHERE LOWER(type) = 'face'
+        )
+        ${beforeId == null ? '' : 'AND id < ?'}
+      ORDER BY id DESC
+      LIMIT 1
+    ''',
+      [..._embeddingArgs, ?beforeId],
+    );
+    return results.isEmpty ? null : results.first;
+  }
+
+  /// The photo of [projectId] nearest to [targetTimestamp] whose embedding is
+  /// from an older model and that still has tries left, or null.
+  Future<Map<String, Object?>?> getClosestOldEmbeddingPhoto(
+    String targetTimestamp,
+    int projectId,
+  ) async {
+    final db = await database;
+    final results = await db.rawQuery(
+      '''
+      SELECT id, timestamp, projectID, fileExtension
+      FROM $photoActiveView
+      WHERE projectID = ?
+        AND $_oldEmbeddingClause
+        AND faceEmbeddingTries < $maxEmbeddingTries
+      ORDER BY ABS($_orderByTimestamp - CAST(? AS INTEGER))
+      LIMIT 1
+    ''',
+      [projectId, ..._embeddingArgs, targetTimestamp],
+    );
+    return results.isEmpty ? null : results.first;
+  }
+
+  /// Adds [delta] to a photo's embedding tries.
+  Future<void> addEmbeddingTries(int photoId, int delta) async {
+    final db = await database;
+    await db.rawUpdate(
+      'UPDATE $photoTable SET faceEmbeddingTries = faceEmbeddingTries + ? '
+      'WHERE id = ? AND $_oldEmbeddingClause',
+      [delta, photoId, ..._embeddingArgs],
+    );
+  }
+
+  /// Replaces a photo's old embedding and nothing else. Does nothing when
+  /// stabilization stored a current one in the meantime.
+  Future<void> replaceOldEmbedding(int photoId, Uint8List embedding) async {
+    final db = await database;
+    await db.update(
+      photoTable,
+      _embeddingColumns(embedding),
+      where: 'id = ? AND $_oldEmbeddingClause',
+      whereArgs: [photoId, ..._embeddingArgs],
+    );
   }
 
   /// Gets the face embedding for a specific photo.

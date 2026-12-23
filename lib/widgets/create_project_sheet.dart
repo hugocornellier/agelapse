@@ -11,6 +11,7 @@ import '../utils/platform_utils.dart';
 import '../utils/test_mode.dart' as test_config;
 import '../utils/window_utils.dart';
 import 'main_navigation.dart';
+import 'model_download_dialog.dart';
 import 'shared_photo_dialogs.dart';
 
 class CreateProjectSheet extends StatefulWidget {
@@ -310,6 +311,12 @@ class CreateProjectSheetState extends State<CreateProjectSheet> {
       );
       return;
     }
+
+    // Pose, cat and dog projects need a one-time model download. Ask (and
+    // download) before the project exists, so a project is never created
+    // without the models it needs; Cancel leaves nothing behind.
+    if (!await ensureModelsForProjectType(context, _selectedType)) return;
+    if (!mounted) return;
 
     final int projectId = await DB.instance.addProject(
       projectName,

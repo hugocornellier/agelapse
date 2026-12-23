@@ -27,6 +27,7 @@ import '../../utils/gallery_permission_handler.dart';
 import '../../utils/platform_utils.dart';
 import '../../utils/test_mode.dart' as test_config;
 import '../../widgets/format_aware_image.dart';
+import '../../widgets/model_download_dialog.dart';
 import '../manual_stab_page.dart';
 import '../stab_on_diff_face.dart';
 import 'gallery_widgets.dart';
@@ -756,6 +757,7 @@ class _ImagePreviewNavigatorState extends State<ImagePreviewNavigator> {
     if (snapshot.rawPath.isEmpty) return false;
 
     final box = faces[index].boundingBox; // original-image coords here
+    if (!await ensureModelsForProject(context, widget.projectId)) return false;
     final stabilizer = FaceStabilizer(
       widget.projectId,
       widget.userRanOutOfSpaceCallback,
@@ -1576,6 +1578,10 @@ class _ImagePreviewNavigatorState extends State<ImagePreviewNavigator> {
   Future<void> _retryStabilization() async {
     final timestamp = _currentTimestamp;
     if (timestamp.isEmpty) return;
+
+    // The stabilized photo is deleted below, so first make sure it can be
+    // made again.
+    if (!await ensureModelsForProject(context, widget.projectId)) return;
 
     final rawPhotoPath =
         await DirUtils.getRawPhotoPathFromTimestampAndProjectId(

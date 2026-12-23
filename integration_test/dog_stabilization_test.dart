@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:agelapse/services/model_loading/model_service.dart';
 import 'package:agelapse/utils/stabilizer_utils/stabilizer_utils.dart';
 import 'package:agelapse/utils/test_mode.dart' as test_config;
 
@@ -42,6 +43,7 @@ void main() {
       return false;
     }
 
+    await downloadModels(ModelPack.dog);
     return true;
   }
 

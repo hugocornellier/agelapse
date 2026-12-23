@@ -13,10 +13,10 @@ packages:
     dependency: transitive
     description:
       name: animal_detection
-      sha256: bcc72b862835d6d0f97697e554e326d8f9e33b662b2c8637884b7c66f6f56f87
+      sha256: "4f87a83003a30e78e554219955822db727e93ba437d4ef3e89f80183f23cf3f1"
       url: "https://pub.dev"
     source: hosted
-    version: "4.1.2"
+    version: "5.0.2"
   animated_bottom_navigation_bar:
     dependency: "direct main"
     description:
@@ -100,10 +100,10 @@ packages:
     dependency: "direct main"
     description:
       name: camera_desktop
-      sha256: "280ce2b335f3a6d2bd4345c9906697d86de40065d52cd6090df28a8b52b32304"
+      sha256: "0df72a4ae00154bcbb33e98d697ecc2082f0e7bdea7424172b82a2a97eee0175"
       url: "https://pub.dev"
     source: hosted
-    version: "2.0.0"
+    version: "3.0.0"
   camera_platform_interface:
     dependency: transitive
     description:
@@ -124,10 +124,10 @@ packages:
     dependency: "direct main"
     description:
       name: cat_detection
-      sha256: a28c8f0551419ab2b7525fb8288d85c4884d867db163f15c008ab15a68c3d2c8
+      sha256: "3416b264d43e6ab49913887e8042d5f00e8471d4bb2755ab8115b18a4e3314a1"
       url: "https://pub.dev"
     source: hosted
-    version: "4.1.1"
+    version: "5.0.2"
   change_case:
     dependency: transitive
     description:
@@ -292,10 +292,10 @@ packages:
     dependency: "direct main"
     description:
       name: dog_detection
-      sha256: "15be39ba6cc02f55e7f8f74cc0645878e2344644d45ec77c872db89093840c50"
+      sha256: "2d06c9aaa686adfcfecf7b343c6b5fc9d9aac5537835db017b8216a12afa734d"
       url: "https://pub.dev"
     source: hosted
-    version: "4.1.1"
+    version: "5.0.2"
   downloadsfolder:
     dependency: "direct main"
     description:
@@ -348,10 +348,10 @@ packages:
     dependency: "direct main"
     description:
       name: face_detection_tflite
-      sha256: "5e167e15a51d45fcbb763c20bda6b1ad5da1bafc65b6c2472e14999b4a428318"
+      sha256: "3240277f65c48e1963e34593a6a12e5f983dc4c4778c2f09f4716eb25314f76b"
       url: "https://pub.dev"
     source: hosted
-    version: "6.10.1"
+    version: "7.0.2"
   fake_async:
     dependency: transitive
     description:
@@ -623,13 +623,13 @@ packages:
     source: hosted
     version: "6.0.0"
   flutter_litert:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: flutter_litert
-      sha256: "931f7c8019a733002ac0d1fbf4bf1ac3fd2e8350f32363fe9f502b53b9f96e3e"
+      sha256: "0d5bb4b7f9456ef57a7b7f24c63aa357f295de32f6e93ce3a6b557124c6008a5"
       url: "https://pub.dev"
     source: hosted
-    version: "3.9.3"
+    version: "4.5.0"
   flutter_local_notifications:
     dependency: "direct main"
     description:
@@ -730,14 +730,6 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "2.2.0"
-  hand_detection:
-    dependency: "direct main"
-    description:
-      name: hand_detection
-      sha256: "86fa47a2f47329a78c5eb158b9dd9b550fe6054536c889bd19b27a591608d55c"
-      url: "https://pub.dev"
-    source: hosted
-    version: "4.3.1"
   heic_native:
     dependency: "direct main"
     description:
@@ -1203,10 +1195,10 @@ packages:
     dependency: "direct main"
     description:
       name: pose_detection
-      sha256: ebb0c279b3ed6aee837590f1434bb27bf722c9a0570084328ea54fa690b57d0d
+      sha256: "04a68d02a9e82cd4f2abac2863f984d3b73a9bf8410f6b1ef876e8d8beea934c"
       url: "https://pub.dev"
     source: hosted
-    version: "3.9.1"
+    version: "4.0.2"
   posix:
     dependency: transitive
     description:

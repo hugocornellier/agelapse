@@ -598,7 +598,7 @@ void main() {
         );
 
         final embedding = Uint8List.fromList(
-          List.generate(768, (i) => i % 256),
+          List.generate(1024, (i) => i % 256),
         );
         await DB.instance.setPhotoFaceData(
           '9999999999',
@@ -612,7 +612,7 @@ void main() {
           projectId,
         );
         expect(stored, isNotNull);
-        expect(stored!.length, 768);
+        expect(stored!.length, 1024);
       });
 
       testWidgets('getActivePhotoTimesBetween compares timestamps as numbers', (

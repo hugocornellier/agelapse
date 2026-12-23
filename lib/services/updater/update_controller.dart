@@ -504,7 +504,6 @@ class UpdateController extends ChangeNotifier {
   /// Whether a long job the app must not be quit in the middle of is
   /// running: stabilization, a video export, a linked-folder scan, an
   /// import (running or queued), a photo export or a project delete.
-  @visibleForTesting
   static bool appBusy() =>
       StabilizationService.instance.isActive ||
       VideoCompileCoordinator.instance.isBusy ||

@@ -12,6 +12,7 @@ import 'face_stabilizer.dart';
 import 'isolate_manager.dart';
 import 'isolate_pool.dart';
 import 'log_service.dart';
+import 'model_loading/model_service.dart';
 import 'shared_photo_storage.dart';
 import 'ordered_reveal_gate.dart';
 import 'stabilization_benchmark.dart';
@@ -256,6 +257,23 @@ class StabilizationService {
         return true;
       }
 
+      // Pose, cat and dog models are downloaded on demand. Without them no
+      // photo is touched: ask for the download (the prompt is shown by
+      // MainNavigation) and wait. The run starts again once the download
+      // is done, so background and automatic runs wait the same way.
+      final modelPack = ModelService.packForProjectType(
+        await DB.instance.getProjectTypeByProjectId(projectId),
+      );
+      if (modelPack != null &&
+          !await ModelService.instance.isReady(modelPack)) {
+        LogService.instance.log(
+          'StabilizationService: ${modelPack.name} models not downloaded, '
+          'waiting for the download',
+        );
+        ModelService.instance.requestModels(projectId, modelPack);
+        return false;
+      }
+
       // Only emit preparing state if there's actual work to do
       _emitIfCurrent(
         myGen,
@@ -351,6 +369,17 @@ class StabilizationService {
       return true;
     } on CancelledException {
       LogService.instance.log('StabilizationService: Cancelled');
+      _emitIfCurrent(
+        myGen,
+        StabilizationProgress.cancelled(projectId: projectId),
+      );
+      return false;
+    } on ModelsNotReadyException catch (e) {
+      // A model file went missing mid-run (removed in Settings, or a damaged
+      // cache file was deleted on load). The photo being worked on is left
+      // unstabilized, not failed; ask for the download again.
+      LogService.instance.log('StabilizationService: $e, waiting');
+      ModelService.instance.requestModels(projectId, e.pack);
       _emitIfCurrent(
         myGen,
         StabilizationProgress.cancelled(projectId: projectId),
@@ -533,6 +562,8 @@ class StabilizationService {
       return result;
     } catch (e, stackTrace) {
       if (e is CancelledException) rethrow;
+      // Not a photo failure: the whole run stops and asks for the download.
+      if (e is ModelsNotReadyException) rethrow;
       LogService.instance.log(
         '[STAB_ERROR] projectId=$_currentProjectId photo=$timestamp phase=_stabilizePhoto error=${e.runtimeType}: $e\n$stackTrace',
       );
@@ -851,7 +882,7 @@ class StabilizationService {
         _successfullyStabilized++;
       }
     } catch (e) {
-      if (e is CancelledException) rethrow;
+      if (e is CancelledException || e is ModelsNotReadyException) rethrow;
       LogService.instance.log(
         'StabilizationService: Error re-stabilizing photo: $e',
       );

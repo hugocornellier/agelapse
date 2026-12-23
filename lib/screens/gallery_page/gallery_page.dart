@@ -38,6 +38,7 @@ import '../../widgets/gallery_date_stamp_provider.dart';
 import '../../widgets/import_preview_dialog.dart';
 import '../../widgets/info_dialog.dart';
 import '../../widgets/info_tooltip_icon.dart';
+import '../../widgets/model_download_dialog.dart';
 import '../../widgets/confirm_action_dialog.dart';
 import '../../widgets/icon_badge.dart';
 import '../manual_stab_page.dart';
@@ -2458,6 +2459,9 @@ class GalleryPageState extends State<GalleryPage>
   }
 
   Future<void> _retryStabilization(String imagePath) async {
+    // The stabilized photo is deleted below, so first make sure it can be
+    // made again.
+    if (!await ensureModelsForProject(context, widget.projectId)) return;
     final String timestamp = path.basenameWithoutExtension(imagePath);
 
     // Get paths first (before setState)

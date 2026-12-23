@@ -19,6 +19,7 @@ import '../services/database_helper.dart';
 import '../services/menu_bar_service.dart';
 import '../services/theme_provider.dart';
 import '../services/log_service.dart';
+import '../services/face_embedding_refresh.dart';
 import '../services/raw_photo_extension_repair.dart';
 import '../services/reminder_scheduler.dart';
 import '../services/video_compile_coordinator.dart';
@@ -159,6 +160,10 @@ Future<void> _main() async {
     // Desktop only, never awaited: one background request at most, and a
     // machine with no network just never shows a banner.
     if (!test_config.isTestMode) unawaited(UpdateController.instance.start());
+    // Face embeddings from an older model, replaced slowly while idle.
+    if (!test_config.isTestMode) {
+      unawaited(FaceEmbeddingRefresh.instance.start());
+    }
   });
 }
 

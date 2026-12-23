@@ -9,6 +9,7 @@ import 'cancellation_token.dart';
 import 'isolate_manager.dart';
 import 'isolate_pool.dart';
 import 'log_service.dart';
+import 'model_loading/model_service.dart';
 import 'stabilization_settings.dart';
 import 'thumbnail_service.dart';
 import 'package:pose_detection/pose_detection.dart' as pose;
@@ -22,6 +23,7 @@ import '../utils/manual_transform_reprojection.dart';
 import '../utils/transform_cache_key.dart';
 import '../models/transform_cache_entry.dart';
 import 'database_helper.dart';
+import 'face_embedding_refresh.dart';
 
 class StabilizationResult {
   final bool success;
@@ -206,7 +208,12 @@ class FaceStabilizer {
   bool _ready = false;
 
   Future<void> init() {
-    return _initFuture ??= _doInit();
+    return _initFuture ??= _doInit().catchError((Object e) {
+      // A failed init (for example ModelsNotReadyException before a pose
+      // download) must not stick: the next init() after the download retries.
+      _initFuture = null;
+      throw e;
+    });
   }
 
   Future<void> _doInit() async {
@@ -243,6 +250,10 @@ class FaceStabilizer {
         performanceConfig: Platform.isIOS
             ? pose.PerformanceConfig.disabled
             : const pose.PerformanceConfig(),
+        // Downloaded on demand: read from the verified cache only, never the
+        // network. A missing file throws ModelsNotReadyException, which the
+        // callers turn into the download prompt (never a failed photo).
+        models: ModelService.instance.poseModels(),
       );
       _poseDetector = poseDetector;
     }
@@ -321,6 +332,11 @@ class FaceStabilizer {
     } on CancelledException {
       LogService.instance.log("Stabilization cancelled");
       return StabilizationResult.cancelled();
+    } on ModelsNotReadyException {
+      // The models this project needs are not downloaded (or were removed).
+      // Not a photo failure: the photo stays unstabilized and the caller
+      // asks for the download.
+      rethrow;
     } catch (e, stackTrace) {
       LogService.instance.log(
         '[STAB_ERROR] projectId=$projectId '
@@ -2818,6 +2834,8 @@ class FaceStabilizer {
       } else {
         return (null, null);
       }
+    } on ModelsNotReadyException {
+      rethrow;
     } catch (e) {
       LogService.instance.log("Error caught: $e");
       return (null, null);
@@ -3048,10 +3066,8 @@ class FaceStabilizer {
             );
           }
         } else {
-          // No embedding reference found; fallback to centermost
-          LogService.instance.log(
-            "No embedding reference found, using centermost face",
-          );
+          // No usable reference, or matching failed; fallback to centermost
+          LogService.instance.log("No embedding match, using centermost face");
           return _selectCentermostEyesAndRememberIndex(
             eyes,
             facesToUse,
@@ -3065,7 +3081,8 @@ class FaceStabilizer {
 
   /// Tries to pick the correct face using embedding similarity.
   /// Returns the face index if a reference embedding was found and matching succeeded.
-  /// Returns null if no reference embedding exists (fallback to centermost).
+  /// Returns null or -1 if there is no reference embedding from the current
+  /// model, or matching failed (fallback to centermost).
   /// Uses cached PNG bytes and raw faces from previous detection to avoid redundant work.
   Future<int?> _tryPickFaceByEmbedding(
     String rawPhotoPath,
@@ -3075,10 +3092,21 @@ class FaceStabilizer {
       final String timestamp = path.basenameWithoutExtension(rawPhotoPath);
 
       // Query for the closest single-face photo's embedding
-      final closestSingleFace = await DB.instance.getClosestSingleFacePhoto(
+      var closestSingleFace = await DB.instance.getClosestSingleFacePhoto(
         timestamp,
         projectId,
       );
+      // Right after an upgrade every reference can still be an older model's.
+      if (closestSingleFace == null &&
+          await FaceEmbeddingRefresh.instance.refreshNearest(
+            projectId,
+            timestamp,
+          )) {
+        closestSingleFace = await DB.instance.getClosestSingleFacePhoto(
+          timestamp,
+          projectId,
+        );
+      }
 
       if (closestSingleFace == null) {
         LogService.instance.log(
@@ -3354,6 +3382,8 @@ class FaceStabilizer {
     List<pose.Pose>? poses;
     try {
       poses = await _poseDetector?.detect(cvBytes);
+    } on ModelsNotReadyException {
+      rethrow;
     } catch (e) {
       LogService.instance.log("Error caught => $e");
     }

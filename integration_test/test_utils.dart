@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:agelapse/services/model_loading/model_service.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -264,6 +265,12 @@ String getSamplePosePath(String filename) {
 String getSampleForTestingPath(String filename) {
   return p.join(getProjectRoot(), 'samples_for_testing', filename);
 }
+
+/// Downloads the real models of [pack] the way the app does before a project
+/// that needs them. Only pose, cat and dog projects have any: the face models
+/// are bundled. A pack that is already on this device is not fetched again.
+Future<void> downloadModels(ModelPack pack) =>
+    ModelService.instance.download(pack);
 
 /// Preloads all fixture files on mobile platforms.
 /// Call this in setUpAll() for tests that use fixtures.

@@ -20,6 +20,7 @@ import 'stabilization_test.dart' as stabilization_tests;
 import 'cat_stabilization_test.dart' as cat_stabilization_tests;
 import 'dog_stabilization_test.dart' as dog_stabilization_tests;
 import 'pose_stabilization_test.dart' as pose_stabilization_tests;
+import 'model_download_test.dart' as model_download_tests;
 import 'export_test.dart' as export_tests;
 import 'screenshot_test.dart' as screenshot_tests;
 import 'e2e_workflow_test.dart' as e2e_workflow_tests;
@@ -42,6 +43,7 @@ void main() {
   cat_stabilization_tests.main();
   dog_stabilization_tests.main();
   pose_stabilization_tests.main();
+  model_download_tests.main();
   export_tests.main();
   screenshot_tests.main();
   e2e_workflow_tests.main();
