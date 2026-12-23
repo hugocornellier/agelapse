@@ -40,13 +40,15 @@ jobs:
           cd /tmp
 
           # Download sources
-          curl -L -o freetype.tar.xz https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz
-          curl -L -o harfbuzz.tar.xz https://github.com/harfbuzz/harfbuzz/releases/download/14.1.0/harfbuzz-14.1.0.tar.xz
+          curl -fL --retry 5 --retry-all-errors -o freetype.tar.xz https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz
+          curl -fL --retry 5 --retry-all-errors -o harfbuzz.tar.xz https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz
+          echo "93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5  freetype.tar.xz" | sha256sum -c -
+          echo "e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb  harfbuzz.tar.xz" | sha256sum -c -
           tar xf freetype.tar.xz
           tar xf harfbuzz.tar.xz
 
           # Build freetype (static, no harfbuzz to break circular dep)
-          cd /tmp/freetype-2.13.3
+          cd /tmp/freetype-2.15.0
           ./configure \
             --prefix=/tmp/deps \
             --enable-static --disable-shared \
@@ -54,7 +56,7 @@ jobs:
           make -j$(nproc) && make install
 
           # Build harfbuzz (static, minimal)
-          cd /tmp/harfbuzz-14.1.0
+          cd /tmp/harfbuzz-15.2.0
           cmake -B build -G "MSYS Makefiles" \
             -DCMAKE_INSTALL_PREFIX=/tmp/deps \
             -DCMAKE_PREFIX_PATH=/tmp/deps \
@@ -64,44 +66,7 @@ jobs:
             -DHB_HAVE_GOBJECT=OFF \
             -DHB_HAVE_ICU=OFF \
             -DHB_HAVE_CAIRO=OFF \
-            -DHB_BUILD_SUBSET=OFF
-          cmake --build build -j$(nproc)
-          cmake --install build
-
-          echo "=== Verify ==="
-          PKG_CONFIG_PATH=/tmp/deps/lib/pkgconfig pkg-config --modversion freetype2 harfbuzz
-          PKG_CONFIG_PATH=/tmp/deps/lib/pkgconfig pkg-config --static --libs freetype2 harfbuzz
-
-      - name: Build freetype and harfbuzz from source
-        run: |
-          cd /tmp
-
-          # Download sources
-          curl -L -o freetype.tar.xz https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz
-          curl -L -o harfbuzz.tar.xz https://github.com/harfbuzz/harfbuzz/releases/download/14.1.0/harfbuzz-14.1.0.tar.xz
-          tar xf freetype.tar.xz
-          tar xf harfbuzz.tar.xz
-
-          # Build freetype (static, no harfbuzz to break circular dep)
-          cd /tmp/freetype-2.13.3
-          ./configure \
-            --prefix=/tmp/deps \
-            --enable-static --disable-shared \
-            --with-zlib=no --with-bzip2=no --with-png=no --with-harfbuzz=no --with-brotli=no
-          make -j$(nproc) && make install
-
-          # Build harfbuzz (static, minimal)
-          cd /tmp/harfbuzz-14.1.0
-          cmake -B build -G "MSYS Makefiles" \
-            -DCMAKE_INSTALL_PREFIX=/tmp/deps \
-            -DCMAKE_PREFIX_PATH=/tmp/deps \
-            -DBUILD_SHARED_LIBS=OFF \
-            -DHB_HAVE_FREETYPE=ON \
-            -DHB_HAVE_GLIB=OFF \
-            -DHB_HAVE_GOBJECT=OFF \
-            -DHB_HAVE_ICU=OFF \
-            -DHB_HAVE_CAIRO=OFF \
-            -DHB_BUILD_SUBSET=OFF
+            -DHB_BUILD_SUBSET=OFF -DHB_BUILD_RASTER=OFF -DHB_BUILD_VECTOR=OFF -DHB_BUILD_GPU=OFF
           cmake --build build -j$(nproc)
           cmake --install build
 
@@ -112,9 +77,11 @@ jobs:
       - name: Build ffmpeg (static, minimal)
         run: |
           cd /tmp
-          git clone --depth 1 -b n8.0.1 https://git.ffmpeg.org/ffmpeg.git
+          git clone --depth 1 -b n9.1 https://git.ffmpeg.org/ffmpeg.git
           cd ffmpeg
           export PKG_CONFIG_PATH=/tmp/deps/lib/pkgconfig
+          # /tmp/deps/lib goes first: MSYS2's own freetype and harfbuzz are also
+          # in /mingw64/lib, and they need png, graphite2 and DirectWrite.
           ./configure \
             --cc="gcc -static-libgcc" \
             --cxx="g++ -static-libgcc -static-libstdc++" \
@@ -159,7 +126,7 @@ jobs:
             --enable-avfilter \
             --enable-indev=lavfi \
             --pkg-config-flags=--static \
-            --extra-ldflags="-static" \
+            --extra-ldflags="-static -L$(cygpath -m /tmp/deps/lib)" \
             --extra-libs="-Wl,-Bstatic -lstdc++ -lgcc -lgcc_eh -lwinpthread -Wl,-Bdynamic"
           make -j$(nproc)
           ls -lh ffmpeg.exe

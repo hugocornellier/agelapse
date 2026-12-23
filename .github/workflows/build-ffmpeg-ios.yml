@@ -10,7 +10,9 @@ jobs:
     timeout-minutes: 120
 
     env:
-      FFMPEG_VERSION: "n6.1.2"
+      FFMPEG_VERSION: "n9.1"
+      # Tag of sk3llo/ffmpeg-kit whose wrapper matches FFMPEG_VERSION.
+      WRAPPER_TAG: "android-apple-9.1.1"
       MIN_IOS_VERSION: "14.0"
       # arm64 = device (platform 2: iPhoneOS)
       # x86_64 = simulator (platform 7: iPhoneSimulator)
@@ -30,8 +32,10 @@ jobs:
       - name: Download sources
         run: |
           cd /tmp
-          curl -L -o freetype.tar.xz https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz
-          curl -L -o harfbuzz.tar.xz https://github.com/harfbuzz/harfbuzz/releases/download/14.1.0/harfbuzz-14.1.0.tar.xz
+          curl -fL --retry 5 --retry-all-errors -o freetype.tar.xz https://download.savannah.gnu.org/releases/freetype/freetype-2.15.0.tar.xz
+          curl -fL --retry 5 --retry-all-errors -o harfbuzz.tar.xz https://github.com/harfbuzz/harfbuzz/releases/download/15.2.0/harfbuzz-15.2.0.tar.xz
+          echo "93cd47eb719c325107f2d3cf087d06299e944c3b48a40b55537302304dea1dd5  freetype.tar.xz" | shasum -a 256 -c -
+          echo "e2ec49090744383cdbe7df808c1cedaafba06a97be8dc4211fe546ba585f12cb  harfbuzz.tar.xz" | shasum -a 256 -c -
           tar xf freetype.tar.xz
           tar xf harfbuzz.tar.xz
 
@@ -40,13 +44,13 @@ jobs:
 
       - name: Patch FFmpeg thread-local log level
         run: |
-          sed -i '' 's/static int av_log_level/__thread int av_log_level/g' /tmp/ffmpeg-src/libavutil/log.c
+          sed -i '' 's/static atomic_int av_log_level/__thread atomic_int av_log_level/g' /tmp/ffmpeg-src/libavutil/log.c
           echo "=== Patched log.c ==="
-          grep -n 'av_log_level' /tmp/ffmpeg-src/libavutil/log.c | head -5
+          grep -n '__thread atomic_int av_log_level' /tmp/ffmpeg-src/libavutil/log.c
 
       - name: Clone FFmpegKit wrapper source
         run: |
-          git clone --depth 1 -b v6.0.LTS https://github.com/arthenica/ffmpeg-kit.git /tmp/ffmpeg-kit-src
+          git clone --depth 1 -b $WRAPPER_TAG https://github.com/sk3llo/ffmpeg-kit.git /tmp/ffmpeg-kit-src
           APPLE_SRC="/tmp/ffmpeg-kit-src/apple/src"
           echo "=== Wrapper source files ==="
           echo "ObjC: $(find "$APPLE_SRC" -name '*.m' | wc -l) files"
@@ -69,7 +73,7 @@ jobs:
             SDK_PATH=$(xcrun --sdk $SDK --show-sdk-path)
             CC_FLAGS="-arch ${ARCH} ${MIN_VER_FLAG} -isysroot ${SDK_PATH}"
 
-            cd /tmp/freetype-2.13.3
+            cd /tmp/freetype-2.15.0
             rm -rf build-${ARCH} && mkdir build-${ARCH} && cd build-${ARCH}
             CC="/usr/bin/clang ${CC_FLAGS}" ../configure \
               --host=$HOST --prefix=$PREFIX \
@@ -77,7 +81,7 @@ jobs:
               --with-zlib=no --with-bzip2=no --with-png=no --with-harfbuzz=no --with-brotli=no
             make -j$NCPU && make install
 
-            cd /tmp/harfbuzz-14.1.0
+            cd /tmp/harfbuzz-15.2.0
             rm -rf build-${ARCH}
             cmake -B build-${ARCH} \
               -DCMAKE_OSX_ARCHITECTURES=$ARCH -DCMAKE_OSX_SYSROOT=$SDK_PATH \
@@ -88,7 +92,7 @@ jobs:
               -DFREETYPE_INCLUDE_DIRS=$PREFIX/include/freetype2 \
               -DBUILD_SHARED_LIBS=OFF -DHB_HAVE_FREETYPE=ON \
               -DHB_HAVE_GLIB=OFF -DHB_HAVE_GOBJECT=OFF -DHB_HAVE_ICU=OFF \
-              -DHB_HAVE_CAIRO=OFF -DHB_HAVE_CORETEXT=OFF -DHB_BUILD_SUBSET=OFF
+              -DHB_HAVE_CAIRO=OFF -DHB_HAVE_CORETEXT=OFF -DHB_BUILD_SUBSET=OFF -DHB_BUILD_RASTER=OFF -DHB_BUILD_VECTOR=OFF -DHB_BUILD_GPU=OFF
             cmake --build build-${ARCH} -j$NCPU
             cmake --install build-${ARCH}
             echo "=== ${ARCH} deps done ==="
@@ -210,8 +214,8 @@ jobs:
               -install_name @rpath/ffmpegkit.framework/ffmpegkit \
               -I${FFMPEG_CONFIG} \
               -I${FFMPEG_PREFIX}/include \
-              -I/tmp/ffmpeg-src \
               -I${APPLE_SRC} \
+              -I/tmp/ffmpeg-src \
               -L${FFMPEG_PREFIX}/lib \
               -framework Foundation \
               -framework CoreMedia \
@@ -220,7 +224,7 @@ jobs:
               -framework AudioToolbox \
               -framework VideoToolbox \
               -fobjc-arc \
-              -fPIC \
+              -Os -fPIC \
               -Wno-implicit-function-declaration \
               -Wno-deprecated-declarations \
               -Wno-shorten-64-to-32 \
@@ -269,8 +273,8 @@ jobs:
             CFBundleInfoDictionaryVersion='6.0',
             CFBundleName=sys.argv[1],
             CFBundlePackageType='FMWK',
-            CFBundleShortVersionString='8.0',
-            CFBundleVersion='8.0.1',
+            CFBundleShortVersionString='9.1',
+            CFBundleVersion='9.1',
             CFBundleSignature='????',
             MinimumOSVersion=sys.argv[2],
             CFBundleSupportedPlatforms=['iPhoneOS', 'iPhoneSimulator'],
@@ -345,6 +349,39 @@ jobs:
 
           chmod 755 "${FW_DIR}/ffmpegkit"
 
+      - name: Write privacy manifests
+        run: |
+          # Apple reads the privacy manifest per framework; the app's own does not
+          # cover these. Only file timestamp calls (fstat and friends) are expected.
+          # Any other required-reason API stops the build so a reason gets chosen.
+          for FW in /tmp/frameworks/*.framework; do
+            NAME=$(basename "$FW" .framework)
+            IMPORTS=$(nm -u "$FW/$NAME" | sed -E 's/^ *//; s/\$INODE64$//' | sort -u)
+            if echo "$IMPORTS" | grep -E '^_(statfs|statvfs|fstatfs|fstatvfs|getattrlist|fgetattrlist|getattrlistat|mach_absolute_time|mach_continuous_time)$'; then
+              echo "::error::$NAME imports a required-reason API without a chosen reason"
+              exit 1
+            fi
+            if echo "$IMPORTS" | grep -qE '^_(stat|fstat|lstat|fstatat|getattrlistbulk)$'; then
+              python3 - "$FW/PrivacyInfo.xcprivacy" <<'PY'
+          import plistlib, sys
+          with open(sys.argv[1], 'wb') as f:
+              plistlib.dump({
+                  'NSPrivacyTracking': False,
+                  'NSPrivacyTrackingDomains': [],
+                  'NSPrivacyCollectedDataTypes': [],
+                  'NSPrivacyAccessedAPITypes': [{
+                      'NSPrivacyAccessedAPIType': 'NSPrivacyAccessedAPICategoryFileTimestamp',
+                      # files in the app's container; files the user granted access to
+                      'NSPrivacyAccessedAPITypeReasons': ['C617.1', '3B52.1'],
+                  }],
+              }, f)
+          PY
+              echo "$NAME: manifest written"
+            else
+              echo "$NAME: no required-reason API"
+            fi
+          done
+
       - name: Verify frameworks
         run: |
           OUT="/tmp/frameworks"
@@ -374,17 +411,19 @@ jobs:
             C=$(otool -L "$fw/$NAME" 2>/dev/null | grep -c "/tmp/ffmpeg-out" || true)
             [ "$C" -gt 0 ] && echo "  $NAME: $C bad refs" && BAD=$((BAD+C))
           done
-          [ "$BAD" -eq 0 ] && echo "  All clean"
+          [ "$BAD" -eq 0 ] && echo "  All clean" || exit 1
 
-      - name: Package as ZIP
+      - name: Create xcframeworks and package as ZIP
         run: |
-          cd /tmp/frameworks
-          zip -r /tmp/ffmpeg-kit-ios-minimal.zip *.framework
+          # The output replaces plugins/ffmpeg_kit_flutter_new/ios/ffmpeg_kit_flutter_new/Frameworks.
+          bash plugins/ffmpeg_kit_flutter_new/scripts/make_xcframeworks.sh /tmp/frameworks /tmp/xcframeworks
+          cd /tmp/xcframeworks
+          zip -qry /tmp/ffmpeg-kit-ios-minimal.zip *.xcframework
           ls -lh /tmp/ffmpeg-kit-ios-minimal.zip
 
       - name: Upload frameworks artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ffmpeg-kit-minimal-ios-frameworks
+          name: ffmpeg-kit-minimal-ios-xcframeworks
           path: /tmp/ffmpeg-kit-ios-minimal.zip
           retention-days: 90
