@@ -10,7 +10,7 @@
 /// from animal_detection) are GitHub-only. Their licence does not allow a
 /// Hugging Face mirror, so those files have no backup host.
 /// Everything else has a backup, including the pose person detector, whose
-/// mirror is [ModelHosts.extraHuggingFaceBases] (pose_detection 4.0.2 still
+/// mirror is [ModelHosts.extraHuggingFaceBases] (pose_detection 4.0.3 still
 /// points at an older revision without that file).
 library;
 
