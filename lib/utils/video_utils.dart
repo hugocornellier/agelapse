@@ -2485,43 +2485,67 @@ class VideoUtils {
     'libwinpthread-1.dll',
   ];
 
+  /// Identifies the bundled Windows ffmpeg files: the first 16 hex digits of
+  /// the SHA-256 of ffmpeg.exe and its DLLs, one after the other. Replacing
+  /// the files changes it, and an upgraded app then extracts the new ones.
+  @visibleForTesting
+  static const String winFfmpegId = '4d357619a168c64b';
+
+  @visibleForTesting
+  static List<String> get winFfmpegAssets => [
+    _winFfmpegAssetPath,
+    for (final dll in _winFfmpegDlls) 'assets/ffmpeg/windows/$dll',
+  ];
+
   static Future<String> _ensureBundledFfmpeg() async {
     if (!Platform.isWindows) {
       return '';
     }
-    LogService.instance.log("[VIDEO] Ensuring bundled ffmpeg is extracted...");
     final dir = await getApplicationSupportDirectory();
-    final binDir = Directory(path.join(dir.path, 'bin'));
+    return extractBundledFfmpeg(
+      Directory(path.join(dir.path, 'bin')),
+      (asset) async => (await rootBundle.load(asset)).buffer.asUint8List(),
+    );
+  }
+
+  /// Puts the bundled Windows ffmpeg in [binDir] unless this same one is
+  /// already there, and returns the path of ffmpeg.exe.
+  @visibleForTesting
+  static Future<String> extractBundledFfmpeg(
+    Directory binDir,
+    Future<List<int>> Function(String asset) load,
+  ) async {
+    LogService.instance.log("[VIDEO] Ensuring bundled ffmpeg is extracted...");
     if (!await binDir.exists()) {
       LogService.instance.log("[VIDEO] Creating bin directory: ${binDir.path}");
       await binDir.create(recursive: true);
     }
     final exePath = path.join(binDir.path, 'ffmpeg.exe');
-    final markerPath = path.join(binDir.path, _winMarkerName);
+    final marker = File(path.join(binDir.path, _winMarkerName));
     final exeExists = await File(exePath).exists();
-    final markerExists = await File(markerPath).exists();
-    final needsWrite = !exeExists || !markerExists;
+    final extractedId = await marker.exists()
+        ? (await marker.readAsString()).trim()
+        : null;
+    final needsWrite = !exeExists || extractedId != winFfmpegId;
     LogService.instance.log(
-      "[VIDEO] ffmpeg.exe exists: $exeExists, marker exists: $markerExists, needs extraction: $needsWrite",
+      "[VIDEO] ffmpeg.exe exists: $exeExists, marker: $extractedId, "
+      "bundled: $winFfmpegId, needs extraction: $needsWrite",
     );
     if (needsWrite) {
       LogService.instance.log(
         "[VIDEO] Extracting bundled ffmpeg from assets...",
       );
       try {
-        final bytes = await rootBundle.load(_winFfmpegAssetPath);
         await File(
           exePath,
-        ).writeAsBytes(bytes.buffer.asUint8List(), flush: true);
+        ).writeAsBytes(await load(_winFfmpegAssetPath), flush: true);
         // Extract required DLLs alongside ffmpeg.exe.
         for (final dll in _winFfmpegDlls) {
           try {
-            final dllBytes = await rootBundle.load(
-              'assets/ffmpeg/windows/$dll',
+            await File(path.join(binDir.path, dll)).writeAsBytes(
+              await load('assets/ffmpeg/windows/$dll'),
+              flush: true,
             );
-            await File(
-              path.join(binDir.path, dll),
-            ).writeAsBytes(dllBytes.buffer.asUint8List(), flush: true);
             LogService.instance.log("[VIDEO] Extracted DLL: $dll");
           } catch (e) {
             LogService.instance.log(
@@ -2529,7 +2553,7 @@ class VideoUtils {
             );
           }
         }
-        await File(markerPath).writeAsString('2', flush: true);
+        await marker.writeAsString(winFfmpegId, flush: true);
         LogService.instance.log(
           "[VIDEO] Bundled ffmpeg extracted successfully to: $exePath",
         );
