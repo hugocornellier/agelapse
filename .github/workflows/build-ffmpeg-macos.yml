@@ -8,6 +8,9 @@ jobs:
     name: Build universal ffmpeg binary
     runs-on: macos-15
     timeout-minutes: 60
+    env:
+      # The app's own minimum. Without it the binary targets the runner's macOS.
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
 
     steps:
       - uses: actions/checkout@v7
@@ -212,6 +215,13 @@ jobs:
       - name: Verify binary
         run: |
           /tmp/ffmpeg-universal -version
+          for ARCH in arm64 x86_64; do
+            xcrun vtool -arch $ARCH -show-build /tmp/ffmpeg-universal |
+              grep -Eq "(minos|version) $MACOSX_DEPLOYMENT_TARGET$" || {
+              echo "::error::the $ARCH ffmpeg does not target macOS $MACOSX_DEPLOYMENT_TARGET"
+              exit 1
+            }
+          done
           echo "=== Checking drawtext filter ==="
           /tmp/ffmpeg-universal -filters 2>&1 | grep -E "^\s+T.*drawtext" || {
             echo "::error::drawtext filter not found!"
