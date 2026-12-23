@@ -83,6 +83,8 @@ jobs:
           export PKG_CONFIG_PATH=/tmp/deps/lib/pkgconfig
           # /tmp/deps/lib goes first: MSYS2's own freetype and harfbuzz are also
           # in /mingw64/lib, and they need png, graphite2 and DirectWrite.
+          # No -Wl,-Bdynamic in extra-libs: libraries listed after it, such as
+          # harfbuzz's -lstdc++, would come from DLLs we do not ship.
           ./configure \
             --cc="gcc -static-libgcc" \
             --cxx="g++ -static-libgcc -static-libstdc++" \
@@ -128,7 +130,7 @@ jobs:
             --enable-indev=lavfi \
             --pkg-config-flags=--static \
             --extra-ldflags="-static -L$(cygpath -m /tmp/deps/lib)" \
-            --extra-libs="-Wl,-Bstatic -lstdc++ -lgcc -lgcc_eh -lwinpthread -Wl,-Bdynamic"
+            --extra-libs="-lstdc++ -lgcc -lgcc_eh -lwinpthread"
           make -j$(nproc)
           ls -lh ffmpeg.exe
 
@@ -151,6 +153,12 @@ jobs:
           echo ""
           echo "=== file type ==="
           file /tmp/ffmpeg/ffmpeg.exe
+          echo "=== MinGW DLLs we do not ship ==="
+          if objdump -p /tmp/ffmpeg/ffmpeg.exe | grep "DLL Name: lib" |
+              grep -v "libgcc_s_seh-1.dll\|libwinpthread-1.dll"; then
+            echo "::error::ffmpeg.exe needs a DLL that is not in the bundle"
+            exit 1
+          fi
 
       - name: Bundle required DLLs
         run: |
