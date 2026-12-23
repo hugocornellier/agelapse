@@ -2489,7 +2489,7 @@ class VideoUtils {
   /// the SHA-256 of ffmpeg.exe and its DLLs, one after the other. Replacing
   /// the files changes it, and an upgraded app then extracts the new ones.
   @visibleForTesting
-  static const String winFfmpegId = '4d357619a168c64b';
+  static const String winFfmpegId = '65019d870e2e3f5f';
 
   @visibleForTesting
   static List<String> get winFfmpegAssets => [
