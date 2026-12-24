@@ -81,26 +81,32 @@ void main() {
     ) async {
       final window = WindowUtils.appWindow!;
       window.setSize(const Size(840, 600).toNative(), false);
+      // On Linux the resize arrives later, and would undo a maximize.
+      await until(
+        tester,
+        () => window.size.toSize() == const Size(840, 600),
+        'the window is 840x600, not ${window.size.toSize()}',
+      );
       await tester.pumpWidget(
         const MaterialApp(home: Scaffold(body: DesktopWindowControls())),
       );
       expect(find.byTooltip('Maximize'), findsOneWidget);
 
       await tester.tap(find.byTooltip('Maximize'));
+      await until(tester, () => window.isMaximized, 'the window maximizes');
       await until(
         tester,
         () => find.byTooltip('Restore').evaluate().isNotEmpty,
         'the button turns into Restore',
       );
-      expect(window.isMaximized, isTrue);
 
       await tester.tap(find.byTooltip('Restore'));
+      await until(tester, () => !window.isMaximized, 'the window restores');
       await until(
         tester,
         () => find.byTooltip('Maximize').evaluate().isNotEmpty,
         'the button turns back into Maximize',
       );
-      expect(window.isMaximized, isFalse);
 
       // Let the native side finish before the next test uses the window.
       await tester.pumpWidget(const SizedBox());
