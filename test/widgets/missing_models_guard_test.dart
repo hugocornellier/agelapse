@@ -8,7 +8,6 @@ import 'package:agelapse/utils/test_mode.dart' as test_config;
 import 'package:agelapse/widgets/custom_dropdown_button.dart';
 import 'package:agelapse/widgets/model_download_dialog.dart';
 import 'package:agelapse/widgets/settings_sheet.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -33,12 +32,6 @@ void main() {
 
   setUpAll(() async {
     test_config.isTestMode = true;
-    // The window buttons on Linux and Windows ask for this.
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(
-          const MethodChannel('window_manager'),
-          (call) async => call.method == 'isMaximized' ? false : null,
-        );
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfiNoIsolate;
     final docs = await DirUtils.getAppDocumentsDirPath();

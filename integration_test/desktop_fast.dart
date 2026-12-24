@@ -14,6 +14,7 @@ import 'package:agelapse/utils/test_mode.dart' as test_config;
 
 import 'smoke_test.dart' as smoke_tests;
 import 'app_test.dart' as app_tests;
+import 'window_test.dart' as window_tests;
 import 'database_test.dart' as database_tests;
 import 'error_handling_test.dart' as error_handling_tests;
 import 'image_format_test.dart' as image_format_tests;
@@ -38,6 +39,7 @@ void main() {
 
   smoke_tests.main();
   app_tests.main();
+  window_tests.main();
   database_tests.main();
   error_handling_tests.main();
   stabilization_tests.main();

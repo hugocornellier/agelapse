@@ -1,9 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/window_manager.dart';
 import '../styles/styles.dart';
+import '../utils/window_utils.dart';
 
 /// Self-contained window control buttons (minimize, maximize/restore, close)
-/// for Linux and Windows. Manages its own WindowListener state.
+/// for Linux and Windows. Follows the window's maximized state by itself.
 class DesktopWindowControls extends StatefulWidget {
   const DesktopWindowControls({super.key});
 
@@ -11,33 +12,36 @@ class DesktopWindowControls extends StatefulWidget {
   State<DesktopWindowControls> createState() => _DesktopWindowControlsState();
 }
 
-class _DesktopWindowControlsState extends State<DesktopWindowControls>
-    with WindowListener {
-  bool _isMaximized = false;
+class _DesktopWindowControlsState extends State<DesktopWindowControls> {
+  final Window? _window = WindowUtils.appWindow;
+  ListenerId? _listenerId;
+  late bool _isMaximized = _window?.isMaximized ?? false;
 
   @override
   void initState() {
     super.initState();
-    windowManager.addListener(this);
-    windowManager.isMaximized().then((v) {
-      if (mounted) setState(() => _isMaximized = v);
-    });
+    _listenerId = _window?.addListener(_onWindowEvent);
   }
 
   @override
   void dispose() {
-    windowManager.removeListener(this);
+    final listenerId = _listenerId;
+    if (listenerId != null) _window?.removeListener(listenerId);
     super.dispose();
   }
 
-  @override
-  void onWindowMaximize() {
-    if (mounted) setState(() => _isMaximized = true);
-  }
-
-  @override
-  void onWindowUnmaximize() {
-    if (mounted) setState(() => _isMaximized = false);
+  void _onWindowEvent(WindowEvent event) {
+    final bool isMaximized;
+    switch (event) {
+      case WindowMaximizedEvent():
+        isMaximized = true;
+      case WindowRestoredEvent():
+        // Also sent when a minimized window comes back, maybe maximized.
+        isMaximized = _window?.isMaximized ?? false;
+      default:
+        return;
+    }
+    if (mounted) setState(() => _isMaximized = isMaximized);
   }
 
   @override
@@ -48,25 +52,20 @@ class _DesktopWindowControlsState extends State<DesktopWindowControls>
         _ControlButton(
           icon: Icons.remove,
           tooltip: 'Minimize',
-          onTap: () => windowManager.minimize(),
+          onTap: () => _window?.minimize(),
         ),
         const SizedBox(width: 4),
         _ControlButton(
           icon: _isMaximized ? Icons.filter_none : Icons.crop_square,
           tooltip: _isMaximized ? 'Restore' : 'Maximize',
-          onTap: () async {
-            if (_isMaximized) {
-              await windowManager.unmaximize();
-            } else {
-              await windowManager.maximize();
-            }
-          },
+          onTap: () =>
+              _isMaximized ? _window?.unmaximize() : _window?.maximize(),
         ),
         const SizedBox(width: 4),
         _ControlButton(
           icon: Icons.close,
           tooltip: 'Close',
-          onTap: () => windowManager.close(),
+          onTap: () => _window?.close(),
           isClose: true,
         ),
       ],

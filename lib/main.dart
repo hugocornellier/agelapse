@@ -6,7 +6,7 @@ import 'package:flutter_native_splash/flutter_native_splash.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:window_manager/window_manager.dart';
+import 'package:window_manager/window_manager.dart' show VirtualWindowFrame;
 
 import 'dart:async';
 import 'dart:io' show Platform;
@@ -34,6 +34,7 @@ import '../utils/platform_utils.dart';
 import '../utils/project_utils.dart';
 import '../screens/create_project_page.dart';
 import '../utils/test_mode.dart' as test_config;
+import '../utils/window_utils.dart';
 import 'constants/window_constants.dart';
 import 'styles/styles.dart';
 
@@ -77,13 +78,10 @@ Future<void> _main() async {
       await CustomFontManager.instance.initialize();
     }
     // Window manager setup must only run once per process. In aggregator test
-    // runs, main() is called multiple times. The first macOS launch still needs
-    // waitUntilReadyToShow so the hosted runner creates a usable native window
-    // before widget tests start pumping frames.
+    // runs, main() is called multiple times. The first launch still sizes the
+    // window, so widget tests pump frames into a usable one.
     if (!_windowManagerInitialized) {
       _windowManagerInitialized = true;
-      await windowManager.ensureInitialized();
-
       final List<Map<String, dynamic>> projects = await DB.instance
           .getAllProjects();
       final bool hasProjects = projects.isNotEmpty;
@@ -104,29 +102,12 @@ Future<void> _main() async {
         // (e.g. in some test harness configurations).
       }
 
-      final options = WindowOptions(
+      WindowUtils.setUpWindow(
         size: startSize,
         minimumSize: minSize,
-        center: true,
         title: windowTitle,
-        titleBarStyle: hasCustomTitleBar ? TitleBarStyle.hidden : null,
+        show: !test_config.isTestMode,
       );
-
-      await windowManager.waitUntilReadyToShow(options, () async {
-        if (!test_config.isTestMode) {
-          await windowManager.show();
-          await windowManager.focus();
-        }
-
-        if (!hasProjects) {
-          final currentSize = await windowManager.getSize();
-          if (currentSize.height < kWindowMinSizeWelcome.height) {
-            await windowManager.setSize(
-              Size(currentSize.width, kWindowMinSizeWelcome.height),
-            );
-          }
-        }
-      });
     }
   } else {
     FlutterNativeSplash.preserve(widgetsBinding: widgetsBinding);
@@ -288,7 +269,11 @@ class AgeLapse extends StatelessWidget {
 
             if ((Platform.isLinux || Platform.isWindows) &&
                 !test_config.isTestMode) {
-              return VirtualWindowFrameInit()(context, bridged);
+              return VirtualWindowFrame(
+                window: WindowUtils.appWindow,
+                borderColor: Theme.of(context).dividerColor,
+                child: bridged,
+              );
             }
             return bridged;
           },

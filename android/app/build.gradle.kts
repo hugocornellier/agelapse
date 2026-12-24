@@ -34,7 +34,7 @@ val packagedAbis = mutableListOf("armeabi-v7a", "arm64-v8a").apply {
 android {
     namespace = "com.hugocornellier.agelapse"
     // flutter_local_notifications 23 and permission_handler 13 need 37; Flutter
-    // 3.47 defaults to 36. targetSdk stays with Flutter's default.
+    // 3.50 defaults to 36. targetSdk stays with Flutter's default.
     compileSdk = maxOf(37, flutter.compileSdkVersion)
     ndkVersion = flutter.ndkVersion
 

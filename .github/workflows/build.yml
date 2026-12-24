@@ -27,7 +27,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: ${{ matrix.flutter-channel }}
-          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.47.5' || '' }}
+          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.50.4' || '' }}
           cache: ${{ matrix.flutter-channel == 'stable' }}
           pub-cache: false
           cache-key: 'flutter-:os:-:channel:-:version:-:arch:-:hash:'
@@ -73,7 +73,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: ${{ matrix.flutter-channel }}
-          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.47.5' || '' }}
+          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.50.4' || '' }}
           cache: ${{ matrix.flutter-channel == 'stable' }}
           pub-cache: false
           cache-key: 'flutter-:os:-:channel:-:version:-:arch:-:hash:'
@@ -152,7 +152,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: ${{ matrix.flutter-channel }}
-          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.47.5' || '' }}
+          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.50.4' || '' }}
           cache: ${{ matrix.flutter-channel == 'stable' }}
           pub-cache: false
           cache-key: 'flutter-:os:-:channel:-:version:-:arch:-:hash:'
@@ -223,7 +223,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: ${{ matrix.flutter-channel }}
-          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.47.5' || '' }}
+          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.50.4' || '' }}
           cache: ${{ matrix.flutter-channel == 'stable' }}
           pub-cache: false
           cache-key: 'flutter-:os:-:channel:-:version:-:arch:-:hash:'
@@ -310,7 +310,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: ${{ matrix.flutter-channel }}
-          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.47.5' || '' }}
+          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.50.4' || '' }}
           cache: ${{ matrix.flutter-channel == 'stable' }}
           pub-cache: false
           cache-key: 'flutter-:os:-:channel:-:version:-:arch:-:hash:'
@@ -371,7 +371,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: ${{ matrix.flutter-channel }}
-          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.47.5' || '' }}
+          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.50.4' || '' }}
           cache: ${{ matrix.flutter-channel == 'stable' }}
           pub-cache: false
           cache-key: 'flutter-:os:-:channel:-:version:-:arch:-:hash:'
