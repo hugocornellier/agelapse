@@ -74,6 +74,31 @@ MockBackend healthyBackend({String zoneId = 'America/Halifax'}) {
   return backend;
 }
 
+/// Makes [backend] keep the set of pending ids like the OS does, starting
+/// from [pending], and returns that set.
+Set<int> trackPending(MockBackend backend, [Set<int> pending = const {}]) {
+  final ids = {...pending};
+  when(backend.pendingIds).thenAnswer((_) async => ids.toList());
+  when(() => backend.cancel(any())).thenAnswer((invocation) async {
+    ids.remove(invocation.positionalArguments.single);
+  });
+  when(backend.cancelAll).thenAnswer((_) async => ids.clear());
+  when(
+    () => backend.schedule(
+      id: any(named: 'id'),
+      title: any(named: 'title'),
+      body: any(named: 'body'),
+      payload: any(named: 'payload'),
+      at: any(named: 'at'),
+      exact: any(named: 'exact'),
+      repeatDaily: any(named: 'repeatDaily'),
+    ),
+  ).thenAnswer((invocation) async {
+    ids.add(invocation.namedArguments[#id] as int);
+  });
+  return ids;
+}
+
 ReminderScheduler schedulerWith(
   MockBackend backend,
   ReminderStore store, {
@@ -854,6 +879,147 @@ void main() {
           expect(seen.add(id), isTrue);
         }
       }
+    });
+  });
+
+  group('a project with its own reminders off', () {
+    const off = ReminderProject(1, 'Face', remindersOn: false);
+    const on = ReminderProject(1, 'Face');
+    const other = ReminderProject(2, 'Cat');
+    DateTime morning() => DateTime.utc(2026, 10, 8, 13);
+
+    test('loses its repeat and one-offs, the others keep theirs', () async {
+      final backend = healthyBackend();
+      final pending = trackPending(backend, {
+        1,
+        ReminderScheduler.oneOffId(1, 1),
+        ReminderScheduler.oneOffId(1, 14),
+        2,
+      });
+      await schedulerWith(
+        backend,
+        FakeStore(projects: [off, other]),
+      ).reconcile();
+
+      expect(pending, {2});
+      expect(captureSchedules(backend).map((c) => c.id), [2]);
+    });
+
+    test('loses every one-off when pending is unknown', () async {
+      final backend = healthyBackend();
+      when(backend.pendingIds).thenThrow(StateError('channel closed'));
+      await schedulerWith(backend, FakeStore(projects: [off])).reconcile();
+
+      verify(() => backend.cancel(1)).called(1);
+      for (var day = 1; day <= ReminderScheduler.maxSkipWindowDays; day++) {
+        verify(
+          () => backend.cancel(ReminderScheduler.oneOffId(1, day)),
+        ).called(1);
+      }
+      verifyNeverScheduled(backend);
+    });
+
+    test('stays off when its time changes', () async {
+      final backend = healthyBackend();
+      final pending = trackPending(backend, {1});
+      final store = FakeStore(
+        projects: [off, other],
+        times: {1: const ReminderTime(21, 0)},
+      );
+      await schedulerWith(backend, store).scheduleProject(1);
+
+      expect(pending, isEmpty);
+      verifyNeverScheduled(backend);
+    });
+
+    test('stays off when a photo is added or deleted', () async {
+      final backend = healthyBackend();
+      final pending = trackPending(backend);
+      final store = FakeStore(projects: [off, other]);
+      final scheduler = schedulerWith(backend, store, clock: morning)..start();
+
+      store.photoTodayIds.add(1);
+      store.changes.add(1);
+      await scheduler.status();
+      store.photoTodayIds.clear();
+      store.changes.add(1);
+      await scheduler.status();
+
+      expect(pending, isEmpty);
+      verifyNeverScheduled(backend);
+    });
+
+    test('stays off when the global switch goes off and on', () async {
+      final backend = healthyBackend();
+      final pending = trackPending(backend, {2});
+      final store = FakeStore(projects: [off, other]);
+      final scheduler = schedulerWith(backend, store);
+
+      store.enabled = false;
+      await scheduler.cancelAll();
+      expect(pending, isEmpty);
+
+      store.enabled = true;
+      await scheduler.reconcile();
+      expect(pending, {2});
+    });
+
+    test('does not get past the global switch when turned on', () async {
+      final backend = healthyBackend();
+      final store = FakeStore(enabled: false, projects: [on]);
+      final scheduler = schedulerWith(backend, store);
+      await scheduler.reconcile();
+      await scheduler.scheduleProject(1);
+      verifyNeverScheduled(backend);
+    });
+
+    test('comes back at its saved time when turned on again', () async {
+      final backend = healthyBackend();
+      final pending = trackPending(backend);
+      final store = FakeStore(
+        projects: [off],
+        times: {1: const ReminderTime(21, 15)},
+      );
+      final scheduler = schedulerWith(backend, store);
+      await scheduler.reconcile();
+      expect(pending, isEmpty);
+
+      store.projectList = [on];
+      await scheduler.reconcile();
+      final call = captureSchedules(backend).single;
+      expect(call.id, 1);
+      expect(call.repeatDaily, isTrue);
+      expect((call.at.hour, call.at.minute), (21, 15));
+    });
+
+    test('does not count toward the 64-notification limit', () async {
+      List<ReminderProject> tenWith({required int remindersOn}) => [
+        for (var id = 1; id <= 10; id++)
+          ReminderProject(id, 'P$id', remindersOn: id > 10 - remindersOn),
+      ];
+      final backend = healthyBackend();
+      final pending = trackPending(backend);
+      final store = FakeStore(
+        projects: tenWith(remindersOn: 4),
+        photoToday: {for (var id = 1; id <= 10; id++) id},
+      );
+      final scheduler = schedulerWith(backend, store, clock: morning)..start();
+
+      await scheduler.reconcile();
+      expect(pending, hasLength(4 * 14));
+
+      // The other two paths that schedule count the same way.
+      await scheduler.scheduleProject(10);
+      expect(pending, hasLength(4 * 14));
+      clearInteractions(backend);
+      store.changes.add(10);
+      await scheduler.status();
+      verifyNeverScheduled(backend);
+
+      // Turning one back on shortens every window to make room.
+      store.projectList = tenWith(remindersOn: 5);
+      await scheduler.reconcile();
+      expect(pending, hasLength(5 * 12));
     });
   });
 

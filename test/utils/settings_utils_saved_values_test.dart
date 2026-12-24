@@ -85,6 +85,11 @@ final _loaders = <_Loader>[
   ),
   // Per project.
   _flag(
+    'project_notifications_enabled',
+    SettingsUtil.loadProjectNotificationSetting,
+    byDefault: true,
+  ),
+  _flag(
     'framerate_is_default',
     SettingsUtil.loadFramerateIsDefault,
     byDefault: true,

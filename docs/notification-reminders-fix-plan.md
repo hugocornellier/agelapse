@@ -346,7 +346,8 @@ iOS drops the notification.
   along with it, and a run whose decision matches the last one applied
   makes no platform calls, so an import costs one small query per run.
 - The window is 14 days, cut to fit iOS's 64 pending notifications if every
-  project skips at once (12 days with 5 projects, 6 with 10).
+  project skips at once (12 days with 5 projects, 6 with 10). Projects whose
+  own reminders are off have nothing pending and do not count.
 - "Taken today" is `ProjectUtils.photoWasTakenToday`: an active photo whose
   capture-local date is today, as on the project page. It now reads only the
   photos within 15 hours of the day (capture offsets run from UTC-12 to
@@ -605,7 +606,8 @@ later = out of scope, noted.
 - **A background job (WorkManager / BGTask) to re-check daily.** Not needed;
   both platforms already repeat reliably, and it adds permissions and
   battery cost. Rejected.
-- **Per-project enable toggle.** Reasonable, separate feature. Later.
+- **Per-project enable toggle.** Reasonable, separate feature. Done since, as
+  `project_notifications_enabled`; the global toggle still wins over it.
 
 ### 3.6 Not verified, and how to close each
 

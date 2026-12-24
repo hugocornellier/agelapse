@@ -188,7 +188,7 @@ void main() {
     testWidgets('notifications turned off', (tester) async {
       await save(tester, 'enable_notifications', 'false');
       await openSheet(tester, phone: true);
-      expect(shown(tester, 'Enable notifications'), isFalse);
+      expect(shown(tester, 'Daily reminders (all projects)'), isFalse);
     });
 
     testWidgets('save to camera roll turned on', (tester) async {
@@ -211,7 +211,14 @@ void main() {
   const switches = [
     ('Save to camera roll', 'save_to_camera_roll', true, 'Camera', true),
     ('Mirror front camera', 'camera_mirror', false, 'Camera', false),
-    ('Enable notifications', 'enable_notifications', true, '', true),
+    ('Daily reminders (all projects)', 'enable_notifications', true, '', true),
+    (
+      'Reminder for this project',
+      'project_notifications_enabled',
+      false,
+      '',
+      true,
+    ),
     (
       'Auto-compile video',
       'auto_compile_video',
