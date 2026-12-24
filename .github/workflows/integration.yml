@@ -42,6 +42,17 @@ jobs:
         with:
           target: linux
 
+      # The first test run builds OpenCV from a source download. Retrying one
+      # small test covers that download without ever retrying the real suite.
+      - name: Prewarm unit test build
+        run: |
+          for attempt in 1 2 3; do
+            flutter test test/utils/test_mode_test.dart && exit 0
+            echo "unit test build attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+
       - name: Run unit tests with coverage
         run: flutter test --coverage
 
@@ -108,6 +119,15 @@ jobs:
             echo "pod install attempt $attempt failed, retrying in $((attempt * 15))s..."
             [ "$attempt" -eq 3 ] && exit 1
             sleep $((attempt * 15))
+          done
+
+      - name: Prewarm macOS build
+        run: |
+          for attempt in 1 2 3; do
+            flutter build macos --debug && exit 0
+            echo "flutter build macos attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
           done
 
       # Aggregator files run all tests in a single build+launch, avoiding
@@ -361,7 +381,13 @@ jobs:
           dest: build/linux/x64/debug
 
       - name: Prewarm Linux build
-        run: flutter build linux --debug
+        run: |
+          for attempt in 1 2 3; do
+            flutter build linux --debug && exit 0
+            echo "flutter build linux attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
 
       # Aggregator files run all tests in a single build+launch.
       - name: Run integration tests
@@ -402,7 +428,14 @@ jobs:
           dest: build/windows/x64
 
       - name: Prewarm Windows build
-        run: flutter build windows --debug
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            flutter build windows --debug && exit 0
+            echo "flutter build windows attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
 
       # Aggregator files run all tests in a single build+launch.
       # Handle known libheif DLL teardown crash on Windows where the

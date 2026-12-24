@@ -127,7 +127,14 @@ jobs:
           dest: build/windows/x64
 
       - name: Build Windows release
-        run: flutter build windows --release --build-name=${{ needs.prepare.outputs.version }} --build-number=${{ needs.prepare.outputs.build_number }}
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            flutter build windows --release --build-name=${{ needs.prepare.outputs.version }} --build-number=${{ needs.prepare.outputs.build_number }} && exit 0
+            echo "flutter build windows attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
 
       - name: Build Inno Setup installer
         run: |
@@ -197,7 +204,13 @@ jobs:
           dest: build/linux/x64/release
 
       - name: Build Linux release
-        run: flutter build linux --release --build-name=${{ needs.prepare.outputs.version }} --build-number=${{ needs.prepare.outputs.build_number }}
+        run: |
+          for attempt in 1 2 3; do
+            flutter build linux --release --build-name=${{ needs.prepare.outputs.version }} --build-number=${{ needs.prepare.outputs.build_number }} && exit 0
+            echo "flutter build linux attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
 
       - name: Install patchelf
         run: sudo apt-get install -y patchelf
