@@ -198,7 +198,13 @@ jobs:
 
       - name: Build iOS release (no codesign)
         if: matrix.flutter-channel == 'stable'
-        run: flutter build ios --release --no-codesign
+        run: |
+          for attempt in 1 2 3; do
+            flutter build ios --release --no-codesign && exit 0
+            echo "flutter build ios attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
 
   build-macos:
     name: Build macOS (${{ matrix.flutter-channel }})
@@ -253,7 +259,13 @@ jobs:
           done
 
       - name: Build macOS (debug)
-        run: flutter build macos --debug
+        run: |
+          for attempt in 1 2 3; do
+            flutter build macos --debug && exit 0
+            echo "flutter build macos attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
 
       - name: Build macOS (release)
         if: matrix.flutter-channel == 'stable'
@@ -263,7 +275,13 @@ jobs:
           FLUTTER_XCODE_CODE_SIGNING_ALLOWED: 'NO'
           FLUTTER_XCODE_CODE_SIGNING_REQUIRED: 'NO'
           FLUTTER_XCODE_CODE_SIGNING_IDENTITY: ''
-        run: flutter build macos --release
+        run: |
+          for attempt in 1 2 3; do
+            flutter build macos --release && exit 0
+            echo "flutter build macos attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
 
       - name: Audit macOS release dependencies
         if: matrix.flutter-channel == 'stable'
@@ -312,11 +330,23 @@ jobs:
           dest: build/linux/x64/debug build/linux/x64/release
 
       - name: Build Linux (debug)
-        run: flutter build linux --debug
+        run: |
+          for attempt in 1 2 3; do
+            flutter build linux --debug && exit 0
+            echo "flutter build linux attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
 
       - name: Build Linux (release)
         if: matrix.flutter-channel == 'stable'
-        run: flutter build linux --release
+        run: |
+          for attempt in 1 2 3; do
+            flutter build linux --release && exit 0
+            echo "flutter build linux attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
 
       - name: Report flutter_assets size
         run: |
@@ -361,11 +391,25 @@ jobs:
           dest: build/windows/x64
 
       - name: Build Windows (debug)
-        run: flutter build windows --debug
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            flutter build windows --debug && exit 0
+            echo "flutter build windows attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
 
       - name: Build Windows (release)
         if: matrix.flutter-channel == 'stable'
-        run: flutter build windows --release
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            flutter build windows --release && exit 0
+            echo "flutter build windows attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
 
       - name: Report flutter_assets size
         shell: bash

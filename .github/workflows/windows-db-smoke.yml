@@ -79,6 +79,16 @@ jobs:
           fi
           echo "confirmed: sqlite3_flutter_libs absent; package:sqlite3 provides the native lib"
 
+      - name: Prewarm Windows build
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            flutter build windows --debug && exit 0
+            echo "flutter build windows attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+
       # A minimal in-memory DB round-trip. The slow part is building the Windows
       # app + native assets; the test itself is instant. The teardown guard
       # mirrors integration.yml (known libheif DLL crash on process exit).
