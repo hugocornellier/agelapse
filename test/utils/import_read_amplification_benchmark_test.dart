@@ -189,5 +189,6 @@ void main() {
     expect(aMed, greaterThan(0));
     expect(bMed, greaterThan(0));
     expect(cMed, greaterThan(0));
-  });
+    // About 66 passes over the file: a busy machine needs over 30 seconds.
+  }, timeout: const Timeout(Duration(minutes: 5)));
 }

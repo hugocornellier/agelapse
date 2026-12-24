@@ -82,6 +82,11 @@ dependency_overrides:
   # See third_party/dartcv4/AGELAPSE_PATCH.md.
   dartcv4:
     path: third_party/dartcv4
+  # Patched to compile with Flutter 3.52 (beta). Back to pub.dev once a release
+  # after 5.0.1 has the fix. See
+  # third_party/extended_image_library/AGELAPSE_PATCH.md.
+  extended_image_library:
+    path: third_party/extended_image_library
   flutter_avif_android:
     path: plugins/flutter_avif_android
   # Vendored only to build against material_ui. Its widgets throw under the
