@@ -47,9 +47,10 @@ class WindowUtils {
     if (window.isMaximized) window.unmaximize();
     if (window.isMinimized) window.restore();
 
+    // Minimum first: a larger one from before would hold back the new size.
+    window.minimumSize = minimumSize.toNative();
     window.setSize(size.toNative(), false);
     window.center();
-    window.minimumSize = minimumSize.toNative();
     window.title = title;
 
     if (show) {

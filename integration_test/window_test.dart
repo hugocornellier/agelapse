@@ -31,7 +31,23 @@ void main() {
       for (var i = 0; i < 100 && !condition(); i++) {
         await tester.pump(const Duration(milliseconds: 50));
       }
-      expect(condition(), isTrue, reason: what);
+      expect(
+        condition(),
+        isTrue,
+        reason: '$what (size now: ${WindowUtils.appWindow?.size.toSize()})',
+      );
+    }
+
+    // On Linux a resize asked for while another one is still going on is lost.
+    Future<void> settle(WidgetTester tester) async {
+      final window = WindowUtils.appWindow!;
+      var last = window.bounds;
+      for (var still = 0, i = 0; still < 10 && i < 100; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+        final now = window.bounds;
+        still = now == last ? still + 1 : 0;
+        last = now;
+      }
     }
 
     testWidgets('launch setup hides the title bar and sets the size', (
@@ -49,7 +65,7 @@ void main() {
       await until(
         tester,
         () => window.size.toSize() == const Size(840, 600),
-        'the window is 840x600, not ${window.size.toSize()}',
+        'the window is 840x600',
       );
       expect(window.title, 'AgeLapse window test');
       expect(window.titleBarStyle, TitleBarStyle.hidden);
@@ -72,8 +88,9 @@ void main() {
       await until(
         tester,
         () => window.size.toSize().width > 840,
-        'the window grew from 840, not ${window.size.toSize()}',
+        'the window grew from 840',
       );
+      await settle(tester);
     });
 
     testWidgets('the maximize button follows the window', skip: !canMaximize, (
@@ -81,12 +98,12 @@ void main() {
     ) async {
       final window = WindowUtils.appWindow!;
       window.setSize(const Size(840, 600).toNative(), false);
-      // On Linux the resize arrives later, and would undo a maximize.
       await until(
         tester,
         () => window.size.toSize() == const Size(840, 600),
-        'the window is 840x600, not ${window.size.toSize()}',
+        'the window is 840x600',
       );
+      await settle(tester);
       await tester.pumpWidget(
         const MaterialApp(home: Scaffold(body: DesktopWindowControls())),
       );
