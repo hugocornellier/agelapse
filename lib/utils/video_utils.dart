@@ -18,6 +18,7 @@ import 'package:path_provider/path_provider.dart';
 import '../utils/platform_utils.dart';
 import '../utils/settings_utils.dart';
 import '../utils/utils.dart';
+import '../utils/colour_profile.dart';
 import '../utils/date_stamp_utils.dart';
 import '../utils/capture_timezone.dart';
 import '../services/custom_font_manager.dart';
@@ -564,14 +565,15 @@ class VideoUtils {
   /// True if [filtersOutput] (the output of `ffmpeg -filters`) lists the
   /// sendcmd filter. Null (the probe failed) means false.
   @visibleForTesting
-  static bool ffmpegFiltersListSendcmd(String? filtersOutput) {
-    if (filtersOutput == null) return false;
-    for (final line in const LineSplitter().convert(filtersOutput)) {
-      final parts = line.trim().split(RegExp(r'\s+'));
-      if (parts.length > 2 && parts[1] == 'sendcmd') return true;
-    }
-    return false;
-  }
+  static bool ffmpegFiltersListSendcmd(String? filtersOutput) =>
+      ffmpegFilterNames(filtersOutput).contains('sendcmd');
+
+  /// The filters in [filtersOutput], the output of `ffmpeg -filters`.
+  @visibleForTesting
+  static Set<String> ffmpegFilterNames(String? filtersOutput) => {
+    for (final line in const LineSplitter().convert(filtersOutput ?? ''))
+      if (line.trim().split(RegExp(r'\s+')) case [_, final name, _, ...]) name,
+  };
 
   /// Start of photo [photoIndex]'s window in the sendcmd intervals, in
   /// microseconds: half an output frame before the photo's first frame
@@ -701,15 +703,14 @@ class VideoUtils {
   static Future<void> Function(DateStampOverlayInfo? overlay, CompileJob job)?
   debugBeforeDesktopEncode;
 
-  /// Whether each ffmpeg executable lists sendcmd, probed once.
-  static final Map<String, bool> _sendcmdSupport = {};
+  /// The filters of each ffmpeg executable, probed once.
+  static final Map<String, Set<String>> _ffmpegFilters = {};
 
-  /// Whether [ffmpegExe] has the sendcmd filter. Runs `ffmpeg -filters` the
-  /// first time; if that fails the date stamp uses the chain, and the probe
-  /// runs again next compile.
-  static Future<bool> _ffmpegHasSendcmd(String ffmpegExe) async {
-    final cached = _sendcmdSupport[ffmpegExe];
-    if (cached != null) return cached;
+  /// Whether [ffmpegExe] has [filter]. Runs `ffmpeg -filters` the first time;
+  /// if that fails the answer is no, and the probe runs again next time.
+  static Future<bool> _ffmpegHas(String ffmpegExe, String filter) async {
+    final cached = _ffmpegFilters[ffmpegExe];
+    if (cached != null) return cached.contains(filter);
     String? output;
     try {
       final proc = await Process.start(ffmpegExe, ['-hide_banner', '-filters']);
@@ -726,12 +727,13 @@ class VideoUtils {
     } catch (e) {
       LogService.instance.log("[VIDEO] ffmpeg filters probe failed: $e");
     }
-    final has = ffmpegFiltersListSendcmd(output);
+    final filters = ffmpegFilterNames(output);
+    final has = filters.contains(filter);
     LogService.instance.log(
       "[VIDEO] ffmpeg filters probe: "
-      "${output == null ? 'failed' : (has ? 'sendcmd found' : 'no sendcmd')}",
+      "${output == null ? 'failed' : '${has ? '' : 'no '}$filter'}",
     );
-    if (output != null) _sendcmdSupport[ffmpegExe] = has;
+    if (output != null) _ffmpegFilters[ffmpegExe] = filters;
     return has;
   }
 
@@ -796,11 +798,88 @@ class VideoUtils {
     _lastProgressUpdate = DateTime.fromMillisecondsSinceEpoch(0);
   }
 
-  /// Turns Display P3 frames into the colours of the video. sRGB frames in the
-  /// same project pass through unchanged: FFmpeg reads the colour space of each
-  /// frame from its `cICP` chunk.
-  static const String _fromDisplayP3 =
+  /// Turns Display P3 frames into the colours of the video with the scaler, for
+  /// an FFmpeg that is not ours and has no `lutrgb`. The scaler looks colours up
+  /// in a coarse table: a pure blue comes out as (0, 58, 243), and dark colours
+  /// are up to 7 off. It leaves sRGB frames alone, as it reads the colour space
+  /// of each frame.
+  static const String _roughFromDisplayP3 =
       'scale=out_primaries=bt709:out_transfer=$_videoTransfer';
+
+  /// Turns Display P3 frames into the colours of the video, with the numbers of
+  /// [convertPixels]: to linear light, through the matrix, and back.
+  ///
+  /// These filters do not read the colour space of a frame, so `enable` turns
+  /// them off for the sRGB frames in between.
+  ///
+  /// 16 bit RGB is 256 times the 8 bit value to the scaler of FFmpeg, which adds
+  /// some noise when it makes one from the other; rounding takes that out. A
+  /// 16 bit photo does use the whole range. The filters cut decimals off, hence
+  /// the halves. In a planar format `lutrgb` stops at 65280.
+  static String _fromDisplayP3(VideoFrames frames, int fps) {
+    String curves(String curve, String enable) =>
+        "lutrgb=r='$curve':g='$curve':b='$curve'$enable";
+    String toLinear(String x) =>
+        '65535*if(lte($x,0.04045),$x/12.92,pow(($x+0.055)/1.055,2.4))+0.5';
+    const fromLinear =
+        '65280*if(lte(val/65535,0.0031308),val/65535*12.92,'
+        '1.055*pow(val/65535,1/2.4)-0.055)+0.5';
+
+    final kinds = frames.kinds.isEmpty
+        ? [(displayP3: true, highBitDepth: frames.highBitDepth)]
+        : frames.kinds;
+    String? enable(bool Function(FrameKind kind) test) =>
+        _enableFor([for (final kind in kinds) test(kind)], fps);
+    final all = enable((k) => k.displayP3)!;
+    final from8 = enable((k) => k.displayP3 && !k.highBitDepth);
+    final from16 = enable((k) => k.displayP3 && k.highBitDepth);
+
+    const names = ['r', 'g', 'b'];
+    final matrix = [
+      for (var i = 0; i < 9; i++)
+        '${names[i ~/ 3]}${names[i % 3]}='
+            '${displayP3ToSrgb[i].toStringAsFixed(9)}',
+    ].join(':');
+    return [
+      'format=${frames.hasAlpha ? 'rgba64' : 'rgb48'}',
+      if (from8 != null) curves(toLinear('(round(val/256)/255)'), from8),
+      if (from16 != null) curves(toLinear('(val/65535)'), from16),
+      'colorchannelmixer=$matrix$all',
+      curves(fromLinear, all),
+      // Back in 8 bit, transparency would otherwise be one more in its upper
+      // half.
+      if (frames.hasAlpha && !frames.highBitDepth)
+        "lutrgb=a='256*round(val/257)'",
+      // Only says that the frames are sRGB now; the pixels stay.
+      'scale=in_primaries=bt709:in_transfer=$_videoTransfer:'
+          'out_primaries=bt709:out_transfer=$_videoTransfer',
+    ].join(',');
+  }
+
+  /// The `enable` option that turns a filter on for the photos where [on] is
+  /// true: nothing if that is all of them, and null if it is none.
+  ///
+  /// The expression halves the video at each step, so FFmpeg takes a dozen steps
+  /// to find a photo among thousands of changes, and stays far from the 100
+  /// levels it allows.
+  static String? _enableFor(List<bool> on, int fps) {
+    if (!on.contains(true)) return null;
+    final changes = [
+      for (var i = 1; i < on.length; i++)
+        if (on[i] != on[i - 1]) i,
+    ];
+    if (changes.isEmpty) return '';
+    String find(int from, int to) {
+      if (from == to) return on[from == 0 ? 0 : changes[from - 1]] ? '1' : '0';
+      final middle = (from + to) ~/ 2;
+      final time = _sendcmdSeconds(
+        dateStampBoundaryMicros(changes[middle], fps),
+      );
+      return 'if(lt(t,$time),${find(from, middle)},${find(middle + 1, to)})';
+    }
+
+    return ":enable='${find(0, changes.length)}'";
+  }
 
   /// Input options for the frames, before their `-i`.
   ///
@@ -835,15 +914,25 @@ class VideoUtils {
   /// delete the old ones. One that has not is only fitted to it as a safeguard,
   /// and not by every FFmpeg: 7.1 and 8.0 can lose photos then.
   ///
-  /// [_fromDisplayP3] is a scaler of its own, which has nothing to do for an
-  /// sRGB frame. One scaler for all of it would make its Display P3 table again,
-  /// about a second of work, whenever the frame format changes.
+  /// Without [hasLutrgb], [_roughFromDisplayP3] is a scaler of its own, which
+  /// has nothing to do for an sRGB frame. One scaler for all of it would make its
+  /// Display P3 table again, about a second of work, whenever the frame format
+  /// changes.
   @visibleForTesting
-  static String oneFrameFormat(VideoFrames frames, int width, int height) {
+  static String oneFrameFormat(
+    VideoFrames frames,
+    int width,
+    int height,
+    int fps, {
+    required bool hasLutrgb,
+  }) {
     final format = 'format=${frames.pixelFormat}';
     final alike = 'scale=$width:$height,$format';
     if (!frames.hasDisplayP3) return alike;
-    return '$alike,$_fromDisplayP3,$format';
+    final convert = hasLutrgb
+        ? _fromDisplayP3(frames, fps)
+        : _roughFromDisplayP3;
+    return '$alike,$convert,$format';
   }
 
   /// Frames keep the sRGB curve of the photos all the way into the video.
@@ -861,10 +950,11 @@ class VideoUtils {
 
   /// Builds the FFmpeg filter_complex string from overlay components.
   ///
-  /// The frames are input [framesInput], and [frames] says what they are; the
-  /// first step makes them all alike. Overlays work on RGB, and the last step
-  /// converts to [pixelFormat] with the BT.709 matrix the video is tagged with.
-  /// Older versions of FFmpeg use BT.601 when they are not told.
+  /// The frames are input [framesInput], [fps] a second, and [frames] says what
+  /// they are; the first step makes them all alike. [hasLutrgb] is whether the
+  /// FFmpeg has that filter, as the bundled builds do. Overlays work on RGB, and
+  /// the last step converts to [pixelFormat] with the BT.709 matrix the video is
+  /// tagged with. Older versions of FFmpeg use BT.601 when they are not told.
   ///
   /// [systemFfmpeg] is whether the graph is for the FFmpeg installed on the
   /// system, as on Linux. That one has every filter, but may be too old for
@@ -883,13 +973,15 @@ class VideoUtils {
     required VideoFrames frames,
     required int videoWidth,
     required int videoHeight,
+    required int fps,
+    bool hasLutrgb = true,
     int framesInput = 0,
     bool? systemFfmpeg,
   }) {
     final String input = '[$framesInput:v]';
     String label = '[photo]';
     final List<String> steps = [
-      '$input${oneFrameFormat(frames, videoWidth, videoHeight)}$label',
+      '$input${oneFrameFormat(frames, videoWidth, videoHeight, fps, hasLutrgb: hasLutrgb)}$label',
     ];
 
     if (colorOverlayFilter != null && colorOverlayFilter.isNotEmpty) {
@@ -1713,7 +1805,7 @@ class VideoUtils {
                 videoInputLabel: needsBackgroundComposite ? 'base' : '0:v',
                 inputIndexOffset: idxOffset,
                 sendcmdAvailable: sendcmd
-                    ? () => _ffmpegHasSendcmd(ffmpegExe)
+                    ? () => _ffmpegHas(ffmpegExe, 'sendcmd')
                     : null,
               );
           dateStampOverlay = await dateStamp(sendcmd: true);
@@ -1742,11 +1834,10 @@ class VideoUtils {
               job: job,
               ffmpegExe: ffmpegExe,
               isMacOS: Platform.isMacOS,
-              framesDir: framesDir,
+              framePaths: framePaths,
               outputPath: privateOutputPath!,
               fps: framerate,
               projectId: projectId,
-              orientation: projectOrientation,
               onLog: (line) => LogService.instance.log("[FFMPEG] $line"),
               onProgress: setCurrentFrame,
               dateStampOverlay: overlay,
@@ -1928,17 +2019,13 @@ class VideoUtils {
         frames: frames,
         videoWidth: videoWidth,
         videoHeight: videoHeight,
+        fps: framerate,
       );
       LogService.instance.log(
         "[VIDEO] Filter chain length: ${filterResult.filterComplex.length}",
       );
 
-      final String listPath = await _buildConcatListFromDir(
-        framesDir,
-        framerate,
-        projectId: projectId,
-        orientation: projectOrientation,
-      );
+      final String listPath = await _writeConcatList(framePaths, framerate);
       LogService.instance.log("[VIDEO] Concat list: $listPath");
 
       final String rateControl;
@@ -2723,33 +2810,13 @@ class VideoUtils {
     return valid;
   }
 
-  static Future<String> _buildConcatListFromDir(
-    String framesDir,
-    int fps, {
-    required int projectId,
-    required String orientation,
-  }) async {
+  /// Writes the list of [files], the frames of the video, that FFmpeg reads.
+  static Future<String> _writeConcatList(List<String> files, int fps) async {
     if (fps <= 0) {
       throw ArgumentError('fps must be positive, got $fps');
     }
     LogService.instance.log(
-      "[VIDEO] Building concat list from directory: $framesDir",
-    );
-    final dir = Directory(framesDir);
-    if (!await dir.exists()) {
-      LogService.instance.log(
-        "[VIDEO] ERROR: Image directory does not exist: $framesDir",
-      );
-      throw FileSystemException('image directory not found', framesDir);
-    }
-    final files = (await _framesByPhoto(
-      framesDir,
-      projectId,
-      orientation,
-    )).valid;
-    files.sort(GalleryUtils.compareByNumericBasename);
-    LogService.instance.log(
-      "[VIDEO] Found ${files.length} PNG files for concat list",
+      "[VIDEO] Building concat list of ${files.length} PNG files",
     );
 
     // Log sample files for debugging
@@ -2764,13 +2831,6 @@ class VideoUtils {
       LogService.instance.log(
         "[VIDEO] Concat frame $i: ${path.basename(files[i])}",
       );
-    }
-
-    if (files.isEmpty) {
-      LogService.instance.log(
-        "[VIDEO] ERROR: No .png files found in $framesDir",
-      );
-      throw StateError('no .png files found in $framesDir');
     }
 
     final tmpPath = path.join(
@@ -2820,11 +2880,10 @@ class VideoUtils {
     required CompileJob job,
     required String ffmpegExe,
     required bool isMacOS,
-    required String framesDir,
+    required List<String> framePaths,
     required String outputPath,
     required int fps,
     required int projectId,
-    required String orientation,
     void Function(String line)? onLog,
     void Function(int frameIndex)? onProgress,
     DateStampOverlayInfo? dateStampOverlay,
@@ -2843,7 +2902,6 @@ class VideoUtils {
     LogService.instance.log(
       "[VIDEO] _encodeDesktop started (${isMacOS ? 'macOS' : 'Windows/Linux'})",
     );
-    LogService.instance.log("[VIDEO] framesDir: $framesDir");
     LogService.instance.log("[VIDEO] outputPath: $outputPath");
     LogService.instance.log("[VIDEO] fps: $fps");
     if (dateStampOverlay != null) {
@@ -2853,12 +2911,7 @@ class VideoUtils {
     LogService.instance.log("[VIDEO] Resolved ffmpeg executable: $ffmpegExe");
 
     await _ensureOutDir(outputPath);
-    final listPath = await _buildConcatListFromDir(
-      framesDir,
-      fps,
-      projectId: projectId,
-      orientation: orientation,
-    );
+    final listPath = await _writeConcatList(framePaths, fps);
 
     // Get resolution setting
     final resolution = await SettingsUtil.loadVideoResolution(
@@ -2946,6 +2999,9 @@ class VideoUtils {
       frames: frames,
       videoWidth: videoWidth,
       videoHeight: videoHeight,
+      fps: fps,
+      // On Windows any FFmpeg on the PATH stands in if ours cannot be used.
+      hasLutrgb: !frames.hasDisplayP3 || await _ffmpegHas(ffmpegExe, 'lutrgb'),
     );
     // The graph goes to ffmpeg in a file: with a date stamp it can be far
     // longer than the OS allows on a command line. Deleted with the concat

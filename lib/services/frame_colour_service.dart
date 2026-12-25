@@ -18,6 +18,9 @@ typedef _Frame = ({
   ({bool hasAlpha, bool highBitDepth})? format,
 });
 
+/// What a frame of a video is, as far as its colours have to be converted.
+typedef FrameKind = ({bool displayP3, bool highBitDepth});
+
 /// What the frames of one video are, all taken together.
 ///
 /// They need not be alike. A RAW or 10 bit photo makes a 16 bit frame next to
@@ -27,6 +30,7 @@ class VideoFrames {
     this.hasDisplayP3 = false,
     this.hasAlpha = false,
     this.highBitDepth = false,
+    this.kinds = const [],
   });
 
   /// Whether any frame is in Display P3.
@@ -37,6 +41,9 @@ class VideoFrames {
 
   /// Whether any frame has more than 8 bits per channel.
   final bool highBitDepth;
+
+  /// Every frame, in the order of the video. Empty if they are all alike.
+  final List<FrameKind> kinds;
 
   /// The FFmpeg pixel format that holds every frame without loss. The app
   /// writes no frames with a palette, whose transparency would not show here.
@@ -204,6 +211,14 @@ class FrameColourService {
       hasDisplayP3: hasDisplayP3,
       hasAlpha: frames.values.any((f) => f.format?.hasAlpha ?? false),
       highBitDepth: frames.values.any((f) => f.format?.highBitDepth ?? false),
+      kinds: [
+        if (hasDisplayP3)
+          for (final path in paths)
+            (
+              displayP3: frames[path]!.colour == FrameColour.displayP3,
+              highBitDepth: frames[path]!.format?.highBitDepth ?? false,
+            ),
+      ],
     );
     if (p3.isEmpty) return found(hasDisplayP3: false);
 

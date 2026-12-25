@@ -10,9 +10,28 @@ void main() {
       const finish =
           'scale=out_color_matrix=bt709:out_range=tv:'
           'out_primaries=bt709:out_transfer=iec61966-2-1,format=yuv420p[vout]';
+      String curves(String curve, [String enable = '']) =>
+          "lutrgb=r='$curve':g='$curve':b='$curve'$enable";
+      const from8 =
+          '65535*if(lte((round(val/256)/255),0.04045),'
+          '(round(val/256)/255)/12.92,'
+          'pow(((round(val/256)/255)+0.055)/1.055,2.4))+0.5';
+      const from16 =
+          '65535*if(lte((val/65535),0.04045),(val/65535)/12.92,'
+          'pow(((val/65535)+0.055)/1.055,2.4))+0.5';
+      const matrix =
+          'colorchannelmixer=rr=1.225129759:rg=-0.225144147:rb=0.000014388:'
+          'gr=-0.042022194:gg=1.041988887:gb=0.000033308:'
+          'br=-0.019635871:bg=-0.078653268:bb=1.098289138';
+      const toSrgb =
+          '65280*if(lte(val/65535,0.0031308),val/65535*12.92,'
+          '1.055*pow(val/65535,1/2.4)-0.055)+0.5';
+      const nowSrgb =
+          'scale=in_primaries=bt709:in_transfer=iec61966-2-1:'
+          'out_primaries=bt709:out_transfer=iec61966-2-1';
+      const sameAlpha = "lutrgb=a='256*round(val/257)'";
       String fromP3(String format) =>
-          'scale=1920:1080,format=$format,'
-          'scale=out_primaries=bt709:out_transfer=iec61966-2-1,format=$format';
+          'scale=1920:1080,format=$format,${{'rgb24': 'format=rgb48,${curves(from8)},$matrix,${curves(toSrgb)}', 'rgba': 'format=rgba64,${curves(from8)},$matrix,${curves(toSrgb)},$sameAlpha', 'rgb48': 'format=rgb48,${curves(from16)},$matrix,${curves(toSrgb)}', 'rgba64': 'format=rgba64,${curves(from16)},$matrix,${curves(toSrgb)}'}[format]},$nowSrgb,format=$format';
       const p3 = VideoFrames(hasDisplayP3: true);
       const first = '[0:v]scale=1920:1080,format=rgb24[photo]';
       const solid = '[0:v][1:v]overlay=shortest=1:format=gbrp[base]';
@@ -36,6 +55,8 @@ void main() {
         int framesInput = 0,
         VideoFrames frames = const VideoFrames(),
         bool systemFfmpeg = false,
+        int fps = 10,
+        bool hasLutrgb = true,
       }) {
         final result = VideoUtils.buildFilterChain(
           colorOverlayFilter: background,
@@ -47,6 +68,8 @@ void main() {
           frames: frames,
           videoWidth: 1920,
           videoHeight: 1080,
+          fps: fps,
+          hasLutrgb: hasLutrgb,
           systemFfmpeg: systemFfmpeg,
         );
         expect(result.mapLabel, '[vout]');
@@ -84,7 +107,7 @@ void main() {
               dateStamp: stamp('base'),
               mark: watermark,
               markInput: 2,
-            ).split(RegExp(r'[;,](?=[\[a-z])')))
+            ).replaceAll(RegExp("'[^']*'"), '').split(RegExp('[;,]')))
               RegExp(r'^(?:\[[^\]]*\])*([a-z]+)').firstMatch(step)!.group(1)!,
         };
         expect(used, containsAll(['scale', 'format', 'overlay', 'gblur']));
@@ -142,6 +165,97 @@ void main() {
             '[0:v]${fromP3(value)}[photo];[photo]$finish',
           );
         }
+      });
+
+      test('converts only the Display P3 frames among others', () {
+        const srgb = (displayP3: false, highBitDepth: false);
+        const p3 = (displayP3: true, highBitDepth: false);
+        const deep = (displayP3: true, highBitDepth: true);
+        String between(List<FrameKind> kinds, {bool highBitDepth = false}) =>
+            chain(
+              frames: VideoFrames(
+                hasDisplayP3: true,
+                highBitDepth: highBitDepth,
+                kinds: kinds,
+              ),
+            );
+
+        // Photo 1 is at 0.1 s.
+        const second = ":enable='if(lt(t,0.050000),0,1)'";
+        expect(
+          between([srgb, p3, p3]),
+          '[0:v]scale=1920:1080,format=rgb24,format=rgb48,'
+          '${curves(from8, second)},$matrix$second,${curves(toSrgb, second)},'
+          '$nowSrgb,format=rgb24[photo];[photo]$finish',
+        );
+        expect(
+          between([p3, deep, srgb], highBitDepth: true),
+          '[0:v]scale=1920:1080,format=rgb48,format=rgb48,'
+          "${curves(from8, ":enable='if(lt(t,0.050000),1,0)'")},"
+          "${curves(from16, ":enable='if(lt(t,0.150000),if(lt(t,0.050000),0,1),0)'")},"
+          "$matrix:enable='if(lt(t,0.150000),1,0)',"
+          "${curves(toSrgb, ":enable='if(lt(t,0.150000),1,0)'")},"
+          '$nowSrgb,format=rgb48[photo];[photo]$finish',
+        );
+        expect(
+          between([p3, p3]),
+          '[0:v]${fromP3('rgb24')}[photo];[photo]$finish',
+        );
+      });
+
+      // FFmpeg reads an expression of up to 100 levels.
+      test('finds each photo of a long video in a few steps', () {
+        final kinds = [
+          for (var i = 0; i < 10000; i++)
+            (displayP3: i % 3 == 1, highBitDepth: false),
+        ];
+        final filter = chain(
+          fps: 30,
+          frames: VideoFrames(hasDisplayP3: true, kinds: kinds),
+        );
+        final all = RegExp(r":enable='([^']*)'").allMatches(filter);
+        expect(all, hasLength(3));
+        final expression = all.first.group(1)!;
+        expect(all.map((m) => m.group(1)).toSet(), {expression});
+
+        // if(lt(t,TIME),BEFORE,AFTER) or a number.
+        (bool, int) valueAt(double t) {
+          var at = 0, steps = 0;
+          while (expression.startsWith('if(lt(t,', at)) {
+            steps++;
+            final end = expression.indexOf(')', at);
+            final before = end + 2;
+            if (t < double.parse(expression.substring(at + 8, end))) {
+              at = before;
+              continue;
+            }
+            var open = 0;
+            at = before;
+            while (open > 0 || expression[at] != ',') {
+              if (expression[at] == '(') open++;
+              if (expression[at] == ')') open--;
+              at++;
+            }
+            at++;
+          }
+          return (expression[at] == '1', steps);
+        }
+
+        for (final (i, kind) in kinds.indexed) {
+          final (on, steps) = valueAt(i / 30);
+          expect(on, kind.displayP3, reason: 'photo $i');
+          expect(steps, lessThan(20));
+        }
+      });
+
+      test('converts Display P3 with the scaler if there is no lutrgb', () {
+        expect(
+          chain(frames: p3, hasLutrgb: false),
+          '[0:v]scale=1920:1080,format=rgb24,'
+          'scale=out_primaries=bt709:out_transfer=iec61966-2-1,format=rgb24'
+          '[photo];[photo]$finish',
+        );
+        expect(chain(hasLutrgb: false), '$first;[photo]$finish');
       });
 
       test('starts with the frames, not the background colour before them', () {

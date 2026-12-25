@@ -248,6 +248,13 @@ List<double> _between(ColourProfile from, ColourProfile to) {
   return m;
 }
 
+/// Linear Display P3 to linear sRGB, by rows. The video command converts with
+/// these numbers too.
+final List<double> displayP3ToSrgb = _between(
+  ColourProfile.displayP3,
+  ColourProfile.srgb,
+);
+
 /// The sRGB colour [bgr] (0 to 255) as numbers in [profile], 0 to 1.
 List<double> backgroundInProfile(List<int> bgr, ColourProfile profile) {
   if (profile.isSrgb) return [for (final v in bgr) v / 255];

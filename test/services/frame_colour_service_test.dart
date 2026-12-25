@@ -50,6 +50,7 @@ void main() {
       final frames = await prepare([frame(), frame(), frame(colour: null)]);
       expect(frames.pixelFormat, 'rgb24');
       expect(frames.hasDisplayP3, isFalse);
+      expect(frames.kinds, isEmpty);
     });
 
     test('have the depth and transparency of any of them', () async {
@@ -86,6 +87,11 @@ void main() {
       ]);
       expect(frames.hasDisplayP3, isTrue);
       expect(frames.pixelFormat, 'rgb48');
+      expect(frames.kinds, [
+        (displayP3: false, highBitDepth: false),
+        (displayP3: true, highBitDepth: true),
+        (displayP3: false, highBitDepth: false),
+      ]);
       final unmarked = p.join(dir.path, '2.png');
       expect(await readFileFrameColour(unmarked), FrameColour.srgb);
     }, skip: Platform.isLinux ? 'frames there are sRGB' : false);
