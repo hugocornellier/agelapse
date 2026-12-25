@@ -3,14 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
-
 import '../models/video_background.dart';
 import '../models/video_codec.dart';
 import '../services/ffmpeg_process_manager.dart';
 import '../services/frame_colour_service.dart';
 import '../services/log_service.dart';
 import '../services/video_compile_coordinator.dart';
-
 import 'package:ffmpeg_kit_flutter_new/log.dart' as kitlog;
 
 import 'package:flutter/services.dart' show rootBundle;
@@ -826,13 +824,16 @@ class VideoUtils {
   ///
   /// It also turns Display P3 frames into the colours of the video. sRGB frames
   /// in the same project keep theirs: FFmpeg reads the colour space of each
-  /// frame from its `cICP` chunk.
+  /// frame from its `cICP` chunk. That is a scaler of its own, which has nothing
+  /// to do for an sRGB frame. One scaler for all of it would make its Display P3
+  /// table again, about a second of work, whenever the frame format changes.
   @visibleForTesting
   static String oneFrameFormat(VideoFrames frames, int width, int height) {
-    final colours = frames.hasDisplayP3
-        ? ':out_primaries=bt709:out_transfer=$_videoTransfer'
-        : '';
-    return 'scale=$width:$height$colours,format=${frames.pixelFormat}';
+    final format = 'format=${frames.pixelFormat}';
+    final alike = 'scale=$width:$height,$format';
+    if (!frames.hasDisplayP3) return alike;
+    return '$alike,'
+        'scale=out_primaries=bt709:out_transfer=$_videoTransfer,$format';
   }
 
   /// Frames keep the sRGB curve of the photos all the way into the video.

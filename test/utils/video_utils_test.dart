@@ -10,8 +10,9 @@ void main() {
       const finish =
           'scale=out_color_matrix=bt709:out_range=tv:'
           'out_primaries=bt709:out_transfer=iec61966-2-1,format=yuv420p[vout]';
-      const fromP3 =
-          'scale=1920:1080:out_primaries=bt709:out_transfer=iec61966-2-1';
+      String fromP3(String format) =>
+          'scale=1920:1080,format=$format,'
+          'scale=out_primaries=bt709:out_transfer=iec61966-2-1,format=$format';
       const p3 = VideoFrames(hasDisplayP3: true);
       const first = '[0:v]scale=1920:1080,format=rgb24[photo]';
       const solid = '[0:v][1:v]overlay=shortest=1:format=gbrp[base]';
@@ -127,7 +128,7 @@ void main() {
                 highBitDepth: highBitDepth,
               ),
             ),
-            '[0:v]$fromP3,format=$value[photo];[photo]$finish',
+            '[0:v]${fromP3(value)}[photo];[photo]$finish',
           );
         }
       });
@@ -139,7 +140,7 @@ void main() {
         );
         expect(
           chain(background: solid, framesInput: 1, frames: p3),
-          '[1:v]$fromP3,format=rgb24[photo];$solidStep;[base]$finish',
+          '[1:v]${fromP3('rgb24')}[photo];$solidStep;[base]$finish',
         );
         expect(chain(background: blur), '$first;$blurStep;[base]$finish');
       });
