@@ -361,6 +361,23 @@ void main() {
       expect((await readFileColourProfile(plain)).isSrgb, isTrue);
     });
 
+    test('does not unpack more of a PNG than a profile can be', () {
+      Uint8List png(int length) {
+        final icc = Uint8List(length)..setAll(0, displayP3Icc);
+        final image = img.Image(width: 4, height: 4)
+          ..iccProfile = img.IccProfile(
+            'x',
+            img.IccProfileCompression.none,
+            icc,
+          );
+        return img.encodePng(image);
+      }
+
+      expect(readColourProfile(png(1 << 22)).isDisplayP3, isTrue);
+      expect(readColourProfile(png(1 + (1 << 22))).isSrgb, isTrue);
+      expect(hasColourProfile(png(1 + (1 << 22))), isFalse);
+    });
+
     test('takes damaged images as sRGB', () {
       final jpeg = _load('$_fixtures/sample_cats/day4.jpg');
       final heic = _load('$_fixtures/sample-heic.HEIC');
@@ -391,6 +408,20 @@ void main() {
             ..setAll(start, [0, 0, 0, 1])
             ..setAll(start + 8, size);
           expect(readColourProfile(broken).isSrgb, isTrue, reason: '$size');
+        }
+      }
+      // One that ends inside its own size.
+      for (final type in ['pitm', 'ipma', 'colr']) {
+        final start = String.fromCharCodes(avif).indexOf(type) - 4;
+        for (var size = 0; size < 16; size++) {
+          final broken = Uint8List.fromList(avif)
+            ..setAll(start, [0, 0, 0, 1])
+            ..setAll(start + 8, [0, 0, 0, 0, 0, 0, 0, size]);
+          expect(
+            () => readColourProfile(broken),
+            returnsNormally,
+            reason: '$type $size',
+          );
         }
       }
 

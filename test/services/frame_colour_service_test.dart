@@ -9,6 +9,7 @@ import 'package:agelapse/services/stabilization_state.dart';
 import 'package:agelapse/services/video_compile_coordinator.dart';
 import 'package:agelapse/utils/colour_profile.dart';
 import 'package:agelapse/utils/dir_utils.dart';
+import 'package:agelapse/utils/stabilizer_utils/stabilizer_utils.dart';
 import 'package:agelapse/utils/test_mode.dart' as test_config;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
@@ -231,25 +232,64 @@ void main() {
       '1000.jpg',
     );
     await File(rawThumbnail).parent.create(recursive: true);
+    // Also when all frames are repaired already.
+    await DB.instance.setSettingByTitle(
+      FrameColourService.repairedSetting,
+      'true',
+      projectId.toString(),
+    );
     final now = DateTime.now().microsecondsSinceEpoch;
-    // The second time all frames are repaired already.
-    for (var i = 0; i < 2; i++) {
-      for (final path in [
-        frame(1000).path,
-        thumbnail(1000).path,
-        rawThumbnail,
-      ]) {
-        final leftover = File('$path.1700000000000000.tmp')
-          ..writeAsBytesSync([1]);
-        // Someone may still be writing this one.
-        final recent = File('$path.$now.tmp')..writeAsBytesSync([1]);
-        await service.repairProject(projectId, isCancelled: () => false);
-        expect(leftover.existsSync(), isFalse, reason: path);
-        expect(recent.existsSync(), isTrue, reason: path);
-      }
+    final paths = [frame(1000).path, thumbnail(1000).path, rawThumbnail];
+    for (final path in paths) {
+      File('$path.1700000000000000.tmp').writeAsBytesSync([1]);
+      // Someone may still be writing this one.
+      File('$path.$now.tmp').writeAsBytesSync([1]);
     }
-    expect(await isRepaired(1000), isTrue);
+    await repair();
+    for (final path in paths) {
+      final leftover = File('$path.1700000000000000.tmp');
+      expect(leftover.existsSync(), isFalse, reason: path);
+      expect(File('$path.$now.tmp').existsSync(), isTrue, reason: path);
+      // Once is enough: it lists every file of the project.
+      leftover.writeAsBytesSync([1]);
+    }
+    await repair();
+    for (final path in paths) {
+      final leftover = File('$path.1700000000000000.tmp');
+      expect(leftover.existsSync(), isTrue, reason: path);
+    }
   });
+
+  // Who has the old file open still sees all of it: it was not written into.
+  test('frames and thumbnails are replaced whole', () async {
+    await addPhotos(1);
+    final path = frame(1000).path;
+    final jpg = p.setExtension(path, '.jpg');
+    File(jpg).writeAsBytesSync(oldThumbnail);
+    final bytes = img.encodePng(img.Image(width: 80, height: 60));
+    for (final (file, write) in <(String, Future<Object?> Function())>[
+      (path, () => FaceStabilizer.saveBytesToPngFileInIsolate(bytes, path)),
+      (
+        thumbnail(1000).path,
+        () => FaceStabilizer(
+          projectId,
+          () {},
+        ).createStabThumbnail(path, imageBytes: bytes),
+      ),
+      (jpg, () => StabUtils.writeImagesBytesToJpgFile(bytes, jpg)),
+    ]) {
+      final before = File(file).readAsBytesSync();
+      final reader = File(file).openSync();
+      await write();
+      expect(reader.readSync(1 << 20), before, reason: file);
+      reader.closeSync();
+      expect(img.decodeImage(File(file).readAsBytesSync())!.width, isNot(8));
+    }
+    expect(
+      Directory(framesDir).listSync().map((e) => p.basename(e.path)),
+      unorderedEquals(['1000.png', '1000.jpg', 'thumbnails']),
+    );
+  }, skip: Platform.isWindows ? 'It has to write into an open file' : false);
 
   group('when the disk is full', () {
     Future<T> withFullThumbnail<T>(Future<T> Function() body) {

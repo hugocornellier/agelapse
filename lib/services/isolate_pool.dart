@@ -290,7 +290,11 @@ class IsolatePool {
         );
         mat.dispose();
         if (success) {
-          await replaceFile(filePath, carryColourProfile(bytes, jpgBytes));
+          await replaceFile(
+            filePath,
+            carryColourProfile(bytes, jpgBytes),
+            mayOverwrite: true,
+          );
           return 'File written successfully';
         }
         return 'Failed to encode JPG';

@@ -1128,7 +1128,11 @@ class StabUtils {
             );
             mat.dispose();
             if (success) {
-              await replaceFile(filePath!, carryColourProfile(bytes, jpgBytes));
+              await replaceFile(
+                filePath!,
+                carryColourProfile(bytes, jpgBytes),
+                mayOverwrite: true,
+              );
               sendPort.send('File written successfully');
             } else {
               sendPort.send('Failed to encode JPG');

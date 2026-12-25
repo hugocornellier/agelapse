@@ -1,3 +1,4 @@
+import 'dart:convert' show ByteConversionSink;
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -486,16 +487,36 @@ Uint8List? _pngIcc(Uint8List b) {
       final chunk = _slice(b, at + 8, at + 8 + length);
       final nameEnd = chunk.indexOf(0);
       if (nameEnd < 0 || nameEnd + 2 > chunk.length) return null;
+      final profile = _UnpackedProfile();
       try {
-        return Uint8List.fromList(
-          zlib.decode(Uint8List.sublistView(chunk, nameEnd + 2)),
-        );
+        zlib.decoder.startChunkedConversion(profile)
+          ..add(Uint8List.sublistView(chunk, nameEnd + 2))
+          ..close();
       } on FormatException {
         return null;
       }
+      return profile.bytes.takeBytes();
     }
     at += length + 12;
   }
+}
+
+/// Stops at a size that no profile has: a small file can unpack to gigabytes.
+class _UnpackedProfile extends ByteConversionSink {
+  static const _maxLength = 1 << 22;
+
+  final bytes = BytesBuilder(copy: false);
+
+  @override
+  void add(List<int> chunk) {
+    if (bytes.length + chunk.length > _maxLength) {
+      throw const FormatException('Not a colour profile');
+    }
+    bytes.add(chunk);
+  }
+
+  @override
+  void close() {}
 }
 
 const _iccMarker = 'ICC_PROFILE\u0000';
@@ -562,7 +583,7 @@ ColourProfile _heifProfile(Uint8List b) {
       } else if (size == 0) {
         size = end - at;
       }
-      if (size < 8) return;
+      if (size < body - at) return;
       // Before it is added to anything: it can be close to 2^63.
       if (size > b.length - at) throw _Truncated();
       yield (_ascii(b, at + 4, 4), body, at + size);

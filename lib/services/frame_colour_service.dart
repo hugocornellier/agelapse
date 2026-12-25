@@ -80,6 +80,9 @@ class FrameColourService {
       .subtract(const Duration(hours: 1))
       .microsecondsSinceEpoch;
 
+  /// The projects whose unfinished files were removed since the app started.
+  final Set<int> _cleaned = {};
+
   final Map<int, Future<bool>> _repairs = {};
 
   /// Repairs the existing frames of [projectId], once per photo. Stops early
@@ -117,14 +120,16 @@ class FrameColourService {
     var isDiskFull = false;
     try {
       final stabilizedDir = await DirUtils.getStabilizedDirPath(projectId);
-      for (final dir in [
-        await DirUtils.getThumbnailDirPath(projectId),
-        for (final orientation in _orientations) ...[
-          path.join(stabilizedDir, orientation),
-          path.join(stabilizedDir, orientation, DirUtils.thumbnailDirname),
-        ],
-      ]) {
-        await deleteUnfinishedFrames(dir, _leftoverTime);
+      if (_cleaned.add(projectId)) {
+        for (final dir in [
+          await DirUtils.getThumbnailDirPath(projectId),
+          for (final orientation in _orientations) ...[
+            path.join(stabilizedDir, orientation),
+            path.join(stabilizedDir, orientation, DirUtils.thumbnailDirname),
+          ],
+        ]) {
+          await deleteUnfinishedFrames(dir, _leftoverTime);
+        }
       }
 
       final done = await DB.instance.getSettingValueByTitle(

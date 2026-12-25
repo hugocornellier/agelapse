@@ -594,6 +594,9 @@ class MainNavigationState extends State<MainNavigation>
     }
     if (!mounted) return;
 
+    // There may be room again.
+    if (_userRanOutOfSpace) setState(() => _userRanOutOfSpace = false);
+
     // Delegate to service; progress comes via stream subscription
     await StabilizationService.instance.startStabilization(
       widget.projectId,
