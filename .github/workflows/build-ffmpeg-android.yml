@@ -278,6 +278,7 @@ jobs:
               --enable-filter=color \
               --enable-filter=drawtext \
               --enable-filter=sendcmd \
+              --enable-filter=lutrgb \
               --enable-libx264 \
               --enable-libvpx \
               --enable-libfreetype \
