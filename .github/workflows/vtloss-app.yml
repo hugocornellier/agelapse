@@ -1,0 +1,247 @@
+name: vtloss app
+# Only a change of this file starts it; the jobs take the branch as it is when they get a runner.
+on:
+  push:
+    branches: ['ci/vtloss-app']
+    paths: ['.github/workflows/vtloss-app.yml']
+jobs:
+  linux:
+    name: Format, analyze, unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      # Unit tests build window_manager's native library, which needs GTK.
+      - name: Install Linux dependencies
+        timeout-minutes: 30
+        uses: ./.github/actions/install-linux-deps
+        with:
+          packages: libgtk-3-dev
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.4
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Verify formatting
+        run: |
+          bash tool/check_format.sh || { dart format . > /dev/null; git diff; exit 1; }
+
+      - name: Analyze
+        if: ${{ !cancelled() }}
+        run: flutter analyze --fatal-infos .
+
+      # The first test run builds OpenCV from a source download. Retrying one
+      # small test covers that download without ever retrying the real suite.
+      - name: Prewarm unit test build
+        if: ${{ !cancelled() }}
+        run: |
+          for attempt in 1 2 3; do
+            flutter test test/utils/test_mode_test.dart && exit 0
+            echo "unit test build attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+
+      - name: Run unit tests
+        if: ${{ !cancelled() }}
+        run: flutter test
+
+  integration-macos:
+    name: Integration macOS
+    needs: linux
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with: {ref: ci/vtloss-app}
+
+      - name: Select Xcode 26.3
+        run: sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.4
+          cache: true
+
+      - name: Cache CocoaPods
+        uses: actions/cache@v6
+        with:
+          path: macos/Pods
+          key: pods-macos-${{ hashFiles('macos/Podfile.lock', 'pubspec.lock') }}
+          restore-keys: pods-macos-
+
+      - name: Install dependencies
+        # Stable must reproduce pubspec.lock. Moving beta channels may replace
+        # Flutter SDK-pinned packages that cannot share stable's exact lock.
+        run: flutter pub get --enforce-lockfile
+
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
+        with:
+          platform: macos
+
+      - name: Install macOS pods
+        working-directory: macos
+        run: |
+          if pod install 2>/dev/null; then exit 0; fi
+          echo "pod install failed, retrying with --repo-update..."
+          for attempt in 1 2 3; do
+            pod install --repo-update && break
+            echo "pod install attempt $attempt failed, retrying in $((attempt * 15))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 15))
+          done
+
+      - name: Prewarm macOS build
+        run: |
+          for attempt in 1 2 3; do
+            flutter build macos --debug && exit 0
+            echo "flutter build macos attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+
+      - name: Tools for checking
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg 2>&1 | tail -2
+      - name: New test
+        if: ${{ !cancelled() }}
+        run: |
+          git log -1 --format=%H
+          flutter test integration_test/video_encoder_failure_test.dart -d macos --reporter expanded
+      - name: All video tests
+        if: ${{ !cancelled() }}
+        run: |
+          flutter test integration_test/desktop_video.dart -d macos --reporter expanded 2>&1 | tee video.log
+          R=${PIPESTATUS[0]}
+          grep -c "Frame check: decoded" video.log || true
+          grep -E "Encoder '.*failed|not checked" video.log | sort | uniq -c | head -40
+          exit $R
+      - name: Exports under load, with the fix
+        if: ${{ !cancelled() }}
+        run: |
+          python3 ci_vtloss/stress.py --ff $PWD/assets/ffmpeg/mac/ffmpeg --work $RUNNER_TEMP/bg --runs 100000 --secs 900 --jobs 3 --tag bg > bg.txt 2>&1 & BG=$!
+          flutter test integration_test/vtloss_stress_test.dart -d macos --reporter expanded > app.log 2>&1 || true
+          grep -E "APPSUM|All tests|Some tests" app.log || tail -40 app.log
+          echo "good checks: $(grep -c "Frame check: decoded 30 of 30" app.log)"
+          grep -E "Encoder '.*failed|not checked" app.log | sed -E 's/[0-9]+ ms//; s/0x[0-9a-f]+//' | sort | uniq -c | sort -rn | head -20
+          pkill -P $BG || true
+          kill $BG || true
+          tail -3 bg.txt
+      - name: Each encoder choice, size and speed, and the cost of each check
+        if: ${{ !cancelled() }}
+        run: bash ci_vtloss/timing.sh $PWD/assets/ffmpeg/mac/ffmpeg $RUNNER_TEMP/timing
+      - name: Stress of each choice
+        if: ${{ !cancelled() }}
+        run: |
+          for c in h264 hevc hevc10; do for sw in "-allow_sw 0" "-require_sw 1"; do
+            python3 ci_vtloss/stress.py --ff $PWD/assets/ffmpeg/mac/ffmpeg --work $RUNNER_TEMP/st --runs 240 --secs 200 --jobs 4 --codec $c --sw "$sw" --tag new | cut -c1-300 | tail -8
+          done; done
+      - name: New test fails without the fix
+        if: ${{ !cancelled() }}
+        run: |
+          bash ci_vtloss/before.sh
+          flutter test integration_test/video_encoder_failure_test.dart -d macos --reporter expanded 2>&1 | tee before.log | grep -vE "FFMPEG|\[VIDEO\]" | tail -80
+          grep -q "Some tests failed" before.log
+  integration-ios:
+    name: Integration iOS
+    needs: linux
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with: {ref: ci/vtloss-app}
+
+      - name: Select Xcode 26.3
+        run: sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.4
+          cache: true
+
+      - name: Cache CocoaPods
+        uses: actions/cache@v6
+        with:
+          path: ios/Pods
+          key: pods-ios-${{ hashFiles('ios/Podfile.lock', 'pubspec.lock') }}
+          restore-keys: pods-ios-
+
+      - name: Install dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
+        with:
+          platform: ios
+
+      - name: Install iOS pods
+        working-directory: ios
+        run: |
+          if pod install 2>/dev/null; then exit 0; fi
+          echo "pod install failed, retrying with --repo-update..."
+          for attempt in 1 2 3; do
+            pod install --repo-update && break
+            echo "pod install attempt $attempt failed, retrying in $((attempt * 15))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 15))
+          done
+
+      - name: Precache iOS artifacts
+        run: flutter precache --ios
+
+      - name: Boot iOS simulator
+        run: |
+          RUNTIME=$(xcrun simctl list runtimes | grep -oE 'com.apple.CoreSimulator.SimRuntime.iOS-[0-9-]+' | tail -1)
+          echo "Using runtime: $RUNTIME"
+          UDID=$(xcrun simctl create "CI-iPhone" "iPhone 16" "$RUNTIME")
+          echo "Created simulator: $UDID"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          echo "SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
+
+      - name: Prewarm Xcode build
+        run: |
+          for attempt in 1 2 3; do
+            flutter build ios --simulator --debug --no-codesign && exit 0
+            echo "flutter build ios attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+
+      - name: New test
+        if: ${{ !cancelled() }}
+        run: |
+          git log -1 --format=%H
+          flutter test integration_test/video_encoder_failure_test.dart -d "$SIMULATOR_UDID" --reporter expanded
+      - name: Cancel race test
+        if: ${{ !cancelled() }}
+        run: flutter test integration_test/video_cancel_race_test.dart -d "$SIMULATOR_UDID" --reporter expanded
+      - name: All video tests
+        if: ${{ !cancelled() }}
+        run: |
+          flutter test integration_test/mobile_video.dart -d "$SIMULATOR_UDID" --reporter expanded 2>&1 | tee video.log
+          R=${PIPESTATUS[0]}
+          grep -c "Frame check: decoded" video.log || true
+          grep -E "Encoder '.*failed|not checked" video.log | sort | uniq -c | head -40
+          exit $R
+      - name: Exports in a row
+        if: ${{ !cancelled() }}
+        run: |
+          flutter test integration_test/vtloss_stress_test.dart -d "$SIMULATOR_UDID" --reporter expanded > app.log 2>&1 || true
+          grep -E "APPSUM|All tests|Some tests" app.log || tail -40 app.log
+          echo "good checks: $(grep -c "Frame check: decoded 30 of 30" app.log)"
+          grep -E "Encoder '.*failed|not checked" app.log | sed -E 's/[0-9]+ ms//; s/0x[0-9a-f]+//' | sort | uniq -c | sort -rn | head -20
+      - name: New test fails without the fix
+        if: ${{ !cancelled() }}
+        run: |
+          bash ci_vtloss/before.sh
+          flutter test integration_test/video_encoder_failure_test.dart -d "$SIMULATOR_UDID" --reporter expanded 2>&1 | tee before.log | grep -vE "FFMPEG|\[VIDEO\]" | tail -80
+          grep -q "Some tests failed" before.log
