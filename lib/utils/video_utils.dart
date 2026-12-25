@@ -731,6 +731,10 @@ class VideoUtils {
   /// Splits input, scales up the background copy by [blurZoom]x (pushing
   /// transparent black edges off-screen), crops back to original size, blurs,
   /// then overlays the original frame (with alpha) on top.
+  ///
+  /// FFmpeg gives both copies one format. Were it free to choose, as it is
+  /// after another filter, the `rgb24` of the background would take the
+  /// transparency from the photo too. `gbrap` is what `overlay` works in.
   @visibleForTesting
   static String buildBlurFilter(
     int videoHeight, {
@@ -738,7 +742,7 @@ class VideoUtils {
     double blurStrength = 1.0,
   }) {
     final sigma = blurSigma(videoHeight, strength: blurStrength);
-    return '[0:v]split=2[orig][bg];'
+    return '[0:v]format=gbrap,split=2[orig][bg];'
         '[bg]format=rgb24,scale=iw*$blurZoom:ih*$blurZoom,crop=iw/$blurZoom:ih/$blurZoom,gblur=sigma=$sigma[blurred];'
         '[blurred][orig]overlay=0:0:format=gbrp[base]';
   }

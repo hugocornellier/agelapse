@@ -105,6 +105,20 @@ void main() {
         );
       });
 
+      test('keeps the transparency of the photos over a blur', () {
+        // Without a format of its own before the split, the photo gets the
+        // background's rgb24.
+        for (final p3 in [false, true]) {
+          expect(
+            chain(p3: p3, background: blur),
+            contains(
+              '${p3 ? '[photo]' : '[0:v]'}format=gbrap,split=2[orig][bg];'
+              '[bg]format=rgb24,',
+            ),
+          );
+        }
+      });
+
       test('converts the frames, not the background colour before them', () {
         expect(
           chain(p3: true, background: solid, framesInput: 1),
