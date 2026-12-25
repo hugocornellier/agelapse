@@ -9,6 +9,7 @@ import 'cancellation_token.dart';
 import 'crash_loop_guard.dart';
 import 'database_helper.dart';
 import 'face_stabilizer.dart';
+import 'frame_colour_service.dart';
 import 'isolate_manager.dart';
 import 'isolate_pool.dart';
 import 'log_service.dart';
@@ -189,6 +190,12 @@ class StabilizationService {
       // Normally already done at launch. It must come before the query below,
       // because it marks photos the app kept dying on as failed.
       await CrashLoopGuard.instance.start();
+      final token = _currentToken!;
+      await FrameColourService.instance.repairProject(
+        projectId,
+        isCancelled: () => token.isCancelled,
+      );
+      token.throwIfCancelled();
       final unstabilizedPhotos = await StabUtils.getUnstabilizedPhotos(
         projectId,
       );

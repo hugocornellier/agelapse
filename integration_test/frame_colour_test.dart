@@ -1,0 +1,317 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:agelapse/models/video_codec.dart';
+import 'package:agelapse/services/database_helper.dart';
+import 'package:agelapse/services/database_import_ffi.dart';
+import 'package:agelapse/services/face_stabilizer.dart';
+import 'package:agelapse/services/frame_colour_service.dart';
+import 'package:agelapse/utils/colour_profile.dart';
+import 'package:agelapse/utils/dir_utils.dart';
+import 'package:agelapse/utils/format_decode_utils.dart';
+import 'package:agelapse/utils/stabilizer_utils/stabilizer_utils.dart';
+import 'package:agelapse/utils/test_mode.dart' as test_config;
+import 'package:agelapse/utils/video_utils.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
+import 'package:integration_test/integration_test.dart';
+import 'package:path/path.dart' as p;
+
+import 'test_utils.dart';
+
+/// Photos keep their colours: a Display P3 photo (what most phones take)
+/// shows the same colours after stabilization and in the video.
+///
+/// Run with: `flutter test integration_test/frame_colour_test.dart -d macos`
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  test_config.isTestMode = true;
+
+  const orientation = 'landscape';
+
+  // The same colour in both colour spaces, by LittleCMS.
+  const inP3 = [200, 150, 120];
+  const inSrgb = [209, 147, 115];
+  final frameSpace = Platform.isLinux
+      ? FrameColour.srgb
+      : FrameColour.displayP3;
+
+  int? projectId;
+
+  setUpAll(() async {
+    initDatabase();
+    await DB.instance.createTablesIfNotExist();
+    await preloadFixtures();
+  });
+
+  tearDownAll(cleanupFixtures);
+
+  tearDown(() async {
+    final id = projectId;
+    projectId = null;
+    if (id == null) return;
+    try {
+      await deleteQuietly(Directory(await DirUtils.getProjectDirPath(id)));
+      await DB.instance.deleteProject(id);
+    } catch (_) {}
+  });
+
+  Uint8List jpeg(List<int> rgb, ColourProfile profile) {
+    final image = img.Image(width: 640, height: 480);
+    img.fill(image, color: img.ColorRgb8(rgb[0], rgb[1], rgb[2]));
+    return embedColourProfile(img.encodeJpg(image, quality: 100), profile);
+  }
+
+  void expectNear(List<num> actual, List<int> expected, num tolerance) {
+    for (var i = 0; i < 3; i++) {
+      expect(
+        actual[i],
+        closeTo(expected[i], tolerance),
+        reason: 'got $actual, expected $expected',
+      );
+    }
+  }
+
+  /// The mean sRGB colour of a part of a frame, by its fractions.
+  List<double> meanSrgb(
+    Uint8List frame, [
+    double left = 0.25,
+    double top = 0.25,
+    double right = 0.75,
+    double bottom = 0.75,
+  ]) {
+    final image = img.decodePng(frame)!;
+    final pixels = BytesBuilder();
+    for (
+      var y = (image.height * top).round();
+      y < (image.height * bottom).round();
+      y += 2
+    ) {
+      for (
+        var x = (image.width * left).round();
+        x < (image.width * right).round();
+        x += 2
+      ) {
+        final pixel = image.getPixel(x, y);
+        pixels.add([pixel.b.toInt(), pixel.g.toInt(), pixel.r.toInt()]);
+      }
+    }
+    final bgr = pixels.toBytes();
+    convertPixels(
+      bgr,
+      channels: 3,
+      is16Bit: false,
+      from: ColourProfile.ofFrame(readFrameColour(frame)!),
+      to: FrameColour.srgb,
+    );
+    final sum = [0.0, 0.0, 0.0];
+    for (var i = 0; i < bgr.length; i++) {
+      sum[2 - i % 3] += bgr[i];
+    }
+    final count = bgr.length / 3;
+    return [for (final s in sum) s / count];
+  }
+
+  testWidgets('a stabilized Display P3 photo has the colours of the photo', (
+    tester,
+  ) async {
+    await launchApp(tester);
+    final frame = await StabUtils.generateStabilizedImageBytesCVAsync(
+      jpeg(inP3, ColourProfile.displayP3),
+      0,
+      1,
+      0,
+      0,
+      640,
+      480,
+    );
+    expect(readFrameColour(frame!), frameSpace);
+    expectNear(meanSrgb(frame), inSrgb, 2);
+  });
+
+  testWidgets('a HEIC photo keeps its colours', (tester) async {
+    await launchApp(tester);
+    final photo = await FormatDecodeUtils.loadCvCompatibleBytes(
+      await getFixturePathAsync('sample-heic.HEIC'),
+    );
+    expect(photo, isNotNull);
+    final size = img.PngDecoder().startDecode(photo!)!;
+    final frame = await StabUtils.generateStabilizedImageBytesCVAsync(
+      photo,
+      0,
+      1,
+      0,
+      0,
+      size.width,
+      size.height,
+    );
+    expect(readFrameColour(frame!), frameSpace);
+    // What ColorSync gives for a part of the photo in sRGB. In Display P3 it
+    // is (170, 182, 102).
+    expect((size.width, size.height), (4032, 3024));
+    expectNear(meanSrgb(frame, 8 / 12, 9 / 12, 9 / 12, 10 / 12), [
+      167,
+      183,
+      86,
+    ], 3);
+  });
+
+  /// Two Display P3 photos and an sRGB one of the same colour, with frames as
+  /// versions up to 2.8.0 left them: the numbers of the photo, no profile.
+  Future<int> oldProject({required bool transparent}) async {
+    final id = projectId = await DB.instance.addProject(
+      'Frame colours',
+      'face',
+      DateTime.now().millisecondsSinceEpoch,
+    );
+    final settings = {
+      'project_orientation': orientation,
+      'video_codec': VideoCodec.h264.name,
+      'framerate': '1',
+      'framerate_is_default': 'false',
+      if (transparent) 'background_color': '#TRANSPARENT',
+      if (transparent) 'video_background': '#102030',
+    };
+    for (final s in settings.entries) {
+      await DB.instance.setSettingByTitle(s.key, s.value, '$id');
+    }
+    final frames = p.join(await DirUtils.getStabilizedDirPath(id), orientation);
+    final raws = await DirUtils.getRawPhotoDirPath(id);
+    await Directory(p.join(frames, 'thumbnails')).create(recursive: true);
+    await Directory(raws).create(recursive: true);
+    for (var i = 0; i < 3; i++) {
+      final isP3 = i != 1;
+      final rgb = isP3 ? inP3 : inSrgb;
+      final ts = '${1700000000000 + i * 86400000}';
+      final raw = jpeg(
+        rgb,
+        isP3 ? ColourProfile.displayP3 : ColourProfile.srgb,
+      );
+      await File(p.join(raws, '$ts.jpg')).writeAsBytes(raw);
+
+      final frame = img.Image(width: 1920, height: 1080, numChannels: 4);
+      img.fillRect(
+        frame,
+        x1: transparent ? 960 : 0,
+        y1: 0,
+        x2: 1919,
+        y2: 1079,
+        color: img.ColorRgba8(rgb[0], rgb[1], rgb[2], 255),
+      );
+      final path = p.join(frames, '$ts.png');
+      await File(path).writeAsBytes(
+        img.encodePng(transparent ? frame : frame.convert(numChannels: 3)),
+      );
+      await File(
+        FaceStabilizer.getStabThumbnailPath(path),
+      ).writeAsBytes(jpeg(rgb, ColourProfile.srgb));
+
+      await DB.instance.addPhoto(
+        ts,
+        id,
+        '.jpg',
+        raw.length,
+        '$ts.jpg',
+        orientation,
+      );
+      await DB.instance.setPhotoStabilized(
+        ts,
+        id,
+        orientation,
+        '16:9',
+        '1080p',
+        0.065,
+        0.421875,
+      );
+    }
+    return id;
+  }
+
+  for (final transparent in [false, true]) {
+    testWidgets('an old project gets its colours back in the video'
+        '${transparent ? ', over a solid background' : ''}', (tester) async {
+      await launchApp(tester);
+      final id = await oldProject(transparent: transparent);
+      expect(await VideoUtils.createTimelapseFromProjectId(id, null), isTrue);
+
+      final dir = p.join(await DirUtils.getStabilizedDirPath(id), orientation);
+      for (var i = 0; i < 3; i++) {
+        final path = p.join(dir, '${1700000000000 + i * 86400000}.png');
+        final frame = await File(path).readAsBytes();
+        expect(
+          readFrameColour(frame),
+          i == 1 ? (Platform.isLinux ? isNull : FrameColour.srgb) : frameSpace,
+        );
+        if (readFrameColour(frame) != null) {
+          expectNear(meanSrgb(frame, 0.6), inSrgb, 1);
+        }
+        expect(
+          readColourProfile(
+            await File(FaceStabilizer.getStabThumbnailPath(path)).readAsBytes(),
+          ).isDisplayP3,
+          i != 1,
+        );
+      }
+      expect(
+        await DB.instance.getSettingValueByTitle(
+          FrameColourService.repairedSetting,
+          '$id',
+        ),
+        'true',
+      );
+
+      final video = File(
+        await DirUtils.getVideoOutputPath(
+          id,
+          orientation,
+          codec: VideoCodec.h264,
+        ),
+      );
+      final bytes = await video.readAsBytes();
+      // BT.709 primaries and matrix with the sRGB curve, limited range.
+      expect(_colourTag(bytes), [0, 1, 0, 13, 0, 1, 0]);
+
+      if (const bool.fromEnvironment('DUMP_VIDEO')) {
+        final text = base64Encode(gzip.encode(bytes));
+        for (var i = 0; i < text.length; i += 700) {
+          final end = i + 700 < text.length ? i + 700 : text.length;
+          // ignore: avoid_print
+          print('VIDEO-$transparent:${text.substring(i, end)}:');
+        }
+      }
+
+      // The bundled FFmpegs cannot decode a video, the ones of Linux can.
+      if (Platform.isLinux) {
+        for (final second in [0.5, 1.5, 2.5]) {
+          final raw = await Process.run('ffmpeg', [
+            '-v', 'error', '-ss', '$second', '-i', video.path, //
+            '-frames:v', '1', //
+            '-vf', 'scale=in_color_matrix=bt709:in_range=tv,format=rgb24', //
+            '-f', 'rawvideo', '-',
+          ], stdoutEncoding: null);
+          final rgb = raw.stdout as List<int>;
+          expect(rgb, hasLength(1920 * 1080 * 3), reason: '${raw.stderr}');
+          List<int> at(int x) =>
+              rgb.sublist((540 * 1920 + x) * 3, (540 * 1920 + x) * 3 + 3);
+          expectNear(at(1400), inSrgb, 3);
+          if (transparent) expectNear(at(400), [16, 32, 48], 3);
+        }
+      }
+    }, timeout: const Timeout(Duration(minutes: 5)));
+  }
+}
+
+/// The colour numbers in the `colr` box of an MP4: primaries, transfer and
+/// matrix (two bytes each), and the full range flag.
+List<int> _colourTag(Uint8List mp4) {
+  final tag = ascii.encode('colrnclx');
+  for (var i = 0; i + 15 <= mp4.length; i++) {
+    var j = 0;
+    while (j < 8 && mp4[i + j] == tag[j]) {
+      j++;
+    }
+    if (j == 8) return mp4.sublist(i + 8, i + 15);
+  }
+  return const [];
+}

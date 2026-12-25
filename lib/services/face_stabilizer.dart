@@ -15,6 +15,7 @@ import 'thumbnail_service.dart';
 import 'package:pose_detection/pose_detection.dart' as pose;
 import 'package:path/path.dart' as path;
 import '../utils/camera_utils.dart';
+import '../utils/colour_profile.dart';
 import '../utils/dir_utils.dart';
 import '../utils/format_decode_utils.dart';
 import '../utils/settings_utils.dart';
@@ -1714,6 +1715,7 @@ class FaceStabilizer {
         initialRaw['width'] as int,
         initialRaw['height'] as int,
         initialRaw['matType'] as int,
+        profile: initialRaw['profile'] as ColourProfile,
       );
     }
 
@@ -1975,6 +1977,7 @@ class FaceStabilizer {
         raw['height'] as int,
         raw['matType'] as int,
         pngCompression: 1,
+        profile: raw['profile'] as ColourProfile,
       );
     }
 

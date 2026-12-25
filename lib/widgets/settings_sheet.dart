@@ -22,6 +22,7 @@ import '../styles/styles.dart';
 import '../models/reminder_time.dart';
 import '../models/video_background.dart';
 import '../models/video_codec.dart';
+import '../utils/colour_profile.dart';
 import '../utils/dir_utils.dart';
 import '../utils/linked_source_utils.dart';
 import '../utils/platform_utils.dart';
@@ -4990,6 +4991,14 @@ class ImagePickerWidgetState extends State<ImagePickerWidget> {
       final mat = cv.imdecode(bytes, cv.IMREAD_COLOR);
       if (!mat.isEmpty) {
         try {
+          // FFmpeg reads the watermark as sRGB.
+          convertPixels(
+            mat.data,
+            channels: mat.channels,
+            is16Bit: false,
+            from: readColourProfile(bytes),
+            to: FrameColour.srgb,
+          );
           final (success, pngBytes) = cv.imencode(
             '.png',
             mat,

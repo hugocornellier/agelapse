@@ -1,0 +1,217 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:agelapse/utils/colour_profile.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
+
+const _fixtures = 'assets/test_fixtures';
+
+Uint8List _load(String path) => File(path).readAsBytesSync();
+
+/// Converts RGB triples and returns them as one flat list.
+List<int> _convert(List<int> rgb, ColourProfile from, FrameColour to) {
+  final bgr = Uint8List.fromList([
+    for (var i = 0; i < rgb.length; i += 3) ...[rgb[i + 2], rgb[i + 1], rgb[i]],
+  ]);
+  convertPixels(bgr, channels: 3, is16Bit: false, from: from, to: to);
+  return [
+    for (var i = 0; i < bgr.length; i += 3) ...[bgr[i + 2], bgr[i + 1], bgr[i]],
+  ];
+}
+
+Matcher _within(List<int> expected, int distance) => predicate<List<int>>((v) {
+  for (var i = 0; i < expected.length; i++) {
+    if ((v[i] - expected[i]).abs() > distance) return false;
+  }
+  return v.length == expected.length;
+}, 'within $distance of $expected');
+
+void main() {
+  const colours = [200, 150, 120, 30, 60, 90, 240, 240, 240, 90, 200, 60];
+
+  group('reading', () {
+    test('recognises the profiles that photos come with', () {
+      final p3 = {
+        '$_fixtures/sample_cats/day4.jpg',
+        '$_fixtures/sample_cats/day3.jpg',
+        '$_fixtures/sample-heic.HEIC',
+        'assets/images/create_proj_tut1.png',
+      };
+      for (final path in p3) {
+        expect(
+          readColourProfile(_load(path)).isDisplayP3,
+          isTrue,
+          reason: path,
+        );
+      }
+      final srgb = {
+        // A compact sRGB profile, and no profile at all.
+        '$_fixtures/sample_poses/pregnancy1.jpg',
+        '$_fixtures/sample_cats/day1.jpg',
+        '$_fixtures/format_samples/webp/day1.webp',
+        '$_fixtures/sample-avif.avif',
+      };
+      for (final path in srgb) {
+        expect(readColourProfile(_load(path)).isSrgb, isTrue, reason: path);
+      }
+      final other = readColourProfile(_load('$_fixtures/sample_cats/day2.jpg'));
+      expect(other.isSrgb || other.isDisplayP3, isFalse);
+    });
+
+    test('reads a file the same way', () async {
+      for (final name in ['sample_cats/day4.jpg', 'sample-heic.HEIC']) {
+        final profile = await readFileColourProfile('$_fixtures/$name');
+        expect(profile.isDisplayP3, isTrue, reason: name);
+      }
+      final plain = '$_fixtures/sample_cats/day1.jpg';
+      expect((await readFileColourProfile(plain)).isSrgb, isTrue);
+    });
+
+    test('takes damaged images as sRGB', () {
+      final jpeg = _load('$_fixtures/sample_cats/day4.jpg');
+      final heic = _load('$_fixtures/sample-heic.HEIC');
+      final png = _load('assets/images/create_proj_tut1.png');
+      for (final whole in [jpeg, heic, png]) {
+        for (var n = 0; n < 400; n++) {
+          readColourProfile(Uint8List.sublistView(whole, 0, n));
+        }
+      }
+      final icc = Uint8List.fromList(displayP3Icc);
+      for (var i = 0; i < icc.length; i++) {
+        final broken = Uint8List.fromList(icc)..[i] ^= 0xFF;
+        ColourProfile.fromIcc(broken);
+      }
+      expect(readColourProfile(Uint8List(0)).isSrgb, isTrue);
+    });
+  });
+
+  group('writing', () {
+    final small = img.Image(width: 4, height: 4);
+
+    test('the built-in Display P3 profile reads back as Display P3', () {
+      expect(ColourProfile.fromIcc(displayP3Icc)!.isDisplayP3, isTrue);
+    });
+
+    test('tags a frame, and tags it again', () {
+      final png = img.encodePng(small);
+      expect(readFrameColour(png), isNull);
+      final p3 = tagFrame(png, FrameColour.displayP3);
+      expect(readFrameColour(p3), FrameColour.displayP3);
+      final srgb = tagFrame(p3, FrameColour.srgb);
+      expect(readFrameColour(srgb), FrameColour.srgb);
+      expect(tagFrame(srgb, FrameColour.displayP3), p3);
+      expect(img.decodePng(p3)!.width, 4);
+      expect(String.fromCharCodes(srgb), isNot(contains('iCCP')));
+    });
+
+    test('carries a profile from a photo to a JPEG and a PNG', () {
+      final photo = _load('$_fixtures/sample_cats/day4.jpg');
+      for (final encoded in [img.encodeJpg(small), img.encodePng(small)]) {
+        final out = carryColourProfile(photo, encoded);
+        final profile = readColourProfile(out);
+        expect(profile.isDisplayP3, isTrue);
+        expect(profile.icc, readColourProfile(photo).icc);
+        expect(img.decodeImage(out)!.width, 4);
+      }
+      final plain = img.encodeJpg(small);
+      expect(
+        carryColourProfile(_load('$_fixtures/sample_cats/day1.jpg'), plain),
+        same(plain),
+      );
+    });
+  });
+
+  // The expected values come from LittleCMS.
+  group('converting', () {
+    test('Display P3 to sRGB', () {
+      expect(
+        _convert(colours, ColourProfile.displayP3, FrameColour.srgb),
+        _within([209, 147, 115, 17, 61, 93, 240, 240, 240, 0, 203, 7], 1),
+      );
+    });
+
+    test('a monitor profile to sRGB', () {
+      final profile = readColourProfile(
+        _load('$_fixtures/sample_cats/day2.jpg'),
+      );
+      expect(
+        _convert(colours, profile, FrameColour.srgb),
+        _within([217, 159, 127, 10, 69, 103, 242, 242, 242, 32, 211, 36], 1),
+      );
+    });
+
+    test('leaves pixels alone when nothing has to change', () {
+      for (final colour in FrameColour.values) {
+        final same = _convert(colours, ColourProfile.ofFrame(colour), colour);
+        expect(same, colours);
+      }
+    });
+
+    test('keeps every grey', () {
+      final greys = [for (var v = 0; v < 256; v++) ...List.filled(3, v)];
+      expect(_convert(greys, ColourProfile.displayP3, FrameColour.srgb), greys);
+    });
+
+    test('16 bit, with and without alpha, agrees with 8 bit', () {
+      final eight = _convert(
+        colours,
+        ColourProfile.displayP3,
+        FrameColour.srgb,
+      );
+      for (final channels in [3, 4]) {
+        final px = Uint16List.fromList([
+          for (var i = 0; i < colours.length; i += 3) ...[
+            colours[i + 2] * 257,
+            colours[i + 1] * 257,
+            colours[i] * 257,
+            if (channels == 4) 1234,
+          ],
+        ]);
+        convertPixels(
+          px.buffer.asUint8List(),
+          channels: channels,
+          is16Bit: true,
+          from: ColourProfile.displayP3,
+          to: FrameColour.srgb,
+        );
+        final back = [
+          for (var i = 0; i < px.length; i += channels)
+            for (var c = 2; c >= 0; c--) (px[i + c] / 257).round(),
+        ];
+        expect(back, _within(eight, 1));
+        if (channels == 4) expect(px[3], 1234);
+      }
+    });
+
+    test('a background colour survives the way through the photo', () {
+      const bgr = [40, 90, 200];
+      for (final path in ['day4.jpg', 'day2.jpg', 'day1.jpg']) {
+        final profile = readColourProfile(
+          _load('$_fixtures/sample_cats/$path'),
+        );
+        final data = Uint8List.fromList([
+          for (final v in backgroundInProfile(bgr, profile)) (v * 255).round(),
+        ]);
+        convertPixels(
+          data,
+          channels: 3,
+          is16Bit: false,
+          from: profile,
+          to: FrameColour.srgb,
+        );
+        expect(data, _within(bgr, 1), reason: path);
+      }
+    });
+  });
+
+  test('frames are Display P3 only where the export can read it', () {
+    final p3 = ColourProfile.displayP3;
+    expect(frameColourFor(p3, isLinux: false), FrameColour.displayP3);
+    expect(frameColourFor(p3, isLinux: true), FrameColour.srgb);
+    expect(
+      frameColourFor(ColourProfile.srgb, isLinux: false),
+      FrameColour.srgb,
+    );
+  });
+}

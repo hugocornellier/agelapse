@@ -4,226 +4,114 @@ import 'package:agelapse/utils/video_utils.dart';
 void main() {
   group('VideoUtils', () {
     group('buildFilterChain', () {
-      // Reusable test fixtures
-      const testPixelFormat = 'yuv420p';
-      const testColorOverlay =
-          '[0:v][1:v]overlay=shortest=1,format=yuv420p[base]';
-      final testDateStamp = DateStampOverlayInfo(
-        filterComplex: '[base][2:v]overlay=enable=between(n\\,0\\,5)[dsOut]',
-        pngInputPaths: ['/tmp/ds1.png', '/tmp/ds2.png'],
-        tempDir: '/tmp/ds',
+      const finish =
+          'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,'
+          'setparams=color_primaries=bt709:color_trc=iec61966-2-1[vout]';
+      const fromP3 = 'scale=out_primaries=bt709:out_transfer=iec61966-2-1';
+      const solid = '[0:v][1:v]overlay=shortest=1:format=gbrp[base]';
+      final blur = VideoUtils.buildBlurFilter(1080);
+      final watermark = VideoUtils.getWatermarkFilter(0.8, 'lower left', 10);
+
+      DateStampOverlayInfo stamp(String input) => DateStampOverlayInfo(
+        filterComplex: '[$input]drawtext=text=a[dsOut]',
+        pngInputPaths: const [],
         outputMapLabel: 'dsOut',
       );
-      // Watermark filter has no trailing [label]; FFmpeg auto-selects output
-      final testWatermark = VideoUtils.getWatermarkFilter(
-        0.8,
-        'lower left',
-        10,
-      );
 
-      test('returns empty result when no filters', () {
+      String chain({
+        String? background,
+        DateStampOverlayInfo? dateStamp,
+        String? mark,
+        int markInput = 0,
+        String pixelFormat = 'yuv420p',
+        int framesInput = 0,
+        bool p3 = false,
+      }) {
         final result = VideoUtils.buildFilterChain(
-          colorOverlayFilter: null,
-          dateStampOverlay: null,
-          watermarkFilterPart: null,
-          watermarkInputIndex: 0,
-          needsColorOverlay: false,
-          pixelFormat: testPixelFormat,
+          colorOverlayFilter: background,
+          dateStampOverlay: dateStamp,
+          watermarkFilterPart: mark,
+          watermarkInputIndex: markInput,
+          pixelFormat: pixelFormat,
+          framesInput: framesInput,
+          hasDisplayP3Frames: p3,
         );
-        expect(result.hasFilter, isFalse);
-        expect(result.hasMap, isFalse);
-        expect(result.filterComplex, isNull);
-        expect(result.mapLabel, isNull);
+        expect(result.mapLabel, '[vout]');
+        return result.filterComplex;
+      }
+
+      test('without overlays only converts to the video', () {
+        expect(chain(), '[0:v]$finish');
+        expect(chain(background: '', mark: ''), '[0:v]$finish');
       });
 
-      test('color overlay only produces filter with [base] map', () {
-        final result = VideoUtils.buildFilterChain(
-          colorOverlayFilter: testColorOverlay,
-          dateStampOverlay: null,
-          watermarkFilterPart: null,
-          watermarkInputIndex: 0,
-          needsColorOverlay: true,
-          pixelFormat: testPixelFormat,
+      test('uses the pixel format given', () {
+        expect(
+          chain(pixelFormat: 'yuva444p10le'),
+          contains('format=yuva444p10le,'),
         );
-        expect(result.hasFilter, isTrue);
-        expect(result.hasMap, isTrue);
-        // Post-processing appends format conversion
-        expect(result.filterComplex, contains(testColorOverlay));
-        expect(result.filterComplex, contains('[base]format=yuv420p[vout]'));
-        expect(result.mapLabel, equals('[vout]'));
       });
 
-      test('date stamps only produces filter with outputMapLabel', () {
-        final result = VideoUtils.buildFilterChain(
-          colorOverlayFilter: null,
-          dateStampOverlay: testDateStamp,
-          watermarkFilterPart: null,
-          watermarkInputIndex: 0,
-          needsColorOverlay: false,
-          pixelFormat: testPixelFormat,
+      test('converts Display P3 frames before anything else', () {
+        expect(chain(p3: true), '[0:v]$fromP3[photo];[photo]$finish');
+        expect(
+          chain(p3: true, dateStamp: stamp('0:v')),
+          '[0:v]$fromP3[photo];[photo]drawtext=text=a[dsOut];[dsOut]$finish',
         );
-        expect(result.hasFilter, isTrue);
-        expect(result.hasMap, isTrue);
-        expect(result.filterComplex, equals(testDateStamp.filterComplex));
-        expect(result.mapLabel, equals('[dsOut]'));
+        expect(
+          chain(p3: true, background: blur),
+          '[0:v]$fromP3[photo];${blur.replaceFirst('[0:v]', '[photo]')};'
+          '[base]$finish',
+        );
       });
 
-      test('watermark only produces filter with no map label', () {
-        final result = VideoUtils.buildFilterChain(
-          colorOverlayFilter: null,
-          dateStampOverlay: null,
-          watermarkFilterPart: testWatermark,
-          watermarkInputIndex: 1,
-          needsColorOverlay: false,
-          pixelFormat: testPixelFormat,
+      test('converts the frames, not the background colour before them', () {
+        expect(
+          chain(p3: true, background: solid, framesInput: 1),
+          '[1:v]$fromP3[photo];'
+          '[0:v][photo]overlay=shortest=1:format=gbrp[base];[base]$finish',
         );
-        expect(result.hasFilter, isTrue);
-        expect(result.hasMap, isFalse);
-        expect(result.filterComplex, equals(testWatermark));
-        expect(result.mapLabel, isNull);
       });
 
-      test(
-        'color overlay + date stamps combines chains with post-processing',
-        () {
-          final result = VideoUtils.buildFilterChain(
-            colorOverlayFilter: testColorOverlay,
-            dateStampOverlay: testDateStamp,
-            watermarkFilterPart: null,
-            watermarkInputIndex: 0,
-            needsColorOverlay: true,
-            pixelFormat: testPixelFormat,
-          );
-          expect(result.hasFilter, isTrue);
-          expect(result.hasMap, isTrue);
-          // Should contain both chains
-          expect(result.filterComplex, contains(testColorOverlay));
-          expect(result.filterComplex, contains(testDateStamp.filterComplex));
-          // Post-processing: format conversion appended, map is [vout]
-          expect(result.filterComplex, contains('[dsOut]format=yuv420p[vout]'));
-          expect(result.mapLabel, equals('[vout]'));
-        },
-      );
-
-      test(
-        'color overlay + watermark replaces input labels and applies post-processing',
-        () {
-          final result = VideoUtils.buildFilterChain(
-            colorOverlayFilter: testColorOverlay,
-            dateStampOverlay: null,
-            watermarkFilterPart: testWatermark,
-            watermarkInputIndex: 2,
-            needsColorOverlay: true,
-            pixelFormat: testPixelFormat,
-          );
-          expect(result.hasFilter, isTrue);
-          expect(result.filterComplex, contains(testColorOverlay));
-          // Watermark [0:v] should be replaced with [base] (in the watermark part)
-          // The color overlay itself still has [0:v], but the watermark's [0:v] is gone
-          final afterColorOverlay = result.filterComplex!.substring(
-            result.filterComplex!.indexOf(';') + 1,
-          );
-          expect(afterColorOverlay, contains('[base]'));
-          expect(afterColorOverlay, isNot(contains('[0:v]')));
-          // Watermark [1:v] should be replaced with [2:v]
-          expect(afterColorOverlay, contains('[2:v]'));
-          expect(afterColorOverlay, isNot(contains('[1:v]')));
-        },
-      );
-
-      test(
-        'date stamps + watermark replaces input labels without post-processing',
-        () {
-          final result = VideoUtils.buildFilterChain(
-            colorOverlayFilter: null,
-            dateStampOverlay: testDateStamp,
-            watermarkFilterPart: testWatermark,
-            watermarkInputIndex: 4,
-            needsColorOverlay: false,
-            pixelFormat: testPixelFormat,
-          );
-          expect(result.hasFilter, isTrue);
-          expect(result.filterComplex, contains(testDateStamp.filterComplex));
-          // Watermark [0:v] replaced with [dsOut]
-          expect(result.filterComplex, contains('[dsOut]'));
-          // Watermark [1:v] replaced with [4:v]
-          expect(result.filterComplex, contains('[4:v]'));
-          // No post-processing (needsColorOverlay is false)
-          expect(result.filterComplex, isNot(contains('[vout]')));
-        },
-      );
-
-      test('all three overlays combines everything with post-processing', () {
-        final result = VideoUtils.buildFilterChain(
-          colorOverlayFilter: testColorOverlay,
-          dateStampOverlay: testDateStamp,
-          watermarkFilterPart: testWatermark,
-          watermarkInputIndex: 5,
-          needsColorOverlay: true,
-          pixelFormat: testPixelFormat,
+      test('puts the date stamp on the frames or the background', () {
+        expect(
+          chain(dateStamp: stamp('0:v')),
+          '[0:v]drawtext=text=a[dsOut];[dsOut]$finish',
         );
-        expect(result.hasFilter, isTrue);
-        expect(result.filterComplex, contains(testColorOverlay));
-        expect(result.filterComplex, contains(testDateStamp.filterComplex));
-        // Watermark [0:v] replaced with [dsOut] (date stamp output)
-        expect(result.filterComplex, contains('[dsOut]'));
-        // Watermark [1:v] replaced with [5:v]
-        expect(result.filterComplex, contains('[5:v]'));
+        expect(
+          chain(background: solid, framesInput: 1, dateStamp: stamp('base')),
+          '$solid;[base]drawtext=text=a[dsOut];[dsOut]$finish',
+        );
       });
 
-      test('post-processing only applies when needsColorOverlay is true', () {
-        // Date stamps with needsColorOverlay=false should NOT get format conversion
-        final result = VideoUtils.buildFilterChain(
-          colorOverlayFilter: null,
-          dateStampOverlay: testDateStamp,
-          watermarkFilterPart: null,
-          watermarkInputIndex: 0,
-          needsColorOverlay: false,
-          pixelFormat: testPixelFormat,
-        );
-        expect(result.filterComplex, isNot(contains('[vout]')));
-        expect(result.filterComplex, isNot(contains('format=yuv420p')));
-        expect(result.mapLabel, equals('[dsOut]'));
-      });
+      test('puts the watermark on what came before it', () {
+        String marked(String on, int input) =>
+            '${watermark.replaceFirst('[0:v]', on).replaceFirst('[1:v]', '[$input:v]')}'
+            ':format=gbrp[marked]';
 
-      test('different pixel formats are used in post-processing', () {
-        final result = VideoUtils.buildFilterChain(
-          colorOverlayFilter: testColorOverlay,
-          dateStampOverlay: null,
-          watermarkFilterPart: null,
-          watermarkInputIndex: 0,
-          needsColorOverlay: true,
-          pixelFormat: 'yuv422p10le', // ProRes pixel format
+        expect(
+          chain(mark: watermark, markInput: 1),
+          '${marked('[0:v]', 1)};[marked]$finish',
         );
-        expect(result.filterComplex, contains('format=yuv422p10le[vout]'));
-        expect(result.mapLabel, equals('[vout]'));
-      });
-
-      test('empty string colorOverlayFilter treated as no color overlay', () {
-        final result = VideoUtils.buildFilterChain(
-          colorOverlayFilter: '',
-          dateStampOverlay: null,
-          watermarkFilterPart: null,
-          watermarkInputIndex: 0,
-          needsColorOverlay: false,
-          pixelFormat: testPixelFormat,
+        expect(
+          chain(p3: true, mark: watermark, markInput: 1),
+          '[0:v]$fromP3[photo];${marked('[photo]', 1)};[marked]$finish',
         );
-        expect(result.hasFilter, isFalse);
-        expect(result.hasMap, isFalse);
-      });
-
-      test('empty string watermarkFilterPart treated as no watermark', () {
-        final result = VideoUtils.buildFilterChain(
-          colorOverlayFilter: null,
-          dateStampOverlay: testDateStamp,
-          watermarkFilterPart: '',
-          watermarkInputIndex: 0,
-          needsColorOverlay: false,
-          pixelFormat: testPixelFormat,
+        expect(
+          chain(background: blur, mark: watermark, markInput: 2),
+          '$blur;${marked('[base]', 2)};[marked]$finish',
         );
-        // Should produce date-stamp-only result, not date+watermark
-        expect(result.filterComplex, equals(testDateStamp.filterComplex));
-        expect(result.mapLabel, equals('[dsOut]'));
+        expect(
+          chain(
+            background: solid,
+            framesInput: 1,
+            dateStamp: stamp('base'),
+            mark: watermark,
+            markInput: 5,
+          ),
+          '$solid;[base]drawtext=text=a[dsOut];'
+          '${marked('[dsOut]', 5)};[marked]$finish',
+        );
       });
     });
 
@@ -593,7 +481,7 @@ void main() {
           expect(filter, contains('crop=iw/3.0:ih/3.0'));
           expect(filter, contains('gblur=sigma=20'));
           expect(filter, contains('[blurred]'));
-          expect(filter, contains('overlay=0:0'));
+          expect(filter, contains('overlay=0:0:format=gbrp'));
           expect(filter, contains('[base]'));
         },
       );
@@ -634,108 +522,6 @@ void main() {
         expect(filter, contains('scale=iw*1.5:ih*1.5'));
         expect(filter, contains('crop=iw/1.5:ih/1.5'));
         expect(filter, contains('gblur=sigma=40'));
-      });
-    });
-
-    group('buildFilterChain with blur filter', () {
-      // Reusable test fixtures (mirrors the fixtures at the top of buildFilterChain group)
-      const testPixelFormat = 'yuv420p';
-      // Blur filter produced by buildBlurFilter(1080)
-      final testBlurFilter = VideoUtils.buildBlurFilter(1080);
-      final testDateStamp = DateStampOverlayInfo(
-        filterComplex: '[base][2:v]overlay=enable=between(n\\,0\\,5)[dsOut]',
-        pngInputPaths: ['/tmp/ds1.png', '/tmp/ds2.png'],
-        tempDir: '/tmp/ds',
-        outputMapLabel: 'dsOut',
-      );
-      final testWatermark = VideoUtils.getWatermarkFilter(
-        0.8,
-        'lower left',
-        10,
-      );
-
-      test(
-        'blur filter only produces filter with [base] map and format post-processing',
-        () {
-          final result = VideoUtils.buildFilterChain(
-            colorOverlayFilter: testBlurFilter,
-            dateStampOverlay: null,
-            watermarkFilterPart: null,
-            watermarkInputIndex: 0,
-            needsColorOverlay: true,
-            pixelFormat: testPixelFormat,
-          );
-          expect(result.hasFilter, isTrue);
-          expect(result.hasMap, isTrue);
-          expect(result.filterComplex, contains(testBlurFilter));
-          expect(result.filterComplex, contains('[base]format=yuv420p[vout]'));
-          expect(result.mapLabel, equals('[vout]'));
-        },
-      );
-
-      test(
-        'blur filter + date stamps combines chains with post-processing',
-        () {
-          final result = VideoUtils.buildFilterChain(
-            colorOverlayFilter: testBlurFilter,
-            dateStampOverlay: testDateStamp,
-            watermarkFilterPart: null,
-            watermarkInputIndex: 0,
-            needsColorOverlay: true,
-            pixelFormat: testPixelFormat,
-          );
-          expect(result.hasFilter, isTrue);
-          expect(result.hasMap, isTrue);
-          expect(result.filterComplex, contains(testBlurFilter));
-          expect(result.filterComplex, contains(testDateStamp.filterComplex));
-          expect(result.filterComplex, contains('[dsOut]format=yuv420p[vout]'));
-          expect(result.mapLabel, equals('[vout]'));
-        },
-      );
-
-      test(
-        'blur filter + watermark replaces input labels and applies post-processing',
-        () {
-          final result = VideoUtils.buildFilterChain(
-            colorOverlayFilter: testBlurFilter,
-            dateStampOverlay: null,
-            watermarkFilterPart: testWatermark,
-            watermarkInputIndex: 2,
-            needsColorOverlay: true,
-            pixelFormat: testPixelFormat,
-          );
-          expect(result.hasFilter, isTrue);
-          expect(result.filterComplex, contains(testBlurFilter));
-          // Watermark [0:v] should be replaced with [base] in the watermark part
-          final afterBlurFilter = result.filterComplex!.substring(
-            result.filterComplex!.indexOf(';') + 1,
-          );
-          expect(afterBlurFilter, contains('[base]'));
-          expect(afterBlurFilter, isNot(contains('[0:v]')));
-          // Watermark [1:v] should be replaced with [2:v]
-          expect(afterBlurFilter, contains('[2:v]'));
-          expect(afterBlurFilter, isNot(contains('[1:v]')));
-        },
-      );
-
-      test('blur filter + date stamps + watermark combines everything', () {
-        final result = VideoUtils.buildFilterChain(
-          colorOverlayFilter: testBlurFilter,
-          dateStampOverlay: testDateStamp,
-          watermarkFilterPart: testWatermark,
-          watermarkInputIndex: 5,
-          needsColorOverlay: true,
-          pixelFormat: testPixelFormat,
-        );
-        expect(result.hasFilter, isTrue);
-        expect(result.filterComplex, contains(testBlurFilter));
-        expect(result.filterComplex, contains(testDateStamp.filterComplex));
-        // Watermark [0:v] replaced with [dsOut] (date stamp output)
-        expect(result.filterComplex, contains('[dsOut]'));
-        // Watermark [1:v] replaced with [5:v]
-        expect(result.filterComplex, contains('[5:v]'));
-        // Watermark filter has no trailing output label, so no post-processing map
-        expect(result.mapLabel, isNull);
       });
     });
   });

@@ -1,0 +1,197 @@
+import 'dart:io';
+import 'dart:isolate';
+
+import 'package:path/path.dart' as path;
+
+import '../utils/colour_profile.dart';
+import '../utils/dir_utils.dart';
+import 'database_helper.dart';
+import 'face_stabilizer.dart';
+import 'isolate_pool.dart';
+import 'log_service.dart';
+
+/// Keeps the colour spaces of stabilized frames known.
+///
+/// Up to 2.8.0 stabilizing a photo dropped its colour profile, so the frames of
+/// a Display P3 photo (most phones) looked greyer than the photo. New frames
+/// say what their colours are; this repairs the ones that do not.
+class FrameColourService {
+  FrameColourService._();
+
+  static final FrameColourService instance = FrameColourService._();
+
+  static const String repairedSetting = 'frame_colours_repaired';
+
+  final Map<int, Future<void>> _repairs = {};
+
+  /// Repairs the existing frames of [projectId], once per project. Stops early
+  /// when [isCancelled]; the next call then does the rest.
+  Future<void> repairProject(
+    int projectId, {
+    required bool Function() isCancelled,
+  }) async {
+    // A pass that is already running may be cancelled by whoever started it.
+    while (_repairs[projectId] != null) {
+      await _repairs[projectId];
+    }
+    if (isCancelled()) return;
+    final repair = _repairProject(projectId, isCancelled);
+    _repairs[projectId] = repair;
+    try {
+      await repair;
+    } finally {
+      _repairs.remove(projectId);
+    }
+  }
+
+  Future<void> _repairProject(
+    int projectId,
+    bool Function() isCancelled,
+  ) async {
+    try {
+      final done = await DB.instance.getSettingValueByTitle(
+        repairedSetting,
+        projectId.toString(),
+      );
+      if (done == 'true') return;
+
+      final photos = await DB.instance.getPhotosByProjectID(projectId);
+      final stabilizedDir = await DirUtils.getStabilizedDirPath(projectId);
+      var repaired = 0;
+      var failed = 0;
+
+      await _forEach(photos, isCancelled, (photo) async {
+        try {
+          final timestamp = photo['timestamp'].toString();
+          final rawPath =
+              await DirUtils.getRawPhotoPathFromTimestampAndProjectId(
+                timestamp,
+                projectId,
+                fileExtension: photo['fileExtension'] as String?,
+              );
+          if (!await File(rawPath).exists()) return;
+          final profile = await readFileColourProfile(rawPath);
+          if (profile.isSrgb) return;
+
+          await _markThumbnail(
+            DirUtils.thumbnailPathForRaw(rawPath, projectId),
+            profile,
+          );
+          for (final orientation in const ['portrait', 'landscape']) {
+            final frame = path.join(
+              stabilizedDir,
+              orientation,
+              '$timestamp.png',
+            );
+            if (!await File(frame).exists() ||
+                await readFileFrameColour(frame) != null) {
+              continue;
+            }
+            await IsolatePool.instance.execute<FrameColour>(
+              'repairFrameColour',
+              {'framePath': frame, 'profile': profile},
+            );
+            await _markThumbnail(
+              FaceStabilizer.getStabThumbnailPath(frame),
+              profile,
+            );
+            repaired++;
+          }
+        } catch (e) {
+          failed++;
+          LogService.instance.log('[COLOUR] Could not repair a frame: $e');
+        }
+      });
+
+      LogService.instance.log(
+        '[COLOUR] Project $projectId: ${photos.length} photos, '
+        '$repaired frames repaired, $failed failed',
+      );
+      if (repaired > 0) await DB.instance.setNewVideoNeeded(projectId);
+      if (failed == 0 && !isCancelled()) {
+        await DB.instance.setSettingByTitle(
+          repairedSetting,
+          'true',
+          projectId.toString(),
+        );
+      }
+    } catch (e) {
+      // Colours are no reason to stop a stabilization or a compile.
+      LogService.instance.log('[COLOUR] Repair stopped: $e');
+    }
+  }
+
+  /// Makes the frames in [framesDir] ready for one video, and returns whether
+  /// any is in Display P3.
+  ///
+  /// FFmpeg gives a frame that does not say what it is the colour space of the
+  /// frame before it, so either all of them say it or none is in Display P3.
+  Future<bool> prepareForVideo(
+    int projectId,
+    String framesDir, {
+    required bool Function() isCancelled,
+  }) async {
+    await repairProject(projectId, isCancelled: isCancelled);
+    final frames = await _scan(framesDir);
+    final p3 = [
+      for (final f in frames.entries)
+        if (f.value == FrameColour.displayP3) f.key,
+    ];
+    if (p3.isEmpty) return false;
+
+    // Display P3 frames on Linux come from a project made elsewhere.
+    final becomesSrgb =
+        frameColourFor(ColourProfile.displayP3) == FrameColour.srgb;
+    final wrong = becomesSrgb
+        ? p3
+        : [
+            for (final f in frames.entries)
+              if (f.value == null) f.key,
+          ];
+    await _forEach(wrong, isCancelled, (frame) async {
+      await IsolatePool.instance.execute<FrameColour>('repairFrameColour', {
+        'framePath': frame,
+        'profile': ColourProfile.srgb,
+      });
+    });
+    return !becomesSrgb;
+  }
+
+  // Not a closure in [prepareForVideo]: it would take the variables there along
+  // to the isolate, and those cannot all be sent.
+  static Future<Map<String, FrameColour?>> _scan(String framesDir) =>
+      Isolate.run(() => _readFrameColours(framesDir));
+
+  static Future<Map<String, FrameColour?>> _readFrameColours(
+    String framesDir,
+  ) async => {
+    await for (final entry in Directory(framesDir).list())
+      if (entry is File && entry.path.toLowerCase().endsWith('.png'))
+        entry.path: await readFileFrameColour(entry.path),
+  };
+
+  /// Puts [profile] on a thumbnail, which has the colour numbers of the photo.
+  Future<void> _markThumbnail(String thumbnail, ColourProfile profile) async {
+    final file = File(thumbnail);
+    if (!await file.exists()) return;
+    final image = await file.readAsBytes();
+    if (hasColourProfile(image)) return;
+    await file.writeAsBytes(embedColourProfile(image, profile), flush: true);
+  }
+
+  /// Runs [action] on every item, as many at a time as there are workers.
+  static Future<void> _forEach<T>(
+    List<T> items,
+    bool Function() isCancelled,
+    Future<void> Function(T item) action,
+  ) async {
+    final left = items.iterator;
+    Future<void> work() async {
+      while (!isCancelled() && left.moveNext()) {
+        await action(left.current);
+      }
+    }
+
+    await Future.wait([for (var i = 0; i < 4; i++) work()]);
+  }
+}
