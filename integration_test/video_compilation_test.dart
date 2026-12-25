@@ -1,12 +1,16 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:agelapse/main.dart' as app;
+import 'package:agelapse/models/video_background.dart';
 import 'package:agelapse/services/database_helper.dart';
 import 'package:agelapse/services/database_import_ffi.dart';
 import 'package:agelapse/utils/video_utils.dart';
 import 'package:agelapse/utils/dir_utils.dart';
+import 'package:agelapse/utils/settings_utils.dart';
 import 'package:agelapse/utils/test_mode.dart' as test_config;
 import 'package:path/path.dart' as p;
 import 'package:image/image.dart' as img;
@@ -60,6 +64,7 @@ void main() {
       int height,
       int frameCount, {
       List<int>? timestamps,
+      List<int>? png,
     }) async {
       final stabDir = await DirUtils.getStabilizedDirPath(projectId);
       final orientationDir = Directory(p.join(stabDir, orientation));
@@ -72,18 +77,19 @@ void main() {
             : 1000000000 + (i * 1000);
         final framePath = p.join(orientationDir.path, '$timestamp.png');
 
-        // Create a simple colored image
-        final image = img.Image(width: width, height: height);
-        // Fill with a gradient color based on frame number
-        final color = img.ColorRgb8(
-          (i * 80) % 256,
-          (i * 60 + 100) % 256,
-          (i * 40 + 50) % 256,
-        );
-        img.fill(image, color: color);
-
-        // Save as PNG
-        final pngBytes = img.encodePng(image);
+        // A simple colored image, a gradient based on the frame number
+        final pngBytes =
+            png ??
+            img.encodePng(
+              img.fill(
+                img.Image(width: width, height: height),
+                color: img.ColorRgb8(
+                  (i * 80) % 256,
+                  (i * 60 + 100) % 256,
+                  (i * 40 + 50) % 256,
+                ),
+              ),
+            );
         await File(framePath).writeAsBytes(pngBytes);
 
         // Add to database
@@ -469,6 +475,94 @@ void main() {
       final videoFile = File(videoPath);
       expect(await videoFile.exists(), isTrue);
       expect(await videoFile.length(), greaterThan(1000));
+    });
+
+    /// Compiles photos with transparent edges over their own blurred copy and
+    /// checks that the video has the size of the photos.
+    Future<void> compileBlurred(
+      WidgetTester tester, {
+      required String resolution,
+      required int width,
+      required int height,
+      required double zoom,
+    }) async {
+      app.main();
+      await tester.pumpAndSettle(const Duration(seconds: 2));
+
+      testProjectId = await DB.instance.addProject(
+        'Video Test Blur',
+        'face',
+        DateTime.now().millisecondsSinceEpoch,
+      );
+      for (final MapEntry(:key, :value) in {
+        'video_resolution': resolution,
+        'project_orientation': 'landscape',
+        'background_color': '#TRANSPARENT',
+        'video_background': const VideoBackground.blurred().toDbValue(),
+        'blur_zoom': '$zoom',
+      }.entries) {
+        await DB.instance.setSettingByTitle(key, value, '$testProjectId');
+      }
+
+      final image = img.Image(width: width, height: height, numChannels: 4);
+      final edge = width ~/ 10;
+      img.fillRect(
+        image,
+        x1: edge,
+        y1: 0,
+        x2: width - edge - 1,
+        y2: height - 1,
+        color: img.ColorRgba8(200, 120, 40, 255),
+      );
+      await setupTestFrames(
+        testProjectId!,
+        'landscape',
+        width,
+        height,
+        2,
+        png: img.encodePng(image, level: 1),
+      );
+
+      final success = await VideoUtils.createTimelapseFromProjectId(
+        testProjectId!,
+        null,
+      );
+      expect(success, isTrue, reason: 'blurred background at zoom $zoom');
+
+      final video = await File(
+        await DirUtils.getVideoOutputPath(testProjectId!, 'landscape'),
+      ).readAsBytes();
+      // The sample description holds the size of the encoded picture.
+      final stsd = latin1.decode(video).indexOf('stsd');
+      expect(stsd, isPositive);
+      final size = ByteData.sublistView(video, stsd + 44, stsd + 48);
+      expect((size.getUint16(0), size.getUint16(2)), (width, height));
+    }
+
+    testWidgets('blurred background keeps the size at any zoom', (
+      tester,
+    ) async {
+      await compileBlurred(
+        tester,
+        resolution: '1080p',
+        width: 1920,
+        height: 1080,
+        zoom: 1.11,
+      );
+    });
+
+    testWidgets('blurred background at 8K', (tester) async {
+      if (!Platform.isLinux && !Platform.isWindows) {
+        markTestSkipped('No 8K encoder on Apple CI and on the emulator');
+        return;
+      }
+      await compileBlurred(
+        tester,
+        resolution: '8K',
+        width: 7680,
+        height: 4320,
+        zoom: SettingsUtil.fallbackBlurZoom,
+      );
     });
 
     testWidgets('handles empty project gracefully', (tester) async {

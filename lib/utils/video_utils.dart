@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show max;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import '../models/video_background.dart';
@@ -993,19 +994,37 @@ class VideoUtils {
   static int blurSigma(int videoHeight, {double strength = 1.0}) =>
       (videoHeight / 54 * strength).round().clamp(1, 100);
 
+  /// How many of the [size] pixels along one side the blurred background is
+  /// made from, and how many those become when zoomed in by [zoom]. The rest is
+  /// never scaled: FFmpeg refuses a picture as large as 8K at 3x.
+  ///
+  /// The scaler looks at neighbouring pixels, so the cut has 4 more on each
+  /// side than end up in the picture. Both numbers are odd or even like [size],
+  /// which keeps the middle of the photo in the middle.
+  @visibleForTesting
+  static (int cut, int zoomed) blurZoomSizes(int size, double zoom) {
+    const margin = 4;
+    final hidden = ((size - size / zoom) / 2).round();
+    final int cut = size - 2 * max(0, hidden - margin);
+    return (cut, size + 2 * ((cut * zoom - size) / 2).round());
+  }
+
   /// Builds the FFmpeg filter for blurred background.
-  /// Splits input, scales up the background copy by [blurZoom]x (pushing
-  /// transparent black edges off-screen), crops back to original size, blurs,
+  /// Splits input, scales up the middle of the background copy by [blurZoom]x
+  /// (leaving out the transparent black edges), crops to the video size, blurs,
   /// then overlays the original frame (with alpha) on top.
   @visibleForTesting
   static String buildBlurFilter(
+    int videoWidth,
     int videoHeight, {
     double blurZoom = 3.0,
     double blurStrength = 1.0,
   }) {
     final sigma = blurSigma(videoHeight, strength: blurStrength);
+    final (cutWidth, zoomedWidth) = blurZoomSizes(videoWidth, blurZoom);
+    final (cutHeight, zoomedHeight) = blurZoomSizes(videoHeight, blurZoom);
     return '[0:v]split=2[orig][bg];'
-        '[bg]format=rgb24,scale=iw*$blurZoom:ih*$blurZoom,crop=iw/$blurZoom:ih/$blurZoom,gblur=sigma=$sigma[blurred];'
+        '[bg]format=rgb24,crop=$cutWidth:$cutHeight,scale=$zoomedWidth:$zoomedHeight,crop=$videoWidth:$videoHeight,gblur=sigma=$sigma[blurred];'
         '[blurred][orig]overlay=0:0:format=gbrp[base]';
   }
 
@@ -2129,6 +2148,7 @@ class VideoUtils {
           projectId.toString(),
         );
         backgroundFilter = buildBlurFilter(
+          videoWidth,
           videoHeight,
           blurZoom: blurZoom,
           blurStrength: blurStrength,
@@ -3163,6 +3183,7 @@ class VideoUtils {
         projectId.toString(),
       );
       backgroundFilterStr = buildBlurFilter(
+        videoWidth,
         videoHeight,
         blurZoom: blurZoom,
         blurStrength: blurStrength,
