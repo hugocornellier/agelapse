@@ -141,7 +141,6 @@ void main() {
       frames: const VideoFrames(),
       videoWidth: 96,
       videoHeight: 64,
-      fps: fps,
     );
     final graph = chain.filterComplex;
     final map = chain.mapLabel;

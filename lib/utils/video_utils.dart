@@ -816,7 +816,7 @@ class VideoUtils {
   /// some noise when it makes one from the other; rounding takes that out. A
   /// 16 bit photo does use the whole range. The filters cut decimals off, hence
   /// the halves. In a planar format `lutrgb` stops at 65280.
-  static String _fromDisplayP3(VideoFrames frames, int fps) {
+  static String _fromDisplayP3(VideoFrames frames) {
     String curves(String curve, String enable) =>
         "lutrgb=r='$curve':g='$curve':b='$curve'$enable";
     String toLinear(String x) =>
@@ -829,7 +829,7 @@ class VideoUtils {
         ? [(displayP3: true, highBitDepth: frames.highBitDepth)]
         : frames.kinds;
     String? enable(bool Function(FrameKind kind) test) =>
-        _enableFor([for (final kind in kinds) test(kind)], fps);
+        _enableFor([for (final kind in kinds) test(kind)]);
     final all = enable((k) => k.displayP3)!;
     final from8 = enable((k) => k.displayP3 && !k.highBitDepth);
     final from16 = enable((k) => k.displayP3 && k.highBitDepth);
@@ -859,10 +859,12 @@ class VideoUtils {
   /// The `enable` option that turns a filter on for the photos where [on] is
   /// true: nothing if that is all of them, and null if it is none.
   ///
+  /// `n` counts the photos: the filter comes before anything that adds or drops
+  /// frames, and `-reinit_filter 0` keeps FFmpeg from starting the graph again.
   /// The expression halves the video at each step, so FFmpeg takes a dozen steps
   /// to find a photo among thousands of changes, and stays far from the 100
   /// levels it allows.
-  static String? _enableFor(List<bool> on, int fps) {
+  static String? _enableFor(List<bool> on) {
     if (!on.contains(true)) return null;
     final changes = [
       for (var i = 1; i < on.length; i++)
@@ -872,10 +874,8 @@ class VideoUtils {
     String find(int from, int to) {
       if (from == to) return on[from == 0 ? 0 : changes[from - 1]] ? '1' : '0';
       final middle = (from + to) ~/ 2;
-      final time = _sendcmdSeconds(
-        dateStampBoundaryMicros(changes[middle], fps),
-      );
-      return 'if(lt(t,$time),${find(from, middle)},${find(middle + 1, to)})';
+      return 'if(lt(n,${changes[middle]}),'
+          '${find(from, middle)},${find(middle + 1, to)})';
     }
 
     return ":enable='${find(0, changes.length)}'";
@@ -922,16 +922,13 @@ class VideoUtils {
   static String oneFrameFormat(
     VideoFrames frames,
     int width,
-    int height,
-    int fps, {
+    int height, {
     required bool hasLutrgb,
   }) {
     final format = 'format=${frames.pixelFormat}';
     final alike = 'scale=$width:$height,$format';
     if (!frames.hasDisplayP3) return alike;
-    final convert = hasLutrgb
-        ? _fromDisplayP3(frames, fps)
-        : _roughFromDisplayP3;
+    final convert = hasLutrgb ? _fromDisplayP3(frames) : _roughFromDisplayP3;
     return '$alike,$convert,$format';
   }
 
@@ -950,8 +947,7 @@ class VideoUtils {
 
   /// Builds the FFmpeg filter_complex string from overlay components.
   ///
-  /// The frames are input [framesInput], [fps] a second, and [frames] says what
-  /// they are; the first step makes them all alike. [hasLutrgb] is whether the
+  /// The frames are input [framesInput], and [frames] says what they are; the first step makes them all alike. [hasLutrgb] is whether the
   /// FFmpeg has that filter, as the bundled builds do. Overlays work on RGB, and
   /// the last step converts to [pixelFormat] with the BT.709 matrix the video is
   /// tagged with. Older versions of FFmpeg use BT.601 when they are not told.
@@ -973,7 +969,6 @@ class VideoUtils {
     required VideoFrames frames,
     required int videoWidth,
     required int videoHeight,
-    required int fps,
     bool hasLutrgb = true,
     int framesInput = 0,
     bool? systemFfmpeg,
@@ -981,7 +976,7 @@ class VideoUtils {
     final String input = '[$framesInput:v]';
     String label = '[photo]';
     final List<String> steps = [
-      '$input${oneFrameFormat(frames, videoWidth, videoHeight, fps, hasLutrgb: hasLutrgb)}$label',
+      '$input${oneFrameFormat(frames, videoWidth, videoHeight, hasLutrgb: hasLutrgb)}$label',
     ];
 
     if (colorOverlayFilter != null && colorOverlayFilter.isNotEmpty) {
@@ -2019,7 +2014,6 @@ class VideoUtils {
         frames: frames,
         videoWidth: videoWidth,
         videoHeight: videoHeight,
-        fps: framerate,
       );
       LogService.instance.log(
         "[VIDEO] Filter chain length: ${filterResult.filterComplex.length}",
@@ -2999,7 +2993,6 @@ class VideoUtils {
       frames: frames,
       videoWidth: videoWidth,
       videoHeight: videoHeight,
-      fps: fps,
       // On Windows any FFmpeg on the PATH stands in if ours cannot be used.
       hasLutrgb: !frames.hasDisplayP3 || await _ffmpegHas(ffmpegExe, 'lutrgb'),
     );

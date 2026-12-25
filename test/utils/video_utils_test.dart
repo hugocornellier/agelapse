@@ -55,7 +55,6 @@ void main() {
         int framesInput = 0,
         VideoFrames frames = const VideoFrames(),
         bool systemFfmpeg = false,
-        int fps = 10,
         bool hasLutrgb = true,
       }) {
         final result = VideoUtils.buildFilterChain(
@@ -68,7 +67,6 @@ void main() {
           frames: frames,
           videoWidth: 1920,
           videoHeight: 1080,
-          fps: fps,
           hasLutrgb: hasLutrgb,
           systemFfmpeg: systemFfmpeg,
         );
@@ -180,8 +178,7 @@ void main() {
               ),
             );
 
-        // Photo 1 is at 0.1 s.
-        const second = ":enable='if(lt(t,0.050000),0,1)'";
+        const second = ":enable='if(lt(n,1),0,1)'";
         expect(
           between([srgb, p3, p3]),
           '[0:v]scale=1920:1080,format=rgb24,format=rgb48,'
@@ -191,10 +188,10 @@ void main() {
         expect(
           between([p3, deep, srgb], highBitDepth: true),
           '[0:v]scale=1920:1080,format=rgb48,format=rgb48,'
-          "${curves(from8, ":enable='if(lt(t,0.050000),1,0)'")},"
-          "${curves(from16, ":enable='if(lt(t,0.150000),if(lt(t,0.050000),0,1),0)'")},"
-          "$matrix:enable='if(lt(t,0.150000),1,0)',"
-          "${curves(toSrgb, ":enable='if(lt(t,0.150000),1,0)'")},"
+          "${curves(from8, ":enable='if(lt(n,1),1,0)'")},"
+          "${curves(from16, ":enable='if(lt(n,2),if(lt(n,1),0,1),0)'")},"
+          "$matrix:enable='if(lt(n,2),1,0)',"
+          "${curves(toSrgb, ":enable='if(lt(n,2),1,0)'")},"
           '$nowSrgb,format=rgb48[photo];[photo]$finish',
         );
         expect(
@@ -210,7 +207,6 @@ void main() {
             (displayP3: i % 3 == 1, highBitDepth: false),
         ];
         final filter = chain(
-          fps: 30,
           frames: VideoFrames(hasDisplayP3: true, kinds: kinds),
         );
         final all = RegExp(r":enable='([^']*)'").allMatches(filter);
@@ -218,14 +214,14 @@ void main() {
         final expression = all.first.group(1)!;
         expect(all.map((m) => m.group(1)).toSet(), {expression});
 
-        // if(lt(t,TIME),BEFORE,AFTER) or a number.
-        (bool, int) valueAt(double t) {
+        // if(lt(n,PHOTO),BEFORE,AFTER) or a number.
+        (bool, int) valueAt(int photo) {
           var at = 0, steps = 0;
-          while (expression.startsWith('if(lt(t,', at)) {
+          while (expression.startsWith('if(lt(n,', at)) {
             steps++;
             final end = expression.indexOf(')', at);
             final before = end + 2;
-            if (t < double.parse(expression.substring(at + 8, end))) {
+            if (photo < int.parse(expression.substring(at + 8, end))) {
               at = before;
               continue;
             }
@@ -242,7 +238,7 @@ void main() {
         }
 
         for (final (i, kind) in kinds.indexed) {
-          final (on, steps) = valueAt(i / 30);
+          final (on, steps) = valueAt(i);
           expect(on, kind.displayP3, reason: 'photo $i');
           expect(steps, lessThan(20));
         }
