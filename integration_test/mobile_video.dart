@@ -5,6 +5,7 @@
 /// integration_test/` won't auto-discover it.
 ///
 /// Run with: `flutter test integration_test/mobile_video.dart -d <device>`
+/// and the decoder that video_decoder.dart describes.
 library;
 
 import 'package:integration_test/integration_test.dart';

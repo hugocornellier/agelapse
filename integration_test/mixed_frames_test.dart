@@ -16,6 +16,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:path/path.dart' as p;
 
 import 'test_utils.dart';
+import 'video_decoder.dart' show decodeVideo;
 
 /// Videos of frames that are not alike: 8 bit frames of JPEGs next to 16 bit
 /// ones of RAW photos, Display P3 next to sRGB, and frames from before the
@@ -25,9 +26,9 @@ import 'test_utils.dart';
 /// lost what was inside the old one: over a solid background photos were
 /// missing or shown twice, and a watermark was gone for the rest of the video.
 ///
-/// Which photo a frame shows, and its colours, are checked on Linux only: the
-/// bundled FFmpegs cannot decode a video. Everywhere else this checks that
-/// there is a video with the right number of frames.
+/// Which photo a frame shows, and its colours, are checked where there is a
+/// decoder: see [decodeVideo]. Elsewhere this only checks the size of the video
+/// and the number of frames.
 ///
 /// Run with: `flutter test integration_test/mixed_frames_test.dart -d macos`
 void main() {
@@ -69,7 +70,8 @@ void main() {
 
   /// A stabilized frame that shows [rgb] (sRGB). With transparency, the left
   /// quarter is transparent.
-  Uint8List encodeFrame(List<int> rgb, _Kind kind) {
+  Uint8List encodeFrame(List<int> rgb, _Kind kind, {bool small = false}) {
+    final (width, height) = small ? (960, 540) : (1280, 720);
     final pixel = kind.deep
         ? Uint16List.fromList([for (final c in rgb.reversed) c * 257])
         : Uint8List.fromList(rgb.reversed.toList());
@@ -108,12 +110,13 @@ void main() {
     final settings = {
       'video_resolution': '1080p',
       'project_orientation': orientation,
-      'video_codec': VideoCodec.h264.name,
+      'video_codec': c.codec.name,
       'framerate': '${c.fps}',
       'framerate_is_default': 'false',
       if (c.background != _Background.none) 'background_color': '#TRANSPARENT',
       'video_background': switch (c.background) {
-        _Background.none => VideoBackground.keepTransparentValue,
+        _Background.none ||
+        _Background.transparent => VideoBackground.keepTransparentValue,
         _Background.blur => VideoBackground.blurredValue,
         _Background.solid => '#102030',
       },
@@ -139,7 +142,7 @@ void main() {
     ).writeAsBytes(img.encodePng(img.Image(width: 640, height: 480)));
     for (final (i, kind) in c.photos.indexed) {
       final ts = '${1700000000000 + i * 86400000}';
-      final png = encodeFrame(photoColours[i], kind);
+      final png = encodeFrame(photoColours[i], kind, small: i == c.smallPhoto);
       await File(p.join(frames, '$ts.png')).writeAsBytes(png);
       await DB.instance.addPhoto(
         ts,
@@ -163,16 +166,24 @@ void main() {
   }
 
   /// The number of frames and their size, from the tables of the only track.
-  ({int count, int width, int height}) readVideo(Uint8List mp4) {
+  ({int count, int width, int height}) readVideo(
+    Uint8List mp4,
+    VideoCodec codec,
+  ) {
     final data = ByteData.sublistView(mp4);
-    int find(String box) {
+    int find(List<String> boxes) {
       for (var at = mp4.length - 32; at >= 4; at--) {
-        if (String.fromCharCodes(mp4, at, at + 4) == box) return at;
+        if (boxes.contains(String.fromCharCodes(mp4, at, at + 4))) return at;
       }
-      throw StateError('no $box in the MP4');
+      throw StateError('no $boxes in the MP4');
     }
 
-    final times = find('stts'), picture = find('avc1');
+    final times = find(['stts']);
+    final picture = find(switch (codec) {
+      VideoCodec.hevc => ['hvc1', 'hev1'],
+      VideoCodec.prores4444 => ['ap4h'],
+      _ => ['avc1'],
+    });
     var count = 0;
     for (var i = 0; i < data.getUint32(times + 8); i++) {
       count += data.getUint32(times + 12 + i * 8);
@@ -184,22 +195,15 @@ void main() {
     );
   }
 
-  Future<void> expectPictures(File video, _Case c, double markOpacity) async {
-    const w = width ~/ 4, h = height ~/ 4, frameSize = w * h * 3;
-    final decoded = await Process.run('ffmpeg', [
-      '-v', 'error', '-i', video.path, '-fps_mode', 'passthrough', //
-      '-vf',
-      'scale=$w:$h:flags=area:in_color_matrix=bt709:in_range=tv,format=rgb24',
-      '-f', 'rawvideo', '-', //
-    ], stdoutEncoding: null);
-    final pixels = decoded.stdout as List<int>;
-    expect(pixels.length % frameSize, 0, reason: '${decoded.stderr}');
+  void expectPictures(Uint8List pixels, _Case c, double markOpacity) {
+    const w = width ~/ 4, h = height ~/ 4, frameSize = w * h * 4;
+    expect(pixels.length % frameSize, 0);
     final count = pixels.length ~/ frameSize;
 
-    /// A pixel of a decoded frame, by its place in the photo.
+    /// A pixel of a decoded frame, by its place in the photo: RGBA.
     List<int> at(int frame, int x, int y) {
-      final start = frame * frameSize + (y ~/ 4 * w + x ~/ 4) * 3;
-      return pixels.sublist(start, start + 3);
+      final start = frame * frameSize + (y ~/ 4 * w + x ~/ 4) * 4;
+      return pixels.sublist(start, start + 4);
     }
 
     int distance(List<int> a, List<num> b) => [
@@ -210,7 +214,7 @@ void main() {
     for (var f = 0; f < count; f++) {
       final photo = at(f, 800, 360);
       final near = [for (final colour in photoColours) distance(photo, colour)];
-      shown.add(near.indexWhere((d) => d <= 8));
+      shown.add(photo[3] < 250 ? -1 : near.indexWhere((d) => d <= 8));
     }
     expect(shown, [
       for (var i = 0; i < c.photos.length; i++)
@@ -219,26 +223,6 @@ void main() {
 
     for (final (f, photo) in shown.indexed) {
       final colour = photoColours[photo];
-      // The left quarter: what is behind the photo.
-      final behind = c.photos[photo].alpha && c.background == _Background.solid
-          ? videoBackground
-          : colour;
-      final left = at(f, 160, 360);
-      expect(
-        distance(left, behind),
-        lessThanOrEqualTo(8),
-        reason: 'left side of frame $f: $left, expected $behind',
-      );
-      final corner = at(f, 100, 650);
-      final marked = [
-        for (final v in behind)
-          c.watermark ? v + (255 - v) * markOpacity : v.toDouble(),
-      ];
-      expect(
-        distance(corner, marked),
-        lessThanOrEqualTo(10),
-        reason: 'watermark of frame $f: $corner, expected $marked',
-      );
       var stamped = 0;
       for (var y = 640; y < height; y += 4) {
         for (var x = 960; x < width; x += 4) {
@@ -250,47 +234,118 @@ void main() {
         c.dateStamp ? greaterThan(20) : 0,
         reason: 'date stamp of frame $f',
       );
+      // The left quarter: what is behind the photo.
+      final behind = c.photos[photo].alpha && c.background == _Background.solid
+          ? videoBackground
+          : colour;
+      final left = at(f, 160, 360);
+      final corner = at(f, 100, 650);
+      if (c.background == _Background.transparent && c.photos[photo].alpha) {
+        expect(left[3], lessThan(5), reason: 'transparency of frame $f');
+        expect(
+          corner[3],
+          c.watermark ? closeTo(255 * markOpacity, 10) : lessThan(5),
+          reason: 'watermark of frame $f',
+        );
+        continue;
+      }
+      expect(left[3], greaterThan(250), reason: 'left side of frame $f');
+      expect(
+        distance(left, behind),
+        lessThanOrEqualTo(8),
+        reason: 'left side of frame $f: $left, expected $behind',
+      );
+      final marked = [
+        for (final v in behind)
+          c.watermark ? v + (255 - v) * markOpacity : v.toDouble(),
+      ];
+      expect(
+        distance(corner, marked),
+        lessThanOrEqualTo(10),
+        reason: 'watermark of frame $f: $corner, expected $marked',
+      );
     }
   }
 
   for (final c in _cases) {
     testWidgets(c.name, (tester) async {
+      if (c.smallPhoto != null && Platform.isLinux) {
+        markTestSkipped('FFmpeg 7.1 and 8.0 can lose photos here');
+        return;
+      }
+      final transparent = c.background == _Background.transparent;
+      final codecs = VideoCodec.availableCodecs(
+        isTransparentVideo: transparent,
+      );
+      if (!transparent && !codecs.contains(c.codec)) {
+        markTestSkipped('The app does not offer ${c.codec.name} here');
+        return;
+      }
+      final codec = transparent ? codecs.single : c.codec;
+      if (codec == VideoCodec.hevc &&
+          (Platform.isMacOS || Platform.isIOS) &&
+          Platform.environment['CI'] == 'true') {
+        markTestSkipped(
+          'HEVC VideoToolbox unavailable on CI (no hardware encoder)',
+        );
+        return;
+      }
+
       final id = await setUpProject(tester, c);
       final published = await VideoUtils.createTimelapseFromProjectId(id, null);
       expect(published, isTrue, reason: 'there should be a video');
       final video = File(
-        await DirUtils.getVideoOutputPath(
-          id,
-          orientation,
-          codec: VideoCodec.h264,
-        ),
+        await DirUtils.getVideoOutputPath(id, orientation, codec: codec),
       );
-      expect(readVideo(await video.readAsBytes()), (
-        count: c.photos.length * c.framesPerPhoto,
-        width: width,
-        height: height,
-      ));
-      if (Platform.isLinux) {
-        final opacity = await SettingsUtil.loadWatermarkOpacity();
-        await expectPictures(video, c, double.parse(opacity));
+      if (codec != VideoCodec.vp9) {
+        expect(readVideo(await video.readAsBytes(), codec), (
+          count: c.photos.length * c.framesPerPhoto,
+          width: width,
+          height: height,
+        ));
       }
+      final pictures = await decodeVideo(video);
+      if (pictures == null) {
+        markTestSkipped('No decoder: the pictures were not checked');
+        return;
+      }
+      final opacity = await SettingsUtil.loadWatermarkOpacity();
+      expectPictures(pictures, c, double.parse(opacity));
     }, timeout: const Timeout(Duration(minutes: 5)));
   }
 }
 
-enum _Background { none, blur, solid }
+/// What is behind the photos. With [none] the photos fill the video, with
+/// [transparent] the video itself has transparency.
+enum _Background { none, blur, solid, transparent }
 
 typedef _Kind = ({bool alpha, bool deep, FrameColour? colour});
 
-typedef _Case = ({
-  String name,
-  _Background background,
-  List<_Kind> photos,
-  int fps,
-  int framesPerPhoto,
-  bool dateStamp,
-  bool watermark,
-});
+class _Case {
+  const _Case(
+    this.name,
+    this.background,
+    this.photos, {
+    this.fps = 3,
+    this.framesPerPhoto = 4,
+    this.dateStamp = false,
+    this.watermark = false,
+    this.codec = VideoCodec.h264,
+    this.smallPhoto,
+  });
+
+  final String name;
+  final _Background background;
+  final List<_Kind> photos;
+  final int fps;
+  final int framesPerPhoto;
+  final bool dateStamp;
+  final bool watermark;
+  final VideoCodec codec;
+
+  /// The photo whose frame is smaller than the others, if any.
+  final int? smallPhoto;
+}
 
 // Frames as the app writes them: of a JPEG and of a RAW or 10 bit photo, with
 // and without a transparent background, and as versions up to 2.8.0 left them.
@@ -317,79 +372,106 @@ const _Kind _clearRawP3 = (
 );
 const _Kind _clearOld = (alpha: true, deep: false, colour: null);
 
+const _everything = [
+  ...[_clear, _rawP3, _clearRaw, _jpeg],
+  ...[_clearP3, _raw, _clearRawP3, _clearOld],
+];
+
 const _cases = <_Case>[
-  (
-    name: 'solid background, every other photo is RAW',
-    background: _Background.solid,
-    photos: [_clear, _clearRaw, _clear, _clearRaw, _clear, _clearRaw],
+  _Case(
+    'solid background, every other photo is RAW',
+    _Background.solid,
+    [_clear, _clearRaw, _clear, _clearRaw, _clear, _clearRaw],
     fps: 1,
     framesPerPhoto: 10,
-    dateStamp: false,
-    watermark: false,
   ),
-  (
-    name: 'solid background, one RAW photo in the middle, with date stamps',
-    background: _Background.solid,
-    photos: [
+  _Case(
+    'solid background, one RAW photo in the middle, with date stamps',
+    _Background.solid,
+    [
       ...[_clear, _clear, _clear, _clearRaw],
       ...[_clear, _clear, _clear, _clear],
     ],
-    fps: 3,
-    framesPerPhoto: 4,
     dateStamp: true,
-    watermark: false,
   ),
-  (
-    name: 'solid background, the first and last photos are RAW',
-    background: _Background.solid,
-    photos: [
+  _Case(
+    'solid background, the first and last photos are RAW',
+    _Background.solid,
+    [
       ...[_clearRaw, _clear, _clear, _clear],
       ...[_clear, _clear, _clear, _clearRaw],
     ],
     fps: 14,
     framesPerPhoto: 1,
-    dateStamp: false,
     watermark: true,
   ),
-  (
-    name: 'solid background, Display P3 and sRGB photos of the same format',
-    background: _Background.solid,
-    photos: [_clearP3, _clear, _clearP3, _clearOld, _clearP3, _clear],
-    fps: 3,
-    framesPerPhoto: 4,
-    dateStamp: false,
-    watermark: false,
-  ),
-  (
-    name: 'solid background, everything at once',
-    background: _Background.solid,
-    photos: [
-      ...[_clear, _rawP3, _clearRaw, _jpeg],
-      ...[_clearP3, _raw, _clearRawP3, _clearOld],
+  _Case(
+    'solid background, every other photo is RAW, 60 photos per second',
+    _Background.solid,
+    [
+      ...[_clear, _clearRaw, _clear, _clearRaw],
+      ...[_clear, _clearRaw, _clear, _clearRaw],
     ],
-    fps: 3,
-    framesPerPhoto: 4,
+    fps: 60,
+    framesPerPhoto: 1,
     dateStamp: true,
     watermark: true,
   ),
-  (
-    name: 'blurred background, everything at once',
-    background: _Background.blur,
-    photos: [
-      ...[_clear, _rawP3, _clearRaw, _jpeg],
-      ...[_clearP3, _raw, _clearRawP3, _clearOld],
-    ],
+  _Case(
+    'solid background, Display P3 and sRGB photos of the same format',
+    _Background.solid,
+    [_clearP3, _clear, _clearP3, _clearOld, _clearP3, _clear],
+  ),
+  _Case('solid background, one frame of another size', _Background.solid, [
+    _clear,
+    _clear,
+    _clear,
+    _clear,
+    _clear,
+    _clear,
+  ], smallPhoto: 2),
+  _Case(
+    'solid background, everything at once',
+    _Background.solid,
+    _everything,
+    dateStamp: true,
+    watermark: true,
+  ),
+  _Case(
+    'solid background, everything at once, HEVC',
+    _Background.solid,
+    _everything,
+    dateStamp: true,
+    watermark: true,
+    codec: VideoCodec.hevc,
+  ),
+  _Case(
+    'blurred background, everything at once',
+    _Background.blur,
+    _everything,
     fps: 1,
     framesPerPhoto: 10,
     dateStamp: true,
     watermark: true,
   ),
-  (
-    name: 'no background, RAW and Display P3 photos, date stamps and watermark',
-    background: _Background.none,
-    photos: [_jpeg, _raw, _jpegP3, _rawP3, _old, _jpeg, _raw, _jpeg],
-    fps: 3,
-    framesPerPhoto: 4,
+  _Case(
+    'blurred background, a single Display P3 photo',
+    _Background.blur,
+    [_clearP3],
+    fps: 1,
+    framesPerPhoto: 10,
+  ),
+  _Case(
+    'transparent video, everything at once',
+    _Background.transparent,
+    _everything,
+    dateStamp: true,
+    watermark: true,
+  ),
+  _Case(
+    'no background, RAW and Display P3 photos, date stamps and watermark',
+    _Background.none,
+    [_jpeg, _raw, _jpegP3, _rawP3, _old, _jpeg, _raw, _jpeg],
     dateStamp: true,
     watermark: true,
   ),

@@ -102,6 +102,17 @@ void main() {
         }
       });
 
+      // Without the format FFmpeg may pick one that has no transparency.
+      test('keeps the transparency of Display P3 photos over a blur', () {
+        expect(
+          chain(
+            background: blur,
+            frames: const VideoFrames(hasDisplayP3: true, hasAlpha: true),
+          ),
+          '[0:v]${fromP3('rgba')}[photo];$blurStep;[base]$finish',
+        );
+      });
+
       test('gives the frames one size and one format that holds them all', () {
         const formats = {
           (false, false): 'rgb24',
