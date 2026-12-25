@@ -177,7 +177,7 @@ class FrameColourService {
     );
     if (p3.isEmpty) return found(hasDisplayP3: false);
 
-    // Display P3 frames on Linux come from a project made elsewhere.
+    // Display P3 frames where none are made come from a project made elsewhere.
     final becomesSrgb =
         frameColourFor(ColourProfile.displayP3) == FrameColour.srgb;
     final wrong = becomesSrgb

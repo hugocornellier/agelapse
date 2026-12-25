@@ -1116,7 +1116,8 @@ class VideoUtils {
   /// [systemFfmpeg] is whether the graph is for the FFmpeg installed on the
   /// system, as on Linux. That one has every filter, but may be too old for
   /// `out_primaries`. The bundled builds are recent, but only have the filters
-  /// listed in `.github/workflows/build-ffmpeg-*.yml`.
+  /// listed in `.github/workflows/build-ffmpeg-*.yml`. The Flatpak's own build
+  /// can run both graphs and gets the same one as the rest of Linux.
   ///
   /// Pure function; all async work (loading settings, generating PNGs) must
   /// be done by the caller before invoking this.
@@ -2854,17 +2855,8 @@ class VideoUtils {
     } else {
       // Linux/macOS path resolution
       if (Platform.isLinux) {
-        // In Flatpak, ffmpeg extension is mounted at /app/lib/ffmpeg/bin/ffmpeg
-        // Check this first before falling back to PATH lookup
-        const flatpakFfmpegExt = '/app/lib/ffmpeg/bin/ffmpeg';
-        if (await File(flatpakFfmpegExt).exists()) {
-          LogService.instance.log(
-            "[VIDEO] Using Flatpak ffmpeg extension: $flatpakFfmpegExt",
-          );
-          return flatpakFfmpegExt;
-        }
-
-        // Also check /app/bin/ffmpeg (if bundled directly in Flatpak)
+        // The Flatpak has its own (flatpak/ffmpeg.yaml). The runtime's
+        // ffmpeg, also on PATH there, cannot draw date stamps.
         const flatpakBundled = '/app/bin/ffmpeg';
         if (await File(flatpakBundled).exists()) {
           LogService.instance.log(

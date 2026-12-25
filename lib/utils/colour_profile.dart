@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart' show getCrc32;
 
+import 'platform_utils.dart';
+
 /// Colour profiles, from the photo to the stabilised frame.
 ///
 /// OpenCV hands back the numbers stored in a photo and drops the profile that
@@ -23,10 +25,11 @@ enum FrameColour { srgb, displayP3 }
 ///
 /// Display P3 frames keep every colour of an iPhone photo, but the export needs
 /// an FFmpeg that can convert them. The app ships one everywhere except on
-/// Linux, where it uses the system FFmpeg, and no distribution has a recent
-/// enough one. Frames are therefore sRGB there.
-FrameColour frameColourFor(ColourProfile profile, {bool? isLinux}) =>
-    (isLinux ?? Platform.isLinux) || profile._hasSrgbPrimaries
+/// Linux, where only the Flatpak has one: elsewhere it uses the system FFmpeg,
+/// and no distribution has a recent enough one. Frames are therefore sRGB there.
+FrameColour frameColourFor(ColourProfile profile, {bool? systemFfmpeg}) =>
+    (systemFfmpeg ?? Platform.isLinux && !isFlatpak) ||
+        profile._hasSrgbPrimaries
     ? FrameColour.srgb
     : FrameColour.displayP3;
 
