@@ -51,9 +51,6 @@ class SettingsUtil {
     return result;
   }
 
-  static Future<bool> loadEnableGrid() async =>
-      _loadBoolSetting('enable_grid', DB.globalSettingFlag, false);
-
   static Future<String> loadCameraFlash(String projectId) async =>
       _loadStringSetting('camera_flash', projectId, "auto");
 

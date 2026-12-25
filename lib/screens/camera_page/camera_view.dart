@@ -105,7 +105,6 @@ class _CameraViewState extends State<CameraView>
   bool closingCamera = false;
   bool _draggingRight = false;
   bool flashEnabled = true;
-  bool enableGrid = false;
   bool modifyGridMode = false;
   double offsetX = 0;
   double offsetY = 0;
@@ -264,10 +263,6 @@ class _CameraViewState extends State<CameraView>
 
     if (widget.forceGridModeEnum != null) {
       _gridMode = GridMode.values[widget.forceGridModeEnum!];
-    } else if (!takingGuidePhoto) {
-      final bool enableGridSetting = await SettingsUtil.loadEnableGrid();
-      if (!mounted) return;
-      setState(() => enableGrid = enableGridSetting);
     }
 
     // Unified camera initialization for ALL platforms

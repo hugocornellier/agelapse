@@ -49,12 +49,6 @@ _Loader _flag(
 final _loaders = <_Loader>[
   // Shared by all projects.
   _flag(
-    'enable_grid',
-    (_) => SettingsUtil.loadEnableGrid(),
-    byDefault: true,
-    shared: true,
-  ),
-  _flag(
     'save_to_camera_roll',
     (_) => SettingsUtil.loadSaveToCameraRoll(),
     shared: true,
