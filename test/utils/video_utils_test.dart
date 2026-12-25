@@ -1,7 +1,8 @@
 import 'dart:io';
 
-import 'package:flutter_test/flutter_test.dart';
+import 'package:agelapse/services/frame_colour_service.dart';
 import 'package:agelapse/utils/video_utils.dart';
+import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('VideoUtils', () {
@@ -9,9 +10,14 @@ void main() {
       const finish =
           'scale=out_color_matrix=bt709:out_range=tv:'
           'out_primaries=bt709:out_transfer=iec61966-2-1,format=yuv420p[vout]';
-      const fromP3 = 'scale=out_primaries=bt709:out_transfer=iec61966-2-1';
+      const fromP3 =
+          'scale=1920:1080:out_primaries=bt709:out_transfer=iec61966-2-1';
+      const p3 = VideoFrames(hasDisplayP3: true);
+      const first = '[0:v]scale=1920:1080,format=rgb24[photo]';
       const solid = '[0:v][1:v]overlay=shortest=1:format=gbrp[base]';
+      const solidStep = '[0:v][photo]overlay=shortest=1:format=gbrp[base]';
       final blur = VideoUtils.buildBlurFilter(1080);
+      final blurStep = blur.replaceFirst('[0:v]', '[photo]');
       final watermark = VideoUtils.getWatermarkFilter(0.8, 'lower left', 10);
 
       DateStampOverlayInfo stamp(String input) => DateStampOverlayInfo(
@@ -27,7 +33,7 @@ void main() {
         int markInput = 0,
         String pixelFormat = 'yuv420p',
         int framesInput = 0,
-        bool p3 = false,
+        VideoFrames frames = const VideoFrames(),
         bool systemFfmpeg = false,
       }) {
         final result = VideoUtils.buildFilterChain(
@@ -37,7 +43,9 @@ void main() {
           watermarkInputIndex: markInput,
           pixelFormat: pixelFormat,
           framesInput: framesInput,
-          hasDisplayP3Frames: p3,
+          frames: frames,
+          videoWidth: 1920,
+          videoHeight: 1080,
           systemFfmpeg: systemFfmpeg,
         );
         expect(result.mapLabel, '[vout]');
@@ -45,8 +53,8 @@ void main() {
       }
 
       test('without overlays only converts to the video', () {
-        expect(chain(), '[0:v]$finish');
-        expect(chain(background: '', mark: ''), '[0:v]$finish');
+        expect(chain(), '$first;[photo]$finish');
+        expect(chain(background: '', mark: ''), '$first;[photo]$finish');
       });
 
       test('uses the pixel format given', () {
@@ -59,7 +67,8 @@ void main() {
       test('tags the video without newer options for the FFmpeg of Linux', () {
         expect(
           chain(systemFfmpeg: true),
-          '[0:v]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,'
+          '$first;[photo]'
+          'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,'
           'setparams=color_primaries=bt709:color_trc=iec61966-2-1[vout]',
         );
       });
@@ -68,7 +77,7 @@ void main() {
         final used = {
           for (final background in [solid, blur])
             for (final step in chain(
-              p3: true,
+              frames: p3,
               background: background,
               framesInput: background == solid ? 1 : 0,
               dateStamp: stamp('base'),
@@ -92,35 +101,58 @@ void main() {
         }
       });
 
-      test('converts Display P3 frames before anything else', () {
-        expect(chain(p3: true), '[0:v]$fromP3[photo];[photo]$finish');
-        expect(
-          chain(p3: true, dateStamp: stamp('0:v')),
-          '[0:v]$fromP3[photo];[photo]drawtext=text=a[dsOut];[dsOut]$finish',
-        );
-        expect(
-          chain(p3: true, background: blur),
-          '[0:v]$fromP3[photo];${blur.replaceFirst('[0:v]', '[photo]')};'
-          '[base]$finish',
-        );
+      test('gives the frames one size and one format that holds them all', () {
+        const formats = {
+          (false, false): 'rgb24',
+          (true, false): 'rgba',
+          (false, true): 'rgb48',
+          (true, true): 'rgba64',
+        };
+        for (final MapEntry(:key, :value) in formats.entries) {
+          final (hasAlpha, highBitDepth) = key;
+          expect(
+            chain(
+              frames: VideoFrames(
+                hasAlpha: hasAlpha,
+                highBitDepth: highBitDepth,
+              ),
+            ),
+            '[0:v]scale=1920:1080,format=$value[photo];[photo]$finish',
+          );
+          expect(
+            chain(
+              frames: VideoFrames(
+                hasDisplayP3: true,
+                hasAlpha: hasAlpha,
+                highBitDepth: highBitDepth,
+              ),
+            ),
+            '[0:v]$fromP3,format=$value[photo];[photo]$finish',
+          );
+        }
       });
 
-      test('converts the frames, not the background colour before them', () {
+      test('starts with the frames, not the background colour before them', () {
         expect(
-          chain(p3: true, background: solid, framesInput: 1),
-          '[1:v]$fromP3[photo];'
-          '[0:v][photo]overlay=shortest=1:format=gbrp[base];[base]$finish',
+          chain(background: solid, framesInput: 1),
+          '[1:v]scale=1920:1080,format=rgb24[photo];$solidStep;[base]$finish',
         );
+        expect(
+          chain(background: solid, framesInput: 1, frames: p3),
+          '[1:v]$fromP3,format=rgb24[photo];$solidStep;[base]$finish',
+        );
+        expect(chain(background: blur), '$first;$blurStep;[base]$finish');
       });
 
       test('puts the date stamp on the frames or the background', () {
         expect(
           chain(dateStamp: stamp('0:v')),
-          '[0:v]drawtext=text=a[dsOut];[dsOut]$finish',
+          '$first;[photo]drawtext=text=a[dsOut];[dsOut]$finish',
         );
         expect(
           chain(background: solid, framesInput: 1, dateStamp: stamp('base')),
-          '$solid;[base]drawtext=text=a[dsOut];[dsOut]$finish',
+          '[1:v]scale=1920:1080,format=rgb24[photo];$solidStep;'
+          '[base]drawtext=text=a[dsOut];[dsOut]$finish',
         );
       });
 
@@ -131,15 +163,11 @@ void main() {
 
         expect(
           chain(mark: watermark, markInput: 1),
-          '${marked('[0:v]', 1)};[marked]$finish',
-        );
-        expect(
-          chain(p3: true, mark: watermark, markInput: 1),
-          '[0:v]$fromP3[photo];${marked('[photo]', 1)};[marked]$finish',
+          '$first;${marked('[photo]', 1)};[marked]$finish',
         );
         expect(
           chain(background: blur, mark: watermark, markInput: 2),
-          '$blur;${marked('[base]', 2)};[marked]$finish',
+          '$first;$blurStep;${marked('[base]', 2)};[marked]$finish',
         );
         expect(
           chain(
@@ -149,10 +177,18 @@ void main() {
             mark: watermark,
             markInput: 5,
           ),
-          '$solid;[base]drawtext=text=a[dsOut];'
+          '[1:v]scale=1920:1080,format=rgb24[photo];$solidStep;'
+          '[base]drawtext=text=a[dsOut];'
           '${marked('[dsOut]', 5)};[marked]$finish',
         );
       });
+    });
+
+    test('frames of another format do not start a new filter graph', () {
+      expect(
+        VideoUtils.framesInputArgs(10).join(' '),
+        '-reinit_filter 0 -r 10 -f concat -safe 0',
+      );
     });
 
     group('pickBitrateKbps', () {

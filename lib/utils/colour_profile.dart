@@ -428,14 +428,25 @@ FrameColour? readFrameColour(Uint8List png) {
 }
 
 /// [readFrameColour] for a file.
-Future<FrameColour?> readFileFrameColour(String path) async {
+Future<FrameColour?> readFileFrameColour(String path) async =>
+    readFrameColour(await readFrameHead(path));
+
+/// The start of a frame: its header and, if it has one, its `cICP` chunk.
+Future<Uint8List> readFrameHead(String path) async {
   final file = await File(path).open();
   try {
-    return readFrameColour(await file.read(frameColourHeadLength));
+    return await file.read(frameColourHeadLength);
   } finally {
     await file.close();
   }
 }
+
+/// Whether the pixels of a PNG have transparency and more than 8 bits, or null
+/// if [head] is not the start of a PNG.
+({bool hasAlpha, bool highBitDepth})? readFrameFormat(Uint8List head) =>
+    _isPng(head)
+    ? (hasAlpha: head[25] & 4 != 0, highBitDepth: head[24] > 8)
+    : null;
 
 String _ascii(Uint8List b, int at, int length) =>
     String.fromCharCodes(b, at, at + length);
