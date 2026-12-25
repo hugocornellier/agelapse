@@ -1,14 +1,17 @@
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as path;
 
 import '../utils/colour_profile.dart';
 import '../utils/dir_utils.dart';
+import '../utils/frame_encoder.dart';
 import 'database_helper.dart';
 import 'face_stabilizer.dart';
 import 'isolate_pool.dart';
 import 'log_service.dart';
+import 'stabilization_settings.dart';
 
 /// Keeps the colour spaces of stabilized frames known.
 ///
@@ -20,11 +23,14 @@ class FrameColourService {
 
   static final FrameColourService instance = FrameColourService._();
 
+  /// 'false', 'true', or the timestamps of the photos that could not be repaired
+  /// yet, because the original is not there (say on a drive that is not
+  /// connected). Their frames look as before until it is.
   static const String repairedSetting = 'frame_colours_repaired';
 
   final Map<int, Future<void>> _repairs = {};
 
-  /// Repairs the existing frames of [projectId], once per project. Stops early
+  /// Repairs the existing frames of [projectId], once per photo. Stops early
   /// when [isCancelled]; the next call then does the rest.
   Future<void> repairProject(
     int projectId, {
@@ -54,22 +60,32 @@ class FrameColourService {
         projectId.toString(),
       );
       if (done == 'true') return;
+      final left = done == 'false' ? null : done.split(',').toSet();
 
-      final photos = await DB.instance.getPhotosByProjectID(projectId);
+      final photos = [
+        for (final photo in await DB.instance.getPhotosByProjectID(projectId))
+          if (left?.contains(photo['timestamp'].toString()) ?? true) photo,
+      ];
+      final background = (await StabilizationSettings.load(
+        projectId,
+      )).backgroundColorBGR;
       final stabilizedDir = await DirUtils.getStabilizedDirPath(projectId);
       var repaired = 0;
-      var failed = 0;
+      final pending = <String>[];
 
       await _forEach(photos, isCancelled, (photo) async {
+        final timestamp = photo['timestamp'].toString();
         try {
-          final timestamp = photo['timestamp'].toString();
           final rawPath =
               await DirUtils.getRawPhotoPathFromTimestampAndProjectId(
                 timestamp,
                 projectId,
                 fileExtension: photo['fileExtension'] as String?,
               );
-          if (!await File(rawPath).exists()) return;
+          if (!await File(rawPath).exists()) {
+            pending.add(timestamp);
+            return;
+          }
           final profile = await readFileColourProfile(rawPath);
           if (profile.isSrgb) return;
 
@@ -83,35 +99,50 @@ class FrameColourService {
               orientation,
               '$timestamp.png',
             );
-            if (!await File(frame).exists() ||
-                await readFileFrameColour(frame) != null) {
-              continue;
+            if (!await File(frame).exists()) continue;
+            final marked = await readFileFrameColour(frame);
+            // [prepareForVideo] had to call it sRGB without the original.
+            final isGuess =
+                left != null &&
+                marked == FrameColour.srgb &&
+                frameColourFor(profile) != FrameColour.srgb;
+            if (marked != null && !isGuess) continue;
+            await IsolatePool.instance
+                .execute<FrameColour>('repairFrameColour', {
+                  'framePath': frame,
+                  'profile': profile,
+                  'backgroundColorBGR': background,
+                  'ignoreMark': isGuess,
+                });
+            final thumbnail = FaceStabilizer.getStabThumbnailPath(frame);
+            if (repairedBorder(background, profile) == null) {
+              await _markThumbnail(thumbnail, profile);
+            } else if (await File(thumbnail).exists()) {
+              final jpg = await IsolatePool.instance.execute<Uint8List>(
+                'thumbnailFromPng',
+                {'bytes': await File(frame).readAsBytes()},
+              );
+              if (jpg != null) {
+                await File(thumbnail).writeAsBytes(jpg, flush: true);
+              }
             }
-            await IsolatePool.instance.execute<FrameColour>(
-              'repairFrameColour',
-              {'framePath': frame, 'profile': profile},
-            );
-            await _markThumbnail(
-              FaceStabilizer.getStabThumbnailPath(frame),
-              profile,
-            );
             repaired++;
           }
         } catch (e) {
-          failed++;
+          pending.add(timestamp);
           LogService.instance.log('[COLOUR] Could not repair a frame: $e');
         }
       });
 
       LogService.instance.log(
         '[COLOUR] Project $projectId: ${photos.length} photos, '
-        '$repaired frames repaired, $failed failed',
+        '$repaired frames repaired, ${pending.length} photos left',
       );
       if (repaired > 0) await DB.instance.setNewVideoNeeded(projectId);
-      if (failed == 0 && !isCancelled()) {
+      if (!isCancelled()) {
         await DB.instance.setSettingByTitle(
           repairedSetting,
-          'true',
+          pending.isEmpty ? 'true' : pending.join(','),
           projectId.toString(),
         );
       }

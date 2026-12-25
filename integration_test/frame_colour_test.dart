@@ -20,6 +20,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'display_p3_avif.dart';
 import 'display_p3_heic.dart';
 import 'test_utils.dart';
 import 'video_decoder.dart';
@@ -132,8 +133,8 @@ void main() {
     expectNear(meanSrgb(frame), inSrgb, 2);
   });
 
-  /// The frame of a HEIC photo that fills it, with the size of the photo.
-  Future<(Uint8List, (int, int))> heicFrame(String path) async {
+  /// The frame of a photo that fills it, with the size of the photo.
+  Future<(Uint8List, (int, int))> photoFrame(String path) async {
     final photo = await FormatDecodeUtils.loadCvCompatibleBytes(path);
     final size = img.PngDecoder().startDecode(photo!)!;
     final frame = await StabUtils.generateStabilizedImageBytesCVAsync(
@@ -149,24 +150,31 @@ void main() {
     return (frame, (size.width, size.height));
   }
 
-  testWidgets('a HEIC photo keeps its colours', (tester) async {
-    await launchApp(tester);
-    final folder = await (await getTemporaryDirectory()).createTemp('heic');
-    try {
-      final file = File(p.join(folder.path, 'photo.heic'));
-      await file.writeAsBytes(displayP3Heic);
-      final (frame, size) = await heicFrame(file.path);
-      expect(size, (480, 640));
-      // The patches in sRGB, by LittleCMS and ColorSync. Without the profile
-      // each is 13 to 20 off in one channel.
-      expectNear(meanSrgb(frame, 0.1, 0.1, 0.4, 0.4), [216, 81, 62], 3);
-      expectNear(meanSrgb(frame, 0.6, 0.1, 0.9, 0.4), [100, 182, 102], 3);
-      expectNear(meanSrgb(frame, 0.1, 0.6, 0.4, 0.9), [67, 121, 206], 3);
-      expectNear(meanSrgb(frame, 0.6, 0.6, 0.9, 0.9), [216, 179, 71], 3);
-    } finally {
-      await deleteQuietly(folder);
-    }
-  });
+  final patches = {
+    'a HEIC photo': ('heic', displayP3Heic),
+    for (final MapEntry(key: how, value: avif) in displayP3Avifs.entries)
+      'an AVIF photo with $how': ('avif', avif),
+  };
+  for (final MapEntry(key: name, value: (type, bytes)) in patches.entries) {
+    testWidgets('$name keeps its colours', (tester) async {
+      await launchApp(tester);
+      final folder = await (await getTemporaryDirectory()).createTemp(type);
+      try {
+        final file = File(p.join(folder.path, 'photo.$type'));
+        await file.writeAsBytes(bytes);
+        final (frame, size) = await photoFrame(file.path);
+        expect(size, (480, 640));
+        // The patches in sRGB, by LittleCMS and ColorSync. Without the profile
+        // each is 13 to 20 off in one channel.
+        expectNear(meanSrgb(frame, 0.1, 0.1, 0.4, 0.4), [216, 81, 62], 3);
+        expectNear(meanSrgb(frame, 0.6, 0.1, 0.9, 0.4), [100, 182, 102], 3);
+        expectNear(meanSrgb(frame, 0.1, 0.6, 0.4, 0.9), [67, 121, 206], 3);
+        expectNear(meanSrgb(frame, 0.6, 0.6, 0.9, 0.9), [216, 179, 71], 3);
+      } finally {
+        await deleteQuietly(folder);
+      }
+    });
+  }
 
   // A photo of an iPhone 12 Pro. The app on a phone does not have the file.
   if (!Platform.isAndroid && !Platform.isIOS) {
@@ -174,7 +182,9 @@ void main() {
       tester,
     ) async {
       await launchApp(tester);
-      final (frame, size) = await heicFrame(getFixturePath('sample-heic.HEIC'));
+      final (frame, size) = await photoFrame(
+        getFixturePath('sample-heic.HEIC'),
+      );
       expect(size, (4032, 3024));
       // What ColorSync gives for the green plants in sRGB. In Display P3 they
       // are (170, 182, 102).
@@ -189,8 +199,9 @@ void main() {
   /// Two Display P3 photos and an sRGB one of the same colour, with frames as
   /// versions up to 2.8.0 left them: the numbers of the photo, no profile.
   /// Over a [background] they are transparent around the middle, and what is
-  /// hidden there is [hidden].
-  Future<int> oldProject(String? background) async {
+  /// hidden there is [hidden]. Or the photo has a [border], painted with its
+  /// sRGB numbers.
+  Future<int> oldProject(String? background, {List<int>? border}) async {
     final id = projectId = await DB.instance.addProject(
       'Frame colours',
       'face',
@@ -202,6 +213,9 @@ void main() {
       'framerate': '10',
       'framerate_is_default': 'false',
       if (background != null) 'background_color': '#TRANSPARENT',
+      if (border != null)
+        'background_color':
+            '#${border.map((v) => v.toRadixString(16).padLeft(2, '0')).join()}',
       'video_background': ?background,
     };
     for (final s in settings.entries) {
@@ -223,12 +237,18 @@ void main() {
 
       final colour = img.ColorRgba8(rgb[0], rgb[1], rgb[2], 255);
       final frame = img.Image(width: 1920, height: 1080, numChannels: 4);
-      if (background == null) {
+      if (background == null && border == null) {
         img.fill(frame, color: colour);
       } else {
+        final around = border ?? hidden;
         img.fill(
           frame,
-          color: img.ColorRgba8(hidden[0], hidden[1], hidden[2], 0),
+          color: img.ColorRgba8(
+            around[0],
+            around[1],
+            around[2],
+            border == null ? 0 : 255,
+          ),
         );
         img.fillRect(frame, x1: 480, y1: 270, x2: 1439, y2: 809, color: colour);
       }
@@ -262,6 +282,70 @@ void main() {
     }
     return id;
   }
+
+  testWidgets('an old border keeps its colour, and a photo that is not there '
+      'is repaired when it is back', (tester) async {
+    await launchApp(tester);
+    const border = [30, 58, 138];
+    final id = await oldProject(null, border: border);
+    final dir = p.join(await DirUtils.getStabilizedDirPath(id), orientation);
+    final frames = [
+      for (var i = 0; i < 3; i++)
+        File(p.join(dir, '${1700000000000 + i * 86400000}.png')),
+    ];
+    final raw = File(
+      p.join(await DirUtils.getRawPhotoDirPath(id), '1700000000000.jpg'),
+    );
+    final away = await raw.rename('${raw.path}.away');
+
+    Future<String> state() => DB.instance.getSettingValueByTitle(
+      FrameColourService.repairedSetting,
+      '$id',
+    );
+    Future<void> repair() =>
+        FrameColourService.instance.repairProject(id, isCancelled: () => false);
+    Future<void> expectRight(File file) async {
+      final frame = await file.readAsBytes();
+      expect(readFrameColour(frame), frameSpace);
+      expectNear(meanSrgb(frame, 0.3, 0.3, 0.7, 0.7), inSrgb, 1);
+      expectNear(meanSrgb(frame, 0.02, 0.02, 0.2, 0.98), border, 1);
+      expectNear(meanSrgb(frame, 0.02, 0.02, 0.98, 0.2), border, 1);
+      // The thumbnail is made from the repaired frame.
+      final jpg = await File(
+        FaceStabilizer.getStabThumbnailPath(file.path),
+      ).readAsBytes();
+      final corner = img.decodeJpg(jpg)!.getPixel(10, 10);
+      final bgr = Uint8List.fromList([
+        for (final v in [corner.b, corner.g, corner.r]) v.toInt(),
+      ]);
+      convertPixels(
+        bgr,
+        channels: 3,
+        is16Bit: false,
+        from: readColourProfile(jpg),
+        to: FrameColour.srgb,
+      );
+      expectNear(bgr.reversed.toList(), border, 4);
+    }
+
+    await repair();
+    expect(await state(), '1700000000000');
+    expect(await readFileFrameColour(frames[0].path), isNull);
+    await expectRight(frames[2]);
+
+    // A video in between has to call the frame something.
+    await FrameColourService.instance.prepareForVideo(
+      dir,
+      isCancelled: () => false,
+    );
+    await repair();
+    expect(await state(), '1700000000000');
+
+    await away.rename(raw.path);
+    await repair();
+    expect(await state(), 'true');
+    await expectRight(frames[0]);
+  });
 
   // The colour around the photo in the video. The blur is of the middle of the
   // photo.

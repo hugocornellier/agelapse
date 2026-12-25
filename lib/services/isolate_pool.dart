@@ -705,6 +705,8 @@ class IsolatePool {
         return repairFrameColour(
           params['framePath'] as String,
           params['profile'] as ColourProfile,
+          backgroundBgr: params['backgroundColorBGR'] as List<int>?,
+          ignoreMark: params['ignoreMark'] as bool? ?? false,
         );
 
       case 'clearMatCache':

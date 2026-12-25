@@ -20,6 +20,72 @@ cv.Scalar frameBorder(
   return cv.Scalar(bgr[0] * top, bgr[1] * top, bgr[2] * top, top);
 }
 
+/// What the border of a frame from before colours were handled has to become.
+/// It was painted with the sRGB numbers of [backgroundBgr] among pixels in
+/// [profile]. Null when those are the right numbers, as they are for black.
+List<int>? repairedBorder(List<int>? backgroundBgr, ColourProfile profile) {
+  if (backgroundBgr == null) return null;
+  final bgr = [
+    for (final v in backgroundInProfile(backgroundBgr, profile))
+      (v * 255).round(),
+  ];
+  for (var i = 0; i < 3; i++) {
+    if (bgr[i] != backgroundBgr[i]) return bgr;
+  }
+  return null;
+}
+
+/// Repaints the border of [frame] from [old] to [bgr]. Returns whether it has
+/// one.
+///
+/// The photo in a frame is a turned rectangle, so every pixel of the border can
+/// be reached from an edge in a straight line.
+bool _repaintBorder(cv.Mat frame, List<int> old, List<int> bgr) {
+  // A border of 16 bits was nearly black: the numbers were not scaled.
+  if (frame.type.depth != cv.MatType.CV_8U || frame.channels != 3) return false;
+  final px = frame.data;
+  final width = frame.cols, height = frame.rows;
+  bool isBorder(int x, int y) {
+    final i = (y * width + x) * 3;
+    return px[i] == old[0] && px[i + 1] == old[1] && px[i + 2] == old[2];
+  }
+
+  final left = Int32List(height), right = Int32List(height);
+  for (var y = 0; y < height; y++) {
+    var a = 0, b = width - 1;
+    while (a < width && isBorder(a, y)) {
+      a++;
+    }
+    while (b > a && isBorder(b, y)) {
+      b--;
+    }
+    left[y] = a;
+    right[y] = b;
+  }
+  final top = Int32List(width), bottom = Int32List(width);
+  for (var x = 0; x < width; x++) {
+    var a = 0, b = height - 1;
+    while (a < height && isBorder(x, a)) {
+      a++;
+    }
+    while (b > a && isBorder(x, b)) {
+      b--;
+    }
+    top[x] = a;
+    bottom[x] = b;
+  }
+  var found = false;
+  for (var y = 0; y < height; y++) {
+    for (var x = 0; x < width; x++) {
+      if (x < left[y] || x > right[y] || y < top[x] || y > bottom[x]) {
+        px.setAll((y * width + x) * 3, bgr);
+        found = true;
+      }
+    }
+  }
+  return found;
+}
+
 /// Encodes a stabilised [frame] whose pixels are in [profile], in the colour
 /// space for its frame and marked as such. May change the pixels of [frame].
 Uint8List? encodeFrame(
@@ -48,30 +114,42 @@ Uint8List? encodeFrame(
 /// space.
 ///
 /// Frames from before they were marked hold the colour numbers of their photo:
-/// those are in its [profile].
+/// those are in its [profile], around them a border of [backgroundBgr]. With
+/// [ignoreMark] the frame is such a one although it is marked.
 ///
 /// Returns null when the frame was replaced meanwhile. The replacement is
 /// already right.
 Future<FrameColour?> repairFrameColour(
   String framePath,
-  ColourProfile profile,
-) async {
+  ColourProfile profile, {
+  List<int>? backgroundBgr,
+  bool ignoreMark = false,
+}) async {
   final file = File(framePath);
   final before = await file.stat();
-  final marked = await readFileFrameColour(framePath);
+  final marked = ignoreMark ? null : await readFileFrameColour(framePath);
   final current = marked != null ? ColourProfile.ofFrame(marked) : profile;
   final colour = frameColourFor(current);
   if (marked == colour) return colour;
+  final border = marked == null ? repairedBorder(backgroundBgr, profile) : null;
 
   final Uint8List png = await file.readAsBytes();
   final Uint8List repaired;
-  if (current.isSrgb || current.isDisplayP3 && colour != FrameColour.srgb) {
+  final isRight =
+      current.isSrgb || current.isDisplayP3 && colour != FrameColour.srgb;
+  if (border == null && isRight) {
     repaired = tagFrame(png, colour);
   } else {
     final frame = cv.imdecode(png, cv.IMREAD_UNCHANGED);
     try {
+      final isRepainted =
+          border != null &&
+          !frame.isEmpty &&
+          _repaintBorder(frame, backgroundBgr!, border);
       final encoded = frame.isEmpty
           ? null
+          : isRight && !isRepainted
+          ? tagFrame(png, colour)
           : encodeFrame(frame, current, compression: 1);
       if (encoded == null) {
         throw FileSystemException('Could not convert the frame', framePath);
