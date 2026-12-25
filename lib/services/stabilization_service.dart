@@ -1085,7 +1085,10 @@ class StabilizationService {
           case CompileOutcome.cancelled:
             throw const CancelledException('Video compile was cancelled');
           case CompileOutcome.failed:
-            return _VideoCompileResult.failed('the video could not be encoded');
+            return _VideoCompileResult.failed(
+              VideoCompileCoordinator.instance.failureMessage(projectId) ??
+                  'the video could not be encoded',
+            );
         }
       }
 

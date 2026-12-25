@@ -354,6 +354,17 @@ class CreatePageState extends State<CreatePage>
           loadingComplete = true;
           loadingText = "Failed to compile video";
         });
+        // The page itself only goes back to the compile options.
+        final reason =
+            VideoCompileCoordinator.instance.failureMessage(widget.projectId) ??
+            'the video could not be encoded. '
+                'Please send us your logs (Info > Export Logs)';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Video compilation failed: $reason.'),
+            backgroundColor: AppColors.danger,
+          ),
+        );
     }
   }
 
