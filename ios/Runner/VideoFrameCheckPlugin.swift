@@ -82,9 +82,16 @@ class VideoFrameCheckPlugin: NSObject, FlutterPlugin {
                 return reply(frames, AVError(.fileFormatNotRecognized))
             }
             let reader = try AVAssetReader(asset: asset)
+            // Asking for 8 bit pictures of a 10 bit video doubles the time.
+            let format = try await track.load(.formatDescriptions).first
+            let bits = format.flatMap {
+                CMFormatDescriptionGetExtension(
+                    $0, extensionKey: kCMFormatDescriptionExtension_BitsPerComponent)
+            } as? Int
             let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-                kCVPixelBufferPixelFormatTypeKey as String:
-                    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                kCVPixelBufferPixelFormatTypeKey as String: (bits ?? 8) > 8
+                    ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+                    : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             ])
             output.alwaysCopiesSampleData = false
             reader.add(output)
