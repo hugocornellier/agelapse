@@ -71,6 +71,82 @@ void main() {
       }
     });
 
+    test('takes only the curve of sRGB for Display P3', () {
+      final avif = displayP3Avifs['colour numbers']!;
+      final at = String.fromCharCodes(avif).indexOf('nclx');
+      expect(avif.sublist(at + 4, at + 8), [0, 12, 0, 13]);
+      // BT.709, PQ and HLG.
+      for (final curve in [1, 16, 18]) {
+        final other = Uint8List.fromList(avif)..[at + 7] = curve;
+        expect(readColourProfile(other).isSrgb, isTrue, reason: '$curve');
+      }
+    });
+
+    test('an ICC profile counts more than colour numbers', () {
+      List<int> box(String type, List<int> body) => [
+        ...(ByteData(4)..setUint32(0, body.length + 8)).buffer.asUint8List(),
+        ...type.codeUnits,
+        ...body,
+      ];
+      final icc = readColourProfile(
+        _load('$_fixtures/sample_cats/day2.jpg'),
+      ).icc!;
+      final numbers = box('colr', [...'nclx'.codeUnits, 0, 12, 0, 13, 0, 0, 0]);
+      final profile = box('colr', [...'prof'.codeUnits, ...icc]);
+      for (final properties in [
+        [...numbers, ...profile],
+        [...profile, ...numbers],
+      ]) {
+        final heic = Uint8List.fromList([
+          ...box('ftyp', 'heic0000'.codeUnits),
+          ...box('meta', [0, 0, 0, 0, ...box('iprp', box('ipco', properties))]),
+          ...box('mdat', Uint8List(16)),
+        ]);
+        expect(readColourProfile(heic).icc, icc);
+      }
+    });
+
+    test('puts the parts of a profile in a JPEG in order', () {
+      List<int> part(int number, List<int> icc) {
+        final length = icc.length + 16;
+        return [
+          ...[0xFF, 0xE2, length >> 8, length & 255],
+          ...'ICC_PROFILE\u0000'.codeUnits,
+          ...[number, 2],
+          ...icc,
+        ];
+      }
+
+      final jpeg = Uint8List.fromList([
+        ...[0xFF, 0xD8],
+        ...part(2, displayP3Icc.sublist(200)),
+        ...part(1, displayP3Icc.sublist(0, 200)),
+        // The start of the pixels.
+        ...[0xFF, 0xDA, 0, 2],
+      ]);
+      expect(readColourProfile(jpeg).isDisplayP3, isTrue);
+    });
+
+    test('reads the profile of a WebP', () {
+      List<int> chunk(String type, List<int> body) => [
+        ...type.codeUnits,
+        ...(ByteData(
+          4,
+        )..setUint32(0, body.length, Endian.little)).buffer.asUint8List(),
+        ...body,
+        if (body.length.isOdd) 0,
+      ];
+      final chunks = [
+        ...chunk('VP8X', [0x20, ...Uint8List(9)]),
+        ...chunk('ICCP', displayP3Icc),
+        ...chunk('VP8 ', Uint8List(16)),
+      ];
+      final webp = Uint8List.fromList(
+        chunk('RIFF', [...'WEBP'.codeUnits, ...chunks]),
+      );
+      expect(readColourProfile(webp).isDisplayP3, isTrue);
+    });
+
     test('reads a file the same way', () async {
       for (final name in ['sample_cats/day4.jpg', 'sample-heic.HEIC']) {
         final profile = await readFileColourProfile('$_fixtures/$name');
@@ -148,6 +224,25 @@ void main() {
       expect(tagFrame(srgb, FrameColour.displayP3), p3);
       expect(img.decodePng(p3)!.width, 4);
       expect(String.fromCharCodes(srgb), isNot(contains('iCCP')));
+      // What a reader sees that does not know cICP, which is at 33 to 49.
+      final unknown = Uint8List.fromList([
+        ...p3.sublist(0, 33),
+        ...p3.sublist(49),
+      ]);
+      expect(readFrameColour(unknown), isNull);
+      expect(readColourProfile(unknown).isDisplayP3, isTrue);
+    });
+
+    test('carries a profile between files, unless there is one', () async {
+      final dir = Directory.systemTemp.createTempSync('colour_profile');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final out = File('${dir.path}/out.jpg')
+        ..writeAsBytesSync(img.encodeJpg(small));
+      await carryFileColourProfile('$_fixtures/sample_cats/day4.jpg', out.path);
+      final once = out.readAsBytesSync();
+      expect(readColourProfile(once).isDisplayP3, isTrue);
+      await carryFileColourProfile('$_fixtures/sample_cats/day2.jpg', out.path);
+      expect(out.readAsBytesSync(), once);
     });
 
     test('carries a profile from a photo to a JPEG and a PNG', () {

@@ -153,22 +153,25 @@ void main() {
         )..writeAsBytesSync(old)).path;
         expect(await isFrame16Bit(path), is16Bit);
         final space = frameColourFor(profile);
+        final thumbnail = File('${dir.path}/thumbnail.jpg')
+          ..writeAsBytesSync([1]);
         Uint8List? forThumbnail;
         expect(
           await repairFrameColour(
             path,
             profile,
             backgroundBgr: background,
-            onNewBorder: (frame) async {
-              // Cut off here, the repair has to be done again.
-              expect(await readFileFrameColour(path), isNull);
+            thumbnailPath: thumbnail.path,
+            makeThumbnail: (frame) {
               forThumbnail = frame;
+              return Uint8List.fromList([2]);
             },
           ),
           space,
         );
         final repaired = File(path).readAsBytesSync();
         expect(forThumbnail, repaired);
+        expect(thumbnail.readAsBytesSync(), [2]);
         // Again changes nothing.
         await repairFrameColour(path, profile, backgroundBgr: background);
         expect(File(path).readAsBytesSync(), repaired);
@@ -251,6 +254,81 @@ void main() {
           to: FrameColour.srgb,
         );
         expectNear(shown, background);
+      }
+    });
+
+    test('does not undo what was saved meanwhile', () async {
+      final old = cv
+          .imencode('.png', stabilized(cv.Scalar(138, 58, 30), is16Bit: false))
+          .$2;
+      final path = '${dir.path}/frame.png';
+      final thumbnail = File('${dir.path}/thumbnail.jpg');
+      // Only the date tells the first from the old frame, only the size the
+      // second.
+      for (final length in [old.length, old.length + 1]) {
+        File(path)
+          ..writeAsBytesSync(old)
+          ..setLastModifiedSync(DateTime(2020));
+        thumbnail.writeAsBytesSync([1]);
+        final saved = Uint8List(length);
+        expect(
+          await repairFrameColour(
+            path,
+            ColourProfile.displayP3,
+            backgroundBgr: background,
+            thumbnailPath: thumbnail.path,
+            makeThumbnail: (_) {
+              File(path).writeAsBytesSync(saved);
+              if (length != old.length) {
+                File(path).setLastModifiedSync(DateTime(2020));
+              }
+              return Uint8List.fromList([2]);
+            },
+          ),
+          isNull,
+        );
+        expect(File(path).readAsBytesSync(), saved);
+        expect(thumbnail.readAsBytesSync(), [1]);
+        expect(dir.listSync(), hasLength(2));
+      }
+    });
+
+    test('is repaired again when the thumbnail could not be written', () async {
+      final old = cv
+          .imencode('.png', stabilized(cv.Scalar(138, 58, 30), is16Bit: false))
+          .$2;
+      final path = '${dir.path}/frame.png';
+      File(path).writeAsBytesSync(old);
+      final thumbnail = File('${dir.path}/thumbnail.jpg')
+        ..writeAsBytesSync([1]);
+      await expectLater(
+        repairFrameColour(
+          path,
+          ColourProfile.displayP3,
+          backgroundBgr: background,
+          thumbnailPath: thumbnail.path,
+          makeThumbnail: (_) => throw const FileSystemException('full'),
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(File(path).readAsBytesSync(), old);
+      expect(dir.listSync(), hasLength(2));
+    });
+
+    test('of a new frame has the numbers of its depth', () {
+      for (final (type, top) in [
+        (cv.MatType.CV_8UC3, 255),
+        (cv.MatType.CV_16UC3, 65535),
+      ]) {
+        final border = frameBorder(
+          cv.Mat.zeros(1, 1, type),
+          background,
+          ColourProfile.srgb,
+        );
+        expect(
+          [border.val1, border.val2, border.val3],
+          [for (final v in background) closeTo(v / 255 * top, .51)],
+        );
       }
     });
 

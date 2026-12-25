@@ -710,12 +710,8 @@ class IsolatePool {
           params['profile'] as ColourProfile,
           backgroundBgr: params['backgroundColorBGR'] as List<int>?,
           ignoreMark: params['ignoreMark'] as bool? ?? false,
-          onNewBorder: (frame) async {
-            final thumbnail = File(params['thumbnailPath'] as String);
-            if (!await thumbnail.exists()) return;
-            final jpg = _thumbnailFromPng(frame);
-            if (jpg != null) await thumbnail.writeAsBytes(jpg, flush: true);
-          },
+          thumbnailPath: params['thumbnailPath'] as String?,
+          makeThumbnail: _thumbnailFromPng,
         );
 
       case 'clearMatCache':

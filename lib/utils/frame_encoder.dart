@@ -137,8 +137,9 @@ Uint8List? encodeFrame(
 /// those are in its [profile], around them a border of [backgroundBgr]. With
 /// [ignoreMark] the frame is such a one although it is marked.
 ///
-/// A new border also needs a new thumbnail: [onNewBorder] gets the repaired
-/// frame before it is in place, so that a repair that is cut off is done again.
+/// A new border also needs a new thumbnail: [makeThumbnail] makes the one at
+/// [thumbnailPath] from the repaired frame. It is written before the frame, so
+/// that a repair that is cut off is done again.
 ///
 /// Returns null when the frame was replaced meanwhile. The replacement is
 /// already right.
@@ -147,7 +148,8 @@ Future<FrameColour?> repairFrameColour(
   ColourProfile profile, {
   List<int>? backgroundBgr,
   bool ignoreMark = false,
-  Future<void> Function(Uint8List frame)? onNewBorder,
+  String? thumbnailPath,
+  Uint8List? Function(Uint8List frame)? makeThumbnail,
 }) async {
   final file = File(framePath);
   final before = await file.stat();
@@ -190,6 +192,13 @@ Future<FrameColour?> repairFrameColour(
   final temp = File('$framePath.${DateTime.now().microsecondsSinceEpoch}.tmp');
   try {
     await temp.writeAsBytes(repaired, flush: true);
+    // This takes a while, so it comes before the look at the frame.
+    final thumbnail =
+        isRepainted &&
+            thumbnailPath != null &&
+            await File(thumbnailPath).exists()
+        ? makeThumbnail?.call(repaired)
+        : null;
     final after = await file.stat();
     if (after.type == FileSystemEntityType.notFound ||
         after.modified != before.modified ||
@@ -197,7 +206,9 @@ Future<FrameColour?> repairFrameColour(
       await temp.delete();
       return null;
     }
-    if (isRepainted) await onNewBorder?.call(repaired);
+    if (thumbnail != null) {
+      await File(thumbnailPath!).writeAsBytes(thumbnail, flush: true);
+    }
     await temp.rename(framePath);
   } catch (_) {
     if (await temp.exists()) await temp.delete();
