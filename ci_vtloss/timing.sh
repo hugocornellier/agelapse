@@ -26,3 +26,11 @@ hevc10 3840x2160 300
 hevc 7680x4320 30
 hevc10 7680x4320 30
 L
+# Many small exports at once: today's flags, the first try's and the second's. Then what each does right after.
+for sw in "-allow_sw 1" "-allow_sw 0" "-require_sw 1" "-allow_sw 1"; do
+  python3 ci_vtloss/stress.py --ff $FF --work $W/small --runs 500 --secs 240 --jobs 24 --size 320x180 --codec h264 --sw "$sw" --tag small --keep 4 | cut -c1-400 | tail -8
+done
+for c in h264 hevc hevc10; do for sw in "-allow_sw 1" "-allow_sw 0" "-require_sw 1"; do
+  python3 ci_vtloss/stress.py --ff $FF --work $W/after --runs 2 --secs 200 --jobs 1 --codec $c --sw "$sw" --tag after | cut -c1-400
+done; done
+true

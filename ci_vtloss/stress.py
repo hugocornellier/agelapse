@@ -37,11 +37,15 @@ want=a.photos*out//a.fps
 enc,tag,pix={'h264':('h264_videotoolbox','avc1','yuv420p'),'hevc':('hevc_videotoolbox','hvc1','yuv420p'),'hevc10':('hevc_videotoolbox','hvc1','yuv420p10le')}[a.codec]
 if ten: pix='p010le' if 'p010' in a.extra else pix
 s=min(W,H); kb=100000 if s>=4320 else 50000 if s>=2160 else 20000 if s>=1440 else 14000 if s>=1080 else 8000 if s>=720 else 5000
+def hang(c):
+    # an encoder that never answers is a result too
+    try: return subprocess.run(c,capture_output=True,text=True,errors='replace',timeout=500)
+    except subprocess.TimeoutExpired as e: return subprocess.CompletedProcess(c,99,'',(e.stderr or b'').decode(errors='replace')+'\nError: no answer in 500 s')
 def one(q):
     o=f'{a.work}/{os.getpid()}-{q}.mp4'
     g=f'[0:v]scale=out_color_matrix=bt709:out_range=tv:out_primaries=bt709:out_transfer=iec61966-2-1,format={pix}[vout]'
     c=a.ff.split()+['-hide_banner','-nostdin','-y','-loglevel',a.log,'-r',str(a.fps),'-f','concat','-safe','0','-i',lst,'-filter_complex',g,'-map','[vout]','-fps_mode','cfr','-r',str(out),'-pix_fmt',pix,'-color_primaries','bt709','-color_trc','iec61966-2-1','-colorspace','bt709','-c:v',enc]+a.sw.split()+['-b:v',f'{kb}k','-maxrate',f'{kb*3//2}k','-bufsize',f'{kb*3}k','-movflags','+faststart','-tag:v',tag,'-g','240']+[x for x in a.extra.split() if x!='p010']+[o]
-    t=time.time(); p=subprocess.run(c,capture_output=True,text=True,errors='replace'); t=time.time()-t
+    t=time.time(); p=hang(c); t=time.time()-t
     L=p.stderr
     ids=re.findall(r'Init the encoder: (\S+)',L)
     e=re.search(r'(\d+) frames encoded',L); k=re.search(r'(\d+) packets muxed',L)
