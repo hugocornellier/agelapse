@@ -580,6 +580,46 @@ void main() {
       });
     });
 
+    group('blurZoomSizes', () {
+      test('stays centred, covers the video and never grows much', () {
+        // Every side the settings accept (even, 480 to 7680) and a few odd
+        // ones, at every zoom they accept with up to two decimals. The entry
+        // field takes more decimals too.
+        final sizes = [for (var s = 480; s <= 7680; s += 2) s, 853, 7679];
+        final zooms = [
+          for (var hundredths = 110; hundredths <= 400; hundredths++)
+            hundredths / 100,
+          1.100001, 1.3333333, 2.7182818, 3.9999999, //
+        ];
+        final wrong = <String>[];
+        for (final size in sizes) {
+          for (final zoom in zooms) {
+            final (cut, zoomed) = VideoUtils.blurZoomSizes(size, zoom);
+            final right =
+                (size - cut).isEven &&
+                (zoomed - size).isEven &&
+                cut >= 1 &&
+                cut <= size &&
+                zoomed >= size &&
+                zoomed <= size + 40 &&
+                // The exact size, give or take the one pixel of rounding.
+                (zoomed - cut * zoom).abs() < 1.001;
+            if (!right) wrong.add('$size at $zoom: cut $cut, zoomed $zoomed');
+          }
+        }
+        expect(wrong, isEmpty);
+      });
+
+      test('8K at the default zoom', () {
+        expect(VideoUtils.blurZoomSizes(7680, 3), (2568, 7704));
+        expect(VideoUtils.blurZoomSizes(4320, 3), (1448, 4344));
+      });
+
+      test('a zoom of 1 leaves the picture alone', () {
+        expect(VideoUtils.blurZoomSizes(1080, 1), (1080, 1080));
+      });
+    });
+
     group('buildBlurFilter', () {
       test(
         'contains expected filter components at 1080p with default zoom',
@@ -653,50 +693,6 @@ void main() {
           contains('crop=1288:728,scale=1932:1092,crop=1920:1080,gblur'),
         );
         expect(filter, contains('gblur=sigma=40'));
-      });
-    });
-
-    group('blurZoomSizes', () {
-      test('stays centred, covers the video and never grows much', () {
-        // Every zoom the settings accept with two decimals, on the sides of
-        // every resolution and on odd ones.
-        const sizes = [
-          480,
-          853,
-          1080,
-          1440,
-          1920,
-          2304,
-          3072,
-          4096,
-          4320,
-          5760,
-          7679,
-          7680, //
-        ];
-        for (final size in sizes) {
-          for (var hundredths = 110; hundredths <= 400; hundredths++) {
-            final zoom = hundredths / 100;
-            final (cut, zoomed) = VideoUtils.blurZoomSizes(size, zoom);
-            final reason = '$size at $zoom: cut $cut, zoomed $zoomed';
-            expect((size - cut) % 2, 0, reason: reason);
-            expect((zoomed - size) % 2, 0, reason: reason);
-            expect(cut, inInclusiveRange(1, size), reason: reason);
-            expect(zoomed, greaterThanOrEqualTo(size), reason: reason);
-            expect(zoomed, lessThanOrEqualTo(size + 40), reason: reason);
-            // Within one pixel of the exact size.
-            expect(zoomed, closeTo(cut * zoom, 1.001), reason: reason);
-          }
-        }
-      });
-
-      test('8K at the default zoom', () {
-        expect(VideoUtils.blurZoomSizes(7680, 3), (2568, 7704));
-        expect(VideoUtils.blurZoomSizes(4320, 3), (1448, 4344));
-      });
-
-      test('a zoom of 1 leaves the picture alone', () {
-        expect(VideoUtils.blurZoomSizes(1080, 1), (1080, 1080));
       });
     });
 
