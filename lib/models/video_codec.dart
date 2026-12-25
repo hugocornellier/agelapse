@@ -199,14 +199,16 @@ enum VideoCodec {
 
   /// Codec tag for container metadata (e.g., -tag:v avc1).
   /// Returns empty string if no tag is needed.
+  ///
+  /// HEVC needs one on every platform: FFmpeg writes `hev1` when it is not
+  /// told, and QuickTime, Safari and iOS refuse to play that.
   String get codecTag {
     switch (this) {
       case VideoCodec.h264:
         if (isApple) return '-tag:v avc1';
         return '';
       case VideoCodec.hevc:
-        if (isApple) return '-tag:v hvc1';
-        return '';
+        return '-tag:v hvc1';
       default:
         return '';
     }

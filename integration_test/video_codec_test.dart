@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -14,6 +15,28 @@ import 'package:path/path.dart' as p;
 import 'package:image/image.dart' as img;
 
 import 'test_utils.dart';
+
+/// The codec tag of the video track in the MP4 or MOV file [bytes], like
+/// `avc1`: the type of the first sample entry in its `stsd` box.
+String videoTag(Uint8List bytes) {
+  final data = ByteData.sublistView(bytes);
+  String type(int at) => String.fromCharCodes(bytes, at, at + 4);
+
+  var start = 0;
+  var end = bytes.length;
+  for (final wanted in ['moov', 'trak', 'mdia', 'minf', 'stbl', 'stsd']) {
+    var at = start;
+    while (type(at + 4) != wanted) {
+      final size = data.getUint32(at);
+      at += size == 1 ? data.getUint64(at + 8) : size;
+      if (at + 8 > end) throw StateError('no $wanted box');
+    }
+    start = at + 8;
+    end = at + data.getUint32(at);
+  }
+  // Version and flags, entry count, then the size and type of the entry.
+  return type(start + 12);
+}
 
 /// Integration tests for video codec selection.
 ///
@@ -252,6 +275,19 @@ void main() {
         codec.containerExtension,
         reason: '$testName should use ${codec.containerExtension} extension',
       );
+
+      // Players go by the tag: Apple's refuse HEVC tagged hev1.
+      final expectedTag = switch (codec) {
+        VideoCodec.h264 => 'avc1',
+        VideoCodec.hevc => 'hvc1',
+        VideoCodec.prores422 => 'apcn',
+        VideoCodec.prores422hq => 'apch',
+        VideoCodec.prores4444 => 'ap4h',
+        VideoCodec.vp9 => null, // WebM
+      };
+      if (expectedTag != null) {
+        expect(videoTag(await videoFile.readAsBytes()), expectedTag);
+      }
     }
 
     // ===== H.264 Tests =====
