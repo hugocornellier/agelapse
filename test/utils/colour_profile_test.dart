@@ -5,6 +5,8 @@ import 'package:agelapse/utils/colour_profile.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
+import '../../integration_test/display_p3_avif.dart';
+
 const _fixtures = 'assets/test_fixtures';
 
 Uint8List _load(String path) => File(path).readAsBytesSync();
@@ -57,6 +59,15 @@ void main() {
       }
       final other = readColourProfile(_load('$_fixtures/sample_cats/day2.jpg'));
       expect(other.isSrgb || other.isDisplayP3, isFalse);
+    });
+
+    test('recognises Display P3 in an AVIF', () {
+      for (final MapEntry(key: how, value: avif) in displayP3Avifs.entries) {
+        expect(readColourProfile(avif).isDisplayP3, isTrue, reason: how);
+        for (var n = 0; n < avif.length; n++) {
+          readColourProfile(Uint8List.sublistView(avif, 0, n));
+        }
+      }
     });
 
     test('reads a file the same way', () async {

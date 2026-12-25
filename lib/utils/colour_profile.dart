@@ -356,8 +356,8 @@ void convertPixels(
 /// The data ended before the profile could be ruled out.
 class _Truncated implements Exception {}
 
-/// The profile of an encoded JPEG, PNG, WebP or HEIC. An image without one, or
-/// with one that cannot be used, is sRGB, as it is everywhere else.
+/// The profile of an encoded JPEG, PNG, WebP, HEIC or AVIF. An image without
+/// one, or with one that cannot be used, is sRGB, as it is everywhere else.
 ColourProfile readColourProfile(Uint8List bytes) {
   try {
     return _read(bytes);
@@ -402,8 +402,8 @@ ColourProfile _read(Uint8List bytes) {
     icc = _jpegIcc(bytes);
   } else if (_isRiffWebp(bytes)) {
     icc = _webpIcc(bytes);
-  } else if (_isHeic(bytes)) {
-    return _heicProfile(bytes);
+  } else if (_isHeif(bytes)) {
+    return _heifProfile(bytes);
   } else {
     icc = null;
   }
@@ -449,12 +449,8 @@ bool _isJpeg(Uint8List b) =>
 bool _isRiffWebp(Uint8List b) =>
     b.length > 16 && _ascii(b, 0, 4) == 'RIFF' && _ascii(b, 8, 4) == 'WEBP';
 
-/// HEIC, but not AVIF: AVIF goes through the Flutter decoder, which already
-/// converts to sRGB.
-bool _isHeic(Uint8List b) =>
-    b.length > 16 &&
-    _ascii(b, 4, 4) == 'ftyp' &&
-    !_ascii(b, 8, 4).startsWith('avi');
+/// HEIC or AVIF.
+bool _isHeif(Uint8List b) => b.length > 16 && _ascii(b, 4, 4) == 'ftyp';
 
 Uint8List _slice(Uint8List b, int start, int end) =>
     end > b.length ? throw _Truncated() : Uint8List.sublistView(b, start, end);
@@ -531,7 +527,7 @@ Uint8List? _webpIcc(Uint8List b) {
   return null;
 }
 
-ColourProfile _heicProfile(Uint8List b) {
+ColourProfile _heifProfile(Uint8List b) {
   final data = ByteData.sublistView(b);
 
   /// The boxes between [start] and [end] as (type, body start, end).
