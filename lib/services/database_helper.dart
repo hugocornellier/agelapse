@@ -665,11 +665,13 @@ class DB {
 
   Future<String> getSettingValueByTitle(
     String title, [
-    String? projectId = globalSettingFlag,
+    String projectId = globalSettingFlag,
   ]) async {
-    final Map<String, dynamic>? settingData;
-    settingData = await getSettingByTitle(title, projectId!);
-    return settingData?['value'];
+    final settingData = await getSettingByTitle(title, projectId);
+    if (settingData == null) {
+      throw ArgumentError.value(title, 'title', 'Unknown setting');
+    }
+    return settingData['value'] as String;
   }
 
   /// Looks up a photo by id from the active-only view. Returns `null` when the
@@ -691,12 +693,12 @@ class DB {
   Future<int> setSettingByTitle(
     String title,
     String value, [
-    String? projectId = globalSettingFlag,
+    String projectId = globalSettingFlag,
   ]) async {
     if (title == 'framerate') {
       await setSettingByTitle('framerate_is_default', 'false', projectId);
     }
-    return _writeSetting(title, value, projectId!);
+    return _writeSetting(title, value, projectId);
   }
 
   /// Stores the framerate the automatic mode picked for [projectId] without
