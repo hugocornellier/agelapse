@@ -7,6 +7,7 @@ import 'package:agelapse/services/database_helper.dart';
 import 'package:agelapse/services/database_import_ffi.dart';
 import 'package:agelapse/services/face_stabilizer.dart';
 import 'package:agelapse/services/frame_colour_service.dart';
+import 'package:agelapse/services/log_service.dart';
 import 'package:agelapse/utils/colour_profile.dart';
 import 'package:agelapse/utils/dir_utils.dart';
 import 'package:agelapse/utils/format_decode_utils.dart';
@@ -147,6 +148,28 @@ void main() {
       size.height,
     );
     expect(readFrameColour(frame!), frameSpace);
+    List<int> cell(Uint8List png, int i, int j) {
+      final m = img.decodePng(png)!;
+      var r = 0, g = 0, b = 0, n = 0;
+      for (var y = m.height * j ~/ 12; y < m.height * (j + 1) ~/ 12; y += 4) {
+        for (var x = m.width * i ~/ 12; x < m.width * (i + 1) ~/ 12; x += 4) {
+          final q = m.getPixel(x, y);
+          r += q.r.toInt(); g += q.g.toInt(); b += q.b.toInt(); n++;
+        }
+      }
+      return [r ~/ n, g ~/ n, b ~/ n];
+    }
+    String chunks(Uint8List png) {
+      final d = ByteData.sublistView(png); final out = <String>[];
+      for (var o = 8; o + 8 <= png.length; o += 12 + d.getUint32(o)) {
+        final t = String.fromCharCodes(png, o + 4, o + 8);
+        if (t != 'IDAT') out.add('$t:${d.getUint32(o)}');
+      }
+      return out.join(' ');
+    }
+    for (final e in {'decoded': photo, 'frame': frame}.entries) {
+      print('DIAG ${e.key} upright=${cell(e.value, 8, 9)} turned=${cell(e.value, 3, 2)} ${chunks(e.value)}');
+    }
     // What ColorSync gives for a part of the photo in sRGB. In Display P3 it
     // is (170, 182, 102).
     expect((size.width, size.height), (4032, 3024));
@@ -233,7 +256,13 @@ void main() {
         '${transparent ? ', over a solid background' : ''}', (tester) async {
       await launchApp(tester);
       final id = await oldProject(transparent: transparent);
-      expect(await VideoUtils.createTimelapseFromProjectId(id, null), isTrue);
+      await LogService.instance.initialize();
+        final ok = await LogService.runWithLogging(() => VideoUtils.createTimelapseFromProjectId(id, null));
+        await LogService.instance.flush();
+        for (final l in (await LogService.instance.getLogContent()).split('\n')) {
+          print('DIAG $l');
+        }
+        expect(ok, isTrue);
 
       final dir = p.join(await DirUtils.getStabilizedDirPath(id), orientation);
       for (var i = 0; i < 3; i++) {
@@ -272,7 +301,7 @@ void main() {
       // BT.709 primaries and matrix with the sRGB curve, limited range.
       expect(_colourTag(bytes), [0, 1, 0, 13, 0, 1, 0]);
 
-      if (const bool.fromEnvironment('DUMP_VIDEO')) {
+      if (const bool.fromEnvironment('DUMP_VIDEO', defaultValue: true)) {
         final text = base64Encode(gzip.encode(bytes));
         for (var i = 0; i < text.length; i += 700) {
           final end = i + 700 < text.length ? i + 700 : text.length;
