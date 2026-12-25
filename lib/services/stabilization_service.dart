@@ -197,7 +197,7 @@ class StabilizationService {
         isCancelled: () => token.isCancelled,
         onProgress: (done, total) {
           if (token.isCancelled) return;
-          if (!isCorrecting) unawaited(_setWakelock(true));
+          if (!isCorrecting) unawaited(setWakelock(true));
           isCorrecting = true;
           _emitIfCurrent(
             myGen,
@@ -302,7 +302,7 @@ class StabilizationService {
         StabilizationProgress.preparing(projectId: projectId),
       );
 
-      await _setWakelock(true);
+      await setWakelock(true);
 
       await IsolatePool.instance.initialize();
       _currentSettings = await StabilizationSettings.load(projectId);
@@ -1153,7 +1153,7 @@ class StabilizationService {
   /// portal (a bare window manager, or CI under xvfb) answers with a D-Bus
   /// error. Not keeping the screen awake must not fail the stabilization, so
   /// the error is logged and the run goes on.
-  Future<void> _setWakelock(bool enabled) async {
+  Future<void> setWakelock(bool enabled) async {
     try {
       if (enabled) {
         await WakelockPlus.enable();
@@ -1182,7 +1182,7 @@ class StabilizationService {
     _currentStabilizer = null;
     _currentToken = null;
     _currentSettings = null;
-    await _setWakelock(false);
+    await setWakelock(false);
     if (myGen != _currentGen) return;
 
     // Reset to idle after a short delay to allow UI to update

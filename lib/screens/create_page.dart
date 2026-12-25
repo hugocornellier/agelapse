@@ -14,6 +14,7 @@ import 'package:path/path.dart' as path;
 import '../models/video_codec.dart';
 import '../services/crash_loop_guard.dart';
 import '../services/database_helper.dart';
+import '../services/stabilization_service.dart';
 import '../services/video_compile_coordinator.dart';
 import '../services/video_diagnostics.dart';
 import '../styles/styles.dart';
@@ -318,6 +319,8 @@ class CreatePageState extends State<CreatePage>
     final int totalFrames = photoCount ?? 0;
     VideoUtils.resetVideoStopwatch(totalFrames);
 
+    final service = StabilizationService.instance;
+    var isAwake = false;
     // Serialized with every other compile; it clears the "new video needed"
     // flag itself when it publishes.
     final outcome = await VideoUtils.compileVideo(
@@ -339,6 +342,9 @@ class CreatePageState extends State<CreatePage>
         }
       },
       onColourProgress: (done, total) {
+        // This can take minutes, and a phone that locks stops it.
+        if (!isAwake) unawaited(service.setWakelock(true));
+        isAwake = true;
         if (!mounted) return;
         setState(() => _manualColours = (done: done, total: total));
       },
@@ -346,6 +352,7 @@ class CreatePageState extends State<CreatePage>
     );
 
     VideoUtils.stopVideoStopwatch();
+    if (isAwake && !service.isActive) unawaited(service.setWakelock(false));
 
     if (!mounted) return;
     setState(() {
