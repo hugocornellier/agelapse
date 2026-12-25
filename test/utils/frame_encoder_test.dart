@@ -307,7 +307,12 @@ void main() {
           ColourProfile.displayP3,
           backgroundBgr: background,
           thumbnailPath: thumbnail.path,
-          makeThumbnail: (_) => throw const FileSystemException('full'),
+          makeThumbnail: (_) {
+            // Nothing can be written to a folder.
+            thumbnail.deleteSync();
+            Directory(thumbnail.path).createSync();
+            return Uint8List.fromList([2]);
+          },
         ),
         throwsA(isA<FileSystemException>()),
       );
@@ -315,7 +320,7 @@ void main() {
       expect(dir.listSync(), hasLength(2));
     });
 
-    test('of a new frame has the numbers of its depth', () {
+    test('is scaled to the depth of the frame', () {
       for (final (type, top) in [
         (cv.MatType.CV_8UC3, 255),
         (cv.MatType.CV_16UC3, 65535),
