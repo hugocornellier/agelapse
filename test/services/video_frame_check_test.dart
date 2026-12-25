@@ -32,8 +32,12 @@ void main() {
     'error': errorCode == 0 ? '' : 'Cannot Decode',
   };
 
-  Future<String?> check(int frames) =>
-      VideoFrameCheck.problemWith(video, frames, CancellationToken());
+  Future<String?> check(int frames) => VideoFrameCheck.problemWith(
+    video,
+    frames,
+    CancellationToken(),
+    pause: Duration.zero,
+  );
 
   test('every frame decoded', () async {
     answer([decoded(30)]);
@@ -61,11 +65,26 @@ void main() {
     expect(calls, hasLength(2));
   });
 
-  test('an error that does not blame the file says nothing', () async {
-    // Operation interrupted: the app went to the background.
-    answer([decoded(12, -11847)]);
+  // Operation interrupted: the app went to the background.
+  const interrupted = -11847;
+
+  test('an interrupted check starts over', () async {
+    answer([decoded(12, interrupted), decoded(30)]);
     expect(await check(30), isNull);
-    expect(calls, hasLength(1));
+    expect(calls, hasLength(2));
+    answer([
+      decoded(12, interrupted),
+      decoded(0, -11821),
+      decoded(12, interrupted),
+      decoded(0, -11821),
+    ]);
+    expect(await check(30), contains('-11821'));
+  });
+
+  test('a check that is always interrupted says nothing', () async {
+    answer(List.filled(5, decoded(12, interrupted)));
+    expect(await check(30), isNull);
+    expect(calls, hasLength(5));
   });
 
   test('no plugin and a failing plugin say nothing', () async {

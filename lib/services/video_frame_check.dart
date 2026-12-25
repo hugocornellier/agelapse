@@ -19,7 +19,7 @@ class VideoFrameCheck {
 
   /// AVFoundation errors that blame the file: decode failed, format not
   /// recognized, file failed to parse. Any other error (the app went to the
-  /// background, no decoder free) says nothing about the video.
+  /// background, no decoder free) says nothing about the video, and passes.
   static const _damageErrors = {-11821, -11828, -11829};
 
   static int _nextId = 0;
@@ -29,22 +29,30 @@ class VideoFrameCheck {
   static Future<String?> problemWith(
     File video,
     int frames,
-    CancellationToken token,
-  ) async {
-    // A decoder short of resources could fail on a good file; a damaged file
-    // fails every time.
-    final first = await _check(video, frames, token);
-    if (first == null || token.isCancelled) return null;
-    final second = await _check(video, frames, token);
-    return second == null ? null : first;
+    CancellationToken token, {
+    Duration pause = const Duration(seconds: 1),
+  }) async {
+    String? problem;
+    for (var attempt = 0; attempt < 5; attempt++) {
+      // On iOS this also waits for the app to come back to the front.
+      if (attempt > 0) await Future<void>.delayed(pause);
+      final _Verdict verdict = await _check(video, frames, token);
+      if (token.isCancelled || verdict.isGood) return null;
+      if (verdict.isUnavailable) break;
+      // A decoder short of resources could fail on a good file; a damaged
+      // file fails every time.
+      if (verdict.problem != null && problem != null) return problem;
+      problem ??= verdict.problem;
+    }
+    return problem;
   }
 
-  static Future<String?> _check(
+  static Future<_Verdict> _check(
     File video,
     int frames,
     CancellationToken token,
   ) async {
-    if (token.isCancelled) return null;
+    if (token.isCancelled) return const _Verdict.unavailable();
     final int id = _nextId++;
     void cancel() => unawaited(
       _channel.invokeMethod<void>('cancel', {'id': id}).catchError((_) {}),
@@ -63,17 +71,19 @@ class VideoFrameCheck {
     } on TimeoutException {
       cancel();
       _log('no answer after ${watch.elapsed.inSeconds} s; not checked');
-      return null;
+      return const _Verdict.unavailable();
     } on MissingPluginException {
       _log('not available; not checked');
-      return null;
+      return const _Verdict.unavailable();
     } on PlatformException catch (e) {
       _log('failed (${e.message}); not checked');
-      return null;
+      return const _Verdict.unavailable();
     } finally {
       token.removeListener(cancel);
     }
-    if (token.isCancelled || reply == null) return null;
+    if (token.isCancelled || reply == null) {
+      return const _Verdict.unavailable();
+    }
 
     final int decoded = reply['frames'] as int? ?? 0;
     final int errorCode = reply['errorCode'] as int? ?? 0;
@@ -82,14 +92,36 @@ class VideoFrameCheck {
         '${errorCode != 0 ? ', error $errorCode (${reply['error']})' : ''}';
     if (errorCode != 0 && !_damageErrors.contains(errorCode)) {
       _log('decoded $result; not checked');
-      return null;
+      return const _Verdict.interrupted();
     }
     _log('decoded $result');
     return errorCode != 0 || decoded == 0 || decoded < frames
-        ? 'decoded only $result'
-        : null;
+        ? _Verdict.bad('decoded only $result')
+        : const _Verdict.good();
   }
 
   static void _log(String message) =>
       LogService.instance.log('[VIDEO] Frame check: $message');
+}
+
+/// What one decode says about a video.
+class _Verdict {
+  const _Verdict.good() : this._(isGood: true);
+  const _Verdict.bad(String problem) : this._(problem: problem);
+
+  /// Nothing, but the next decode may.
+  const _Verdict.interrupted() : this._();
+
+  /// Nothing, and neither will another.
+  const _Verdict.unavailable() : this._(isUnavailable: true);
+
+  const _Verdict._({
+    this.problem,
+    this.isGood = false,
+    this.isUnavailable = false,
+  });
+
+  final String? problem;
+  final bool isGood;
+  final bool isUnavailable;
 }
