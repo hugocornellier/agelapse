@@ -785,17 +785,16 @@ class VideoUtils {
   /// same project pass through unchanged: FFmpeg reads the colour space of each
   /// frame from its `cICP` chunk.
   static const String _fromDisplayP3 =
-      'scale=out_primaries=bt709:out_transfer=$_videoTransfer';
+      'scale=out_primaries=bt709:out_transfer=iec61966-2-1';
 
-  /// Frames keep the sRGB curve of the photos all the way into the video.
-  /// Tagged as BT.709 instead, Apple players show them too bright.
-  static const String _videoTransfer = 'iec61966-2-1';
-
+  /// The pixels keep the sRGB curve of the photos all the way into the video,
+  /// but the video says BT.709, as nearly every video does. YouTube converts
+  /// one that says sRGB, which makes it darker.
   static const List<String> _videoColourArgs = [
     '-color_primaries',
     'bt709',
     '-color_trc',
-    _videoTransfer,
+    'bt709',
     '-colorspace',
     'bt709',
   ];
@@ -848,14 +847,16 @@ class VideoUtils {
       steps.add('$marked:format=gbrp$label');
     }
     // The encoder options alone don't tag the video: frames that carry no
-    // colour space, like a solid background, override them.
+    // colour space, like a solid background, override them. Naming the same
+    // colour space for both sides changes what they say, not the pixels.
     const toVideo = 'scale=out_color_matrix=bt709:out_range=tv';
     steps.add(
       systemFfmpeg ?? Platform.isLinux
           ? '$label$toVideo,format=$pixelFormat,'
-                'setparams=color_primaries=bt709:color_trc=$_videoTransfer'
+                'setparams=color_primaries=bt709:color_trc=bt709'
                 '[vout]'
-          : '$label$toVideo:out_primaries=bt709:out_transfer=$_videoTransfer,'
+          : '$label$toVideo:in_primaries=bt709:in_transfer=bt709:'
+                'out_primaries=bt709:out_transfer=bt709,'
                 'format=$pixelFormat[vout]',
     );
     return FilterChainResult(

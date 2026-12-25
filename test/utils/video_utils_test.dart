@@ -8,7 +8,8 @@ void main() {
     group('buildFilterChain', () {
       const finish =
           'scale=out_color_matrix=bt709:out_range=tv:'
-          'out_primaries=bt709:out_transfer=iec61966-2-1,format=yuv420p[vout]';
+          'in_primaries=bt709:in_transfer=bt709:'
+          'out_primaries=bt709:out_transfer=bt709,format=yuv420p[vout]';
       const fromP3 = 'scale=out_primaries=bt709:out_transfer=iec61966-2-1';
       const solid = '[0:v][1:v]overlay=shortest=1:format=gbrp[base]';
       final blur = VideoUtils.buildBlurFilter(1080);
@@ -60,7 +61,7 @@ void main() {
         expect(
           chain(systemFfmpeg: true),
           '[0:v]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,'
-          'setparams=color_primaries=bt709:color_trc=iec61966-2-1[vout]',
+          'setparams=color_primaries=bt709:color_trc=bt709[vout]',
         );
       });
 
