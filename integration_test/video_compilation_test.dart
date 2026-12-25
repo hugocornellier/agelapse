@@ -16,6 +16,7 @@ import 'package:path/path.dart' as p;
 import 'package:image/image.dart' as img;
 
 import 'test_utils.dart';
+import 'video_decoder.dart';
 
 /// Integration tests for video compilation with ffmpeg.
 ///
@@ -478,7 +479,7 @@ void main() {
     });
 
     /// Compiles photos with transparent edges over their own blurred copy and
-    /// checks that the video has the size of the photos.
+    /// checks the size and the pictures of the video.
     Future<void> compileBlurred(
       WidgetTester tester, {
       required String resolution,
@@ -504,16 +505,25 @@ void main() {
         await DB.instance.setSettingByTitle(key, value, '$testProjectId');
       }
 
+      // Red is dark in the middle fifth of the width, green in the middle fifth
+      // of the height, and nothing is there near the edges.
+      const light = 200, dark = 40, blue = 120;
       final image = img.Image(width: width, height: height, numChannels: 4);
-      final edge = width ~/ 10;
-      img.fillRect(
-        image,
-        x1: edge,
-        y1: 0,
-        x2: width - edge - 1,
-        y2: height - 1,
-        color: img.ColorRgba8(200, 120, 40, 255),
-      );
+      final edgeX = width ~/ 25, edgeY = height ~/ 25;
+      int value(int at, int size) =>
+          at >= size * 0.4 && at < size * 0.6 ? dark : light;
+      for (var y = edgeY; y < height - edgeY; y++) {
+        for (var x = edgeX; x < width - edgeX; x++) {
+          image.setPixelRgba(
+            x,
+            y,
+            value(x, width),
+            value(y, height),
+            blue,
+            255,
+          );
+        }
+      }
       await setupTestFrames(
         testProjectId!,
         'landscape',
@@ -529,14 +539,50 @@ void main() {
       );
       expect(success, isTrue, reason: 'blurred background at zoom $zoom');
 
-      final video = await File(
+      final file = File(
         await DirUtils.getVideoOutputPath(testProjectId!, 'landscape'),
-      ).readAsBytes();
+      );
+      final video = await file.readAsBytes();
       // The sample description holds the size of the encoded picture.
       final stsd = latin1.decode(video).indexOf('stsd');
       expect(stsd, isPositive);
       final size = ByteData.sublistView(video, stsd + 44, stsd + 48);
       expect((size.getUint16(0), size.getUint16(2)), (width, height));
+
+      final pixels = await decodeVideo(file);
+      if (pixels == null) return;
+      final columns = width ~/ 4, rows = height ~/ 4;
+      expect(pixels.length, greaterThanOrEqualTo(2 * columns * rows * 4));
+      void expectColour(double x, double y, List<int> expected, num tolerance) {
+        final at = ((y * rows).floor() * columns + (x * columns).floor()) * 4;
+        for (var i = 0; i < 3; i++) {
+          expect(
+            pixels[at + i],
+            closeTo(expected[i], tolerance),
+            reason: 'got ${pixels.sublist(at, at + 3)} at ($x, $y)',
+          );
+        }
+      }
+
+      // The photo itself.
+      expectColour(0.5, 0.5, [dark, dark, blue], 8);
+      expectColour(0.2, 0.5, [light, dark, blue], 8);
+      expectColour(0.5, 0.2, [dark, light, blue], 8);
+      // Its blurred copy around it, where the dark parts are [zoom] times as
+      // large and still in the middle.
+      const between = (light + dark) ~/ 2;
+      for (final edge in [0.02, 0.98]) {
+        for (final (at, expected, tolerance) in [
+          (0.5, dark, 8),
+          (0.5 - 0.1 * zoom, between, 24),
+          (0.5 + 0.1 * zoom, between, 24),
+          (0.25 - 0.05 * zoom, light, 8),
+          (0.75 + 0.05 * zoom, light, 8),
+        ]) {
+          expectColour(edge, at, [light, expected, blue], tolerance);
+          expectColour(at, edge, [expected, light, blue], tolerance);
+        }
+      }
     }
 
     testWidgets('blurred background keeps the size at any zoom', (
