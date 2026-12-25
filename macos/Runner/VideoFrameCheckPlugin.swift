@@ -81,6 +81,10 @@ class VideoFrameCheckPlugin: NSObject, FlutterPlugin {
             guard let track = try await asset.loadTracks(withMediaType: .video).first else {
                 return reply(frames, AVError(.fileFormatNotRecognized))
             }
+            // True for every damaged file; false says nothing about the file.
+            guard try await track.load(.isDecodable) else {
+                return reply(frames, AVError(.decoderNotFound))
+            }
             let reader = try AVAssetReader(asset: asset)
             // Asking for 8 bit pictures of a 10 bit video doubles the time.
             let format = try await track.load(.formatDescriptions).first

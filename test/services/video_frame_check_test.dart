@@ -65,6 +65,22 @@ void main() {
     expect(calls, hasLength(2));
   });
 
+  test('a problem stands when no second answer can be had', () async {
+    var asked = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (asked++ == 0) return decoded(12, -11821);
+      throw PlatformException(code: 'gone');
+    });
+    expect(await check(30), contains('12 of 30'));
+    expect(asked, 2);
+  });
+
+  test('a device without a decoder for the video is asked once', () async {
+    answer([decoded(0, -11833)]);
+    expect(await check(30), isNull);
+    expect(calls, hasLength(1));
+  });
+
   // Operation interrupted: the app went to the background.
   const interrupted = -11847;
 

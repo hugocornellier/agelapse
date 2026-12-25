@@ -346,6 +346,27 @@ void main() {
       );
       expect(three.allowedMissing, 9);
     });
+
+    // Recorded from FFmpeg 9.1: photos 1, 20 and 40 of 40 cut short. Which of
+    // the two messages FFmpeg writes depends on its decoder threads.
+    test('the first, a middle and the last photo unreadable', () async {
+      const input = '[vist#0:0/png @ 0x7c71018180] [dec:png @ 0x7c71020280] ';
+      const reason = 'Invalid data found when processing input\n';
+      final encode = read(
+        '[png @ 0x7c71078000] chunk too big\n'
+        '${input}Decoding error: $reason'
+        '[png @ 0x7c71078a80] chunk too big\n'
+        '${input}Error submitting packet to decoder: $reason'
+        '[png @ 0x7c71079880] chunk too big\n'
+        '${input}Decoding error: $reason'
+        'frame=   37 fps=0.0 q=-0.0 Lsize=     594KiB time=00:00:01.20 '
+        'bitrate=4053.3kbits/s speed=3.64x elapsed=0:00:00.32\n',
+        photos: 40,
+        fps: 30,
+      );
+      expect(encode.requiredFrames, 37);
+      expect(await encode.problemWith(output), isNull);
+    });
   });
 
   group('encodeWithFallback', () {
@@ -421,6 +442,16 @@ void main() {
       expect(tried, [hardware, software]);
       expect(checked, [30], reason: 'a short file needs no decoding');
       expect(retries, 1);
+    });
+
+    test('the time left starts over with the next encoder', () async {
+      VideoUtils.resetVideoStopwatch(30);
+      VideoUtils.calculateVideoEta(10);
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      expect(VideoUtils.calculateVideoEta(10), isNotNull);
+      await run([short, good]);
+      expect(VideoUtils.calculateVideoEta(10), isNull);
+      VideoUtils.stopVideoStopwatch();
     });
 
     test('an undecodable video goes to the next encoder', () async {

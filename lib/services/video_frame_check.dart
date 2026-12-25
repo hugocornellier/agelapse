@@ -22,6 +22,9 @@ class VideoFrameCheck {
   /// background, no decoder free) says nothing about the video, and passes.
   static const _damageErrors = {-11821, -11828, -11829};
 
+  /// This device has no decoder for the video, so it cannot be checked.
+  static const _decoderNotFound = -11833;
+
   static int _nextId = 0;
 
   /// What is wrong with the frames of [video], which must hold at least
@@ -40,7 +43,8 @@ class VideoFrameCheck {
       if (token.isCancelled || verdict.isGood) return null;
       if (verdict.isUnavailable) break;
       // A decoder short of resources could fail on a good file; a damaged
-      // file fails every time.
+      // file fails every time. If no second answer can be had, the first
+      // stands: better to encode again than to publish a damaged video.
       if (verdict.problem != null && problem != null) return problem;
       problem ??= verdict.problem;
     }
@@ -92,7 +96,9 @@ class VideoFrameCheck {
         '${errorCode != 0 ? ', error $errorCode (${reply['error']})' : ''}';
     if (errorCode != 0 && !_damageErrors.contains(errorCode)) {
       _log('decoded $result; not checked');
-      return const _Verdict.interrupted();
+      return errorCode == _decoderNotFound
+          ? const _Verdict.unavailable()
+          : const _Verdict.interrupted();
     }
     _log('decoded $result');
     return errorCode != 0 || decoded == 0 || decoded < frames

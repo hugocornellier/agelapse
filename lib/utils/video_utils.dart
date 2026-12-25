@@ -207,10 +207,12 @@ class EncodeMonitor {
     'Failed to process command',
   ];
 
-  // FFmpeg leaves out a photo it cannot decode and goes on. The second is
-  // the wording up to FFmpeg 6.0.
+  // FFmpeg leaves out a photo it cannot decode and goes on. It uses the first
+  // or the second wording depending on when a decoder thread hits the damage
+  // (the second for the first and last photos), and the third up to 6.0.
   static const List<String> _unreadablePhotoMessages = [
     'Error submitting packet to decoder',
+    'Decoding error: ',
     'Error while decoding stream',
   ];
 
@@ -1882,11 +1884,11 @@ class VideoUtils {
           // chain, which is far slower for large libraries, while a sendcmd
           // that cannot work (a commands file it cannot open or parse)
           // fails as ffmpeg starts, so the retry costs little.
-          // An encoder failure has nothing to do with sendcmd, and
-          // [encodeWithFallback] has already dealt with it.
+          // A VideoToolbox failure (macOS) has nothing to do with sendcmd,
+          // and [encodeWithFallback] has already dealt with it.
           if (dateStampOverlay?.commandsFilePath != null &&
               !encode.cancelled &&
-              !encode.isEncoderFailure &&
+              !(Platform.isMacOS && encode.isEncoderFailure) &&
               !job.isCancelled) {
             final problem = await encode.problemWith(File(privateOutputPath));
             if (problem != null) {
@@ -2310,6 +2312,10 @@ class VideoUtils {
         "[VIDEO] Encoder '$encoder' failed ($problem); "
         "encoding again with '${encoders[i + 1]}'",
       );
+      // The time left is worked out from this encode's own speed.
+      _encodingStopwatch
+        ..stop()
+        ..reset();
       onRetry?.call();
     }
   }
