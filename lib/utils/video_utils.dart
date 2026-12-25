@@ -321,6 +321,22 @@ class VideoUtils {
     return inputFps * framesPerPhoto;
   }
 
+  /// The lavfi input that lies behind transparent photos: a plain [hexColor]
+  /// picture for each photo, at [fps] photos per second.
+  ///
+  /// Not at [outputFps]: the overlay ends with the photos (`shortest=1`), and
+  /// the last photo is one input picture at its start time. With more pictures
+  /// than photos, the video ended one output frame into the last photo below
+  /// 10 photos/s. One picture per photo leaves the repeating to the output's
+  /// `-fps_mode cfr`, as in a video without a background.
+  @visibleForTesting
+  static String solidColorSource(
+    String hexColor,
+    int width,
+    int height,
+    int fps,
+  ) => 'color=c=${hexColor.replaceFirst('#', '0x')}:s=${width}x$height:r=$fps';
+
   /// Formats [seconds] for an FFmpeg `enable` expression, truncated (not
   /// rounded) to microseconds. Frame timestamps are exact multiples of 1/fps;
   /// rounding a boundary up past the frame it belongs to (2/3 s would become
@@ -561,9 +577,8 @@ class VideoUtils {
   /// microseconds: half an output frame before the photo's first frame
   /// (0 for the first photo).
   ///
-  /// drawtext sees each photo at exactly photoIndex/fps, or, with a solid
-  /// background, at every output frame (outputFps(fps) per second). The
-  /// nearest frame of another photo is a whole output frame away, so a
+  /// drawtext sees each photo once, at exactly photoIndex/fps. The nearest
+  /// frame of another photo is at least a whole output frame away, so a
   /// frame time rounded to the microsecond (sendcmd compares
   /// av_rescale_q(pts) against these) never crosses a boundary.
   @visibleForTesting
@@ -787,6 +802,50 @@ class VideoUtils {
   static const String _fromDisplayP3 =
       'scale=out_primaries=bt709:out_transfer=$_videoTransfer';
 
+  /// Input options for the frames, before their `-i`.
+  ///
+  /// The input `-r` stamps each photo at an exact multiple of 1/[fps]. Without
+  /// it the concat demuxer rounds the list's durations to the PNG stream's
+  /// 1/25 s clock, which repeats or drops photos above 25 fps, makes the pacing
+  /// uneven below 10, and lands frames in the wrong date-stamp window.
+  ///
+  /// `-reinit_filter 0` keeps one filter graph for the whole video. By default
+  /// FFmpeg builds a new one whenever a photo has another pixel format than the
+  /// one before it, like a 16 bit RAW photo after an 8 bit JPEG. Whatever waits
+  /// inside the old graph is lost with it: photos over a solid background, and
+  /// the watermark for the rest of the video. [oneFrameFormat] has to come
+  /// first in the graph then.
+  @visibleForTesting
+  static List<String> framesInputArgs(int fps) => [
+    '-reinit_filter',
+    '0',
+    '-r',
+    '$fps',
+    '-f',
+    'concat',
+    '-safe',
+    '0',
+  ];
+
+  /// The filters that make every frame alike, so that the rest of the graph
+  /// sees no change. The pixel format is the richest of them all, which holds
+  /// every frame without loss. Frames that have it already pass untouched.
+  ///
+  /// The frames of a project all have the size of the video, as new settings
+  /// delete the old ones. One that has not is only fitted to it as a safeguard,
+  /// and not by every FFmpeg: 7.1 and 8.0 can lose photos then.
+  ///
+  /// [_fromDisplayP3] is a scaler of its own, which has nothing to do for an
+  /// sRGB frame. One scaler for all of it would make its Display P3 table again,
+  /// about a second of work, whenever the frame format changes.
+  @visibleForTesting
+  static String oneFrameFormat(VideoFrames frames, int width, int height) {
+    final format = 'format=${frames.pixelFormat}';
+    final alike = 'scale=$width:$height,$format';
+    if (!frames.hasDisplayP3) return alike;
+    return '$alike,$_fromDisplayP3,$format';
+  }
+
   /// Frames keep the sRGB curve of the photos all the way into the video.
   /// Tagged as BT.709 instead, Apple players show them too bright.
   static const String _videoTransfer = 'iec61966-2-1';
@@ -802,9 +861,10 @@ class VideoUtils {
 
   /// Builds the FFmpeg filter_complex string from overlay components.
   ///
-  /// The frames are input [framesInput]. Overlays work on RGB, and the last
-  /// step converts to [pixelFormat] with the BT.709 matrix the video is tagged
-  /// with. Older versions of FFmpeg use BT.601 when they are not told.
+  /// The frames are input [framesInput], and [frames] says what they are; the
+  /// first step makes them all alike. Overlays work on RGB, and the last step
+  /// converts to [pixelFormat] with the BT.709 matrix the video is tagged with.
+  /// Older versions of FFmpeg use BT.601 when they are not told.
   ///
   /// [systemFfmpeg] is whether the graph is for the FFmpeg installed on the
   /// system, as on Linux. That one has every filter, but may be too old for
@@ -820,24 +880,24 @@ class VideoUtils {
     required String? watermarkFilterPart,
     required int watermarkInputIndex,
     required String pixelFormat,
+    required VideoFrames frames,
+    required int videoWidth,
+    required int videoHeight,
     int framesInput = 0,
-    bool hasDisplayP3Frames = false,
     bool? systemFfmpeg,
   }) {
-    final String frames = '[$framesInput:v]';
-    final List<String> steps = [];
-    String label = frames;
+    final String input = '[$framesInput:v]';
+    String label = '[photo]';
+    final List<String> steps = [
+      '$input${oneFrameFormat(frames, videoWidth, videoHeight)}$label',
+    ];
 
-    if (hasDisplayP3Frames) {
-      label = '[photo]';
-      steps.add('$frames$_fromDisplayP3$label');
-    }
     if (colorOverlayFilter != null && colorOverlayFilter.isNotEmpty) {
-      steps.add(colorOverlayFilter.replaceFirst(frames, label));
+      steps.add(colorOverlayFilter.replaceFirst(input, label));
       label = '[base]';
     }
     if (dateStampOverlay != null) {
-      steps.add(dateStampOverlay.filterComplex.replaceFirst(frames, label));
+      steps.add(dateStampOverlay.filterComplex.replaceFirst(input, label));
       label = '[${dateStampOverlay.outputMapLabel}]';
     }
     if (watermarkFilterPart != null && watermarkFilterPart.isNotEmpty) {
@@ -1307,15 +1367,15 @@ class VideoUtils {
   }
 
   /// Reads the PNG signature + IHDR chunk from [filePath].
-  /// Returns `({width, height, bitDepth})` or null if the file is not a valid PNG.
-  static Future<({int width, int height, int bitDepth})?> _readPngIhdr(
+  /// Returns `({width, height})` or null if the file is not a valid PNG.
+  static Future<({int width, int height})?> _readPngIhdr(
     String filePath,
   ) async {
     try {
       final raf = await File(filePath).open();
-      final bytes = await raf.read(25);
+      final bytes = await raf.read(24);
       await raf.close();
-      if (bytes.length < 25) return null;
+      if (bytes.length < 24) return null;
       // Verify PNG signature (first 4 bytes of the 8-byte signature)
       if (bytes[0] != 0x89 ||
           bytes[1] != 0x50 ||
@@ -1327,59 +1387,23 @@ class VideoUtils {
           (bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19];
       final height =
           (bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23];
-      final bitDepth = bytes[24];
-      return (width: width, height: height, bitDepth: bitDepth);
+      return (width: width, height: height);
     } catch (_) {
       return null;
     }
   }
 
-  /// Get video dimensions from the first frame in a directory
-  static Future<(int, int)?> _getFrameDimensions(String framesDir) async {
-    final files = await _listSortedPngFiles(Directory(framesDir));
-    if (files == null) return null;
+  /// The size of a video of [frames], which is that of the first one.
+  static Future<(int, int)?> _getFrameDimensions(List<String> frames) async {
+    if (frames.isEmpty) return null;
 
-    final ihdr = await _readPngIhdr(files.first);
+    final ihdr = await _readPngIhdr(frames.first);
     if (ihdr == null) return null;
 
     LogService.instance.log(
       "[VIDEO] Frame dimensions: ${ihdr.width}x${ihdr.height}",
     );
     return (ihdr.width, ihdr.height);
-  }
-
-  /// Check if any frames in [framesDir] have bit depth > 8.
-  /// Reads the PNG IHDR chunk (byte offset 24) of the first frame.
-  static Future<bool> _hasHighBitDepthFrames(String framesDir) async {
-    final files = await _listSortedPngFiles(Directory(framesDir));
-    if (files == null) return false;
-
-    final ihdr = await _readPngIhdr(files.first);
-    if (ihdr == null) return false;
-
-    LogService.instance.log("[VIDEO] Frame bit depth: ${ihdr.bitDepth}");
-    return ihdr.bitDepth > 8;
-  }
-
-  /// Get frame dimensions and high-bit-depth flag from the first frame in a
-  /// directory, performing only a single directory listing and IHDR read.
-  static Future<({int width, int height, bool highBitDepth})?> _getFrameInfo(
-    String framesDir,
-  ) async {
-    final files = await _listSortedPngFiles(Directory(framesDir));
-    if (files == null) return null;
-
-    final ihdr = await _readPngIhdr(files.first);
-    if (ihdr == null) return null;
-
-    LogService.instance.log(
-      "[VIDEO] Frame dimensions: ${ihdr.width}x${ihdr.height}, bit depth: ${ihdr.bitDepth}",
-    );
-    return (
-      width: ihdr.width,
-      height: ihdr.height,
-      highBitDepth: ihdr.bitDepth > 8,
-    );
   }
 
   static int pickBitrateKbps(String resolution) {
@@ -1610,9 +1634,28 @@ class VideoUtils {
         return CompileOutcome.failed;
       }
 
-      final bool hasDisplayP3Frames = await FrameColourService.instance
-          .prepareForVideo(dir.path, isCancelled: () => job.isCancelled);
+      // The size and the format of the video come from the frames that are in
+      // it, not from others that may still be in the folder.
+      final List<String> framePaths = await _framesToEncode(
+        dir.path,
+        projectId,
+        projectOrientation,
+      );
+      final dimensions = await _getFrameDimensions(framePaths);
+      if (dimensions == null) {
+        LogService.instance.log(
+          "[VIDEO] ERROR: Could not get frame dimensions",
+        );
+        return CompileOutcome.failed;
+      }
+      final (videoWidth, videoHeight) = dimensions;
+      final VideoFrames frames = await FrameColourService.instance
+          .prepareForVideo(framePaths, isCancelled: () => job.isCancelled);
       if (job.isCancelled) return CompileOutcome.cancelled;
+      LogService.instance.log(
+        "[VIDEO] Frames: ${frames.pixelFormat}, "
+        "displayP3=${frames.hasDisplayP3}",
+      );
 
       final bool framerateIsDefault = await SettingsUtil.loadFramerateIsDefault(
         projectId.toString(),
@@ -1636,16 +1679,6 @@ class VideoUtils {
             stabilizedDirPath,
             projectOrientation,
           );
-
-          // Get frame dimensions and bit depth for date stamp overlay
-          final frameInfo = await _getFrameInfo(framesDir);
-          if (frameInfo == null) {
-            LogService.instance.log(
-              "[VIDEO] ERROR: Could not get frame dimensions",
-            );
-            return CompileOutcome.failed;
-          }
-          final (videoWidth, videoHeight) = (frameInfo.width, frameInfo.height);
 
           // Input index offset: 0 normally, 1 when color overlay is present
           final int idxOffset = needsColorOverlay ? 1 : 0;
@@ -1727,8 +1760,7 @@ class VideoUtils {
               watermarkFilterPart: wm.filterPart,
               watermarkFilePath: wm.filePath,
               watermarkInputIndex: wmInputIndex,
-              knownHighBitDepth: frameInfo.highBitDepth,
-              hasDisplayP3Frames: hasDisplayP3Frames,
+              frames: frames,
             );
             LogService.instance.log(
               "[VIDEO] _encodeDesktop exited with ${result.exitCode}",
@@ -1796,19 +1828,6 @@ class VideoUtils {
       final wmSettingsMobile = await _loadWatermarkSettings(projectId);
 
       final String framesDir = path.join(stabilizedDirPath, projectOrientation);
-
-      // Get frame dimensions for date stamp overlay
-      final dimensions = await _getFrameDimensions(framesDir);
-      if (dimensions == null) {
-        LogService.instance.log(
-          "[VIDEO] ERROR: Could not get frame dimensions",
-        );
-        return CompileOutcome.failed;
-      }
-      final (videoWidth, videoHeight) = dimensions;
-      LogService.instance.log(
-        "[VIDEO] Frame dimensions: ${videoWidth}x$videoHeight",
-      );
 
       // Generate date stamp overlay with PNG assets (if enabled)
       // When color overlay is present, video input shifts and indices offset by 1.
@@ -1889,14 +1908,11 @@ class VideoUtils {
         finalCodec = VideoCodec.hevc;
       }
 
-      // Detect high-bit-depth source frames for 10-bit output
-      final bool highBitDepth = await _hasHighBitDepthFrames(framesDir);
-
       // Use codec model for all encoding parameters
       final String vCodec = finalCodec.encoder;
       final String codecTag = finalCodec.codecTag;
       final String pixFmt = finalCodec.pixelFormatForSource(
-        highBitDepth: highBitDepth,
+        highBitDepth: frames.highBitDepth,
       );
 
       // Build combined filter chain
@@ -1909,11 +1925,12 @@ class VideoUtils {
         watermarkInputIndex: watermarkInputIndex,
         pixelFormat: pixFmt,
         framesInput: idxOffset,
-        hasDisplayP3Frames: hasDisplayP3Frames,
+        frames: frames,
+        videoWidth: videoWidth,
+        videoHeight: videoHeight,
       );
       LogService.instance.log(
-        "[VIDEO] Filter chain: displayP3=$hasDisplayP3Frames, "
-        "filterLength=${filterResult.filterComplex.length}",
+        "[VIDEO] Filter chain length: ${filterResult.filterComplex.length}",
       );
 
       final String listPath = await _buildConcatListFromDir(
@@ -1938,7 +1955,7 @@ class VideoUtils {
       LogService.instance.log(
         "[VIDEO] Encoding config: codec=${finalCodec.displayName}, encoder=$vCodec, "
         "resolution=$resolution, bitrate=${kbps}k, pixFmt=$pixFmt, "
-        "highBitDepth=$highBitDepth, rateControl=$rateControl",
+        "highBitDepth=${frames.highBitDepth}, rateControl=$rateControl",
       );
 
       // Build movflags
@@ -1954,19 +1971,15 @@ class VideoUtils {
       final int outFps = outputFps(framerate);
       final String colorSourceInput =
           needsColorOverlay && videoBg.solidColorHex != null
-          ? '-f lavfi -i "color=c=${videoBg.solidColorHex!.replaceFirst('#', '0x')}:s=${videoWidth}x$videoHeight:r=$outFps" '
+          ? '-f lavfi -i "${solidColorSource(videoBg.solidColorHex!, videoWidth, videoHeight, framerate)}" '
           : '';
 
-      // Input -r stamps each photo at an exact multiple of 1/framerate.
-      // Without it the concat demuxer rounds the list's durations to the PNG
-      // stream's 1/25 s clock, which repeats or drops photos above 25 fps,
-      // makes the pacing uneven below 10, and lands frames in the wrong
-      // date-stamp window. -fps_mode is the current spelling of -vsync,
-      // which FFmpeg 9 no longer accepts.
+      // -fps_mode is the current spelling of -vsync, which FFmpeg 9 no longer
+      // accepts.
       String ffmpegCommand =
           "-y "
           "$colorSourceInput"
-          "-r $framerate -f concat -safe 0 "
+          "${framesInputArgs(framerate).join(' ')} "
           "-i \"$listPath\" "
           "$dateStampInputs"
           "$watermarkInput "
@@ -2652,11 +2665,69 @@ class VideoUtils {
     return timestamps;
   }
 
+  /// The frames in [framesDir], apart by whether their photo is still in the
+  /// project.
+  static Future<({List<String> valid, List<String> orphaned})> _framesByPhoto(
+    String framesDir,
+    int projectId,
+    String orientation,
+  ) async {
+    final validTimestamps = await _getValidTimestampsFromDB(
+      projectId,
+      orientation,
+    );
+    final List<String> valid = [];
+    final List<String> orphaned = [];
+    await for (final entry in Directory(framesDir).list()) {
+      if (entry is! File || !entry.path.toLowerCase().endsWith('.png')) {
+        continue;
+      }
+      final timestamp = int.tryParse(path.basenameWithoutExtension(entry.path));
+      (validTimestamps.contains(timestamp) ? valid : orphaned).add(entry.path);
+    }
+    return (valid: valid, orphaned: orphaned);
+  }
+
+  /// The frames of the photos in the project, in the order of the video. Tries
+  /// to delete the frames that outlived their photo.
+  static Future<List<String>> _framesToEncode(
+    String framesDir,
+    int projectId,
+    String orientation,
+  ) async {
+    final (:valid, :orphaned) = await _framesByPhoto(
+      framesDir,
+      projectId,
+      orientation,
+    );
+    valid.sort(GalleryUtils.compareByNumericBasename);
+    if (orphaned.isEmpty) return valid;
+    LogService.instance.log(
+      "[VIDEO] Cleaning up ${orphaned.length} orphaned files",
+    );
+    // Batched to avoid overwhelming the filesystem.
+    const int batchSize = 20;
+    for (int i = 0; i < orphaned.length; i += batchSize) {
+      await Future.wait(
+        orphaned.skip(i).take(batchSize).map((filePath) async {
+          try {
+            await File(filePath).delete();
+          } catch (e) {
+            LogService.instance.log(
+              "[VIDEO] Failed to delete orphaned file: $e",
+            );
+          }
+        }),
+      );
+    }
+    return valid;
+  }
+
   static Future<String> _buildConcatListFromDir(
     String framesDir,
     int fps, {
-    int? projectId,
-    String? orientation,
+    required int projectId,
+    required String orientation,
   }) async {
     if (fps <= 0) {
       throw ArgumentError('fps must be positive, got $fps');
@@ -2671,61 +2742,11 @@ class VideoUtils {
       );
       throw FileSystemException('image directory not found', framesDir);
     }
-    var files = await dir
-        .list()
-        .where((e) => e is File && e.path.toLowerCase().endsWith('.png'))
-        .map((e) => e.path)
-        .toList();
-
-    // Validate files against database and clean up orphans
-    if (projectId != null && orientation != null) {
-      final validTimestamps = await _getValidTimestampsFromDB(
-        projectId,
-        orientation,
-      );
-      final int originalFileCount = files.length;
-      final List<String> validFiles = [];
-      final List<String> orphanedFiles = [];
-
-      for (final filePath in files) {
-        final filename = path.basenameWithoutExtension(filePath);
-        final timestamp = int.tryParse(filename);
-        if (timestamp != null && validTimestamps.contains(timestamp)) {
-          validFiles.add(filePath);
-        } else {
-          orphanedFiles.add(filePath);
-        }
-      }
-
-      // Delete orphaned files in parallel (batched to avoid overwhelming filesystem)
-      if (orphanedFiles.isNotEmpty) {
-        LogService.instance.log(
-          "[VIDEO] Cleaning up ${orphanedFiles.length} orphaned files in parallel",
-        );
-        const int batchSize = 20;
-        for (int i = 0; i < orphanedFiles.length; i += batchSize) {
-          final batch = orphanedFiles.skip(i).take(batchSize);
-          await Future.wait(
-            batch.map((filePath) async {
-              try {
-                await File(filePath).delete();
-              } catch (e) {
-                LogService.instance.log(
-                  "[VIDEO] Failed to delete orphaned file: $e",
-                );
-              }
-            }),
-          );
-        }
-      }
-
-      final int orphansRemoved = originalFileCount - validFiles.length;
-      files = validFiles;
-      LogService.instance.log(
-        "[VIDEO] After DB validation: ${files.length} valid files (removed $orphansRemoved orphans)",
-      );
-    }
-
+    final files = (await _framesByPhoto(
+      framesDir,
+      projectId,
+      orientation,
+    )).valid;
     files.sort(GalleryUtils.compareByNumericBasename);
     LogService.instance.log(
       "[VIDEO] Found ${files.length} PNG files for concat list",
@@ -2812,13 +2833,12 @@ class VideoUtils {
     bool needsColorOverlay = false,
     bool needsBlurOverlay = false,
     VideoBackground? videoBg,
-    int? videoWidth,
-    int? videoHeight,
+    required int videoWidth,
+    required int videoHeight,
     String? watermarkFilterPart,
     String? watermarkFilePath,
     int watermarkInputIndex = 0,
-    bool? knownHighBitDepth,
-    bool hasDisplayP3Frames = false,
+    required VideoFrames frames,
   }) async {
     LogService.instance.log(
       "[VIDEO] _encodeDesktop started (${isMacOS ? 'macOS' : 'Windows/Linux'})",
@@ -2850,8 +2870,6 @@ class VideoUtils {
     VideoCodec codec = effectiveCodec;
     if (isMacOS &&
         effectiveCodec == VideoCodec.h264 &&
-        videoWidth != null &&
-        videoHeight != null &&
         _resolutionNeedsHevc(
           resolution,
           actualWidth: videoWidth,
@@ -2871,25 +2889,17 @@ class VideoUtils {
     final args = <String>['-y'];
 
     // Add color source input (input 0) when compositing transparent PNGs onto solid bg
-    if (needsColorOverlay &&
-        videoBg != null &&
-        videoBg.solidColorHex != null &&
-        videoWidth != null &&
-        videoHeight != null) {
-      final String hex = videoBg.solidColorHex!.replaceFirst('#', '0x');
-      final int outFps = outputFps(fps);
+    if (needsColorOverlay && videoBg != null && videoBg.solidColorHex != null) {
       args.addAll([
         '-f',
         'lavfi',
         '-i',
-        'color=c=$hex:s=${videoWidth}x$videoHeight:r=$outFps',
+        solidColorSource(videoBg.solidColorHex!, videoWidth, videoHeight, fps),
       ]);
     }
 
     // Add video frames input (input 0 normally, input 1 with color overlay).
-    // Input -r stamps each photo at an exact multiple of 1/fps; see the
-    // mobile command in createTimelapse for why that matters.
-    args.addAll(['-r', '$fps', '-f', 'concat', '-safe', '0', '-i', listPath]);
+    args.addAll([...framesInputArgs(fps), '-i', listPath]);
 
     // Add date stamp PNG inputs
     if (dateStampOverlay != null) {
@@ -2907,7 +2917,7 @@ class VideoUtils {
     final String? backgroundFilterStr;
     if (needsColorOverlay) {
       backgroundFilterStr = '[0:v][1:v]overlay=shortest=1:format=gbrp[base]';
-    } else if (needsBlurOverlay && videoHeight != null) {
+    } else if (needsBlurOverlay) {
       final blurZoom = await SettingsUtil.loadBlurZoom(projectId.toString());
       final blurStrength = await SettingsUtil.loadBlurStrength(
         projectId.toString(),
@@ -2921,12 +2931,10 @@ class VideoUtils {
       backgroundFilterStr = null;
     }
 
-    // Detect high-bit-depth source frames for 10-bit output
-    final bool highBitDepth =
-        knownHighBitDepth ?? await _hasHighBitDepthFrames(framesDir);
-
     // Video encoding settings based on codec model
-    final pixFmt = codec.pixelFormatForSource(highBitDepth: highBitDepth);
+    final pixFmt = codec.pixelFormatForSource(
+      highBitDepth: frames.highBitDepth,
+    );
 
     final filterResult = buildFilterChain(
       colorOverlayFilter: backgroundFilterStr,
@@ -2935,7 +2943,9 @@ class VideoUtils {
       watermarkInputIndex: watermarkInputIndex,
       pixelFormat: pixFmt,
       framesInput: needsColorOverlay ? 1 : 0,
-      hasDisplayP3Frames: hasDisplayP3Frames,
+      frames: frames,
+      videoWidth: videoWidth,
+      videoHeight: videoHeight,
     );
     // The graph goes to ffmpeg in a file: with a date stamp it can be far
     // longer than the OS allows on a command line. Deleted with the concat

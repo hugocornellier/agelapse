@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:agelapse/services/frame_colour_service.dart';
 import 'package:agelapse/utils/video_utils.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
@@ -137,6 +138,9 @@ void main() {
       watermarkInputIndex: 0,
       pixelFormat: 'yuv420p',
       framesInput: colorInput ? 1 : 0,
+      frames: const VideoFrames(),
+      videoWidth: 96,
+      videoHeight: 64,
     );
     final graph = chain.filterComplex;
     final map = chain.mapLabel;
@@ -150,9 +154,9 @@ void main() {
         '-hide_banner', '-nostdin', '-y', //
         if (colorInput) ...[
           '-f', 'lavfi', //
-          '-i', 'color=c=0x336699:s=96x64:r=$outFps',
+          '-i', VideoUtils.solidColorSource('#336699', 96, 64, fps),
         ],
-        '-r', '$fps', '-f', 'concat', '-safe', '0', //
+        ...VideoUtils.framesInputArgs(fps),
         '-i', await concatList(count, fps),
         ...VideoUtils.filterGraphArgs(graph, graphOption, graphFile),
         '-map', map, '-fps_mode', 'cfr', '-r', '$outFps', //
@@ -260,18 +264,7 @@ void main() {
       );
 
       final perPhoto = VideoUtils.outputFps(fps) ~/ fps;
-      if (layout == _Layout.color) {
-        // The solid color input ends the video when the last photo starts,
-        // so that photo has one frame below 10 photos/s (as in the app;
-        // the same with or without a stamp).
-        expect(
-          bare.length,
-          inInclusiveRange((count - 1) * perPhoto + 1, count * perPhoto),
-          reason: where,
-        );
-      } else {
-        expect(bare, hasLength(count * perPhoto), reason: where);
-      }
+      expect(bare, hasLength(count * perPhoto), reason: where);
       expect(viaChain, hasLength(bare.length), reason: where);
       expect(viaSendcmd, hasLength(bare.length), reason: where);
       final dated = List.filled(count, false);
