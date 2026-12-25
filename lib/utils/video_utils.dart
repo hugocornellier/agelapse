@@ -1611,9 +1611,10 @@ class VideoUtils {
         return CompileOutcome.failed;
       }
 
-      final bool hasDisplayP3Frames = await FrameColourService.instance
+      final bool? hasDisplayP3Frames = await FrameColourService.instance
           .prepareForVideo(dir.path, isCancelled: () => job.isCancelled);
       if (job.isCancelled) return CompileOutcome.cancelled;
+      if (hasDisplayP3Frames == null) return CompileOutcome.diskFull;
 
       final bool framerateIsDefault = await SettingsUtil.loadFramerateIsDefault(
         projectId.toString(),
@@ -2262,6 +2263,7 @@ class VideoUtils {
   static Future<CompileOutcome> compileVideo(
     int projectId,
     Function(int currentFrame)? setCurrentFrame, {
+    void Function(int done, int total)? onColourProgress,
     required String reason,
   }) {
     LogService.instance.log(
@@ -2272,6 +2274,7 @@ class VideoUtils {
       onProgress: setCurrentFrame == null
           ? null
           : (frame) => setCurrentFrame(frame),
+      onColourProgress: onColourProgress,
       reason: reason,
     );
   }
@@ -2285,11 +2288,13 @@ class VideoUtils {
     try {
       // Before the flag is read: repaired frames ask for a new video, and this
       // compile is the one that makes it.
-      await FrameColourService.instance.repairProject(
+      final hasSpace = await FrameColourService.instance.repairProject(
         projectId,
         isCancelled: () => job.isCancelled,
+        onProgress: job.onColourProgress,
       );
       if (job.isCancelled) return CompileOutcome.cancelled;
+      if (!hasSpace) return CompileOutcome.diskFull;
 
       // First, so a rebuild request made while inputs load isn't cleared.
       final int newVideoNeededAtStart =

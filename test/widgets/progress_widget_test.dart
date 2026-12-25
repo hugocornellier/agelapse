@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:agelapse/widgets/progress_widget.dart';
 
 /// Widget tests for ProgressWidget.
@@ -179,6 +180,29 @@ void main() {
       );
 
       expect(widget.progressPercent, 150.0);
+    });
+
+    testWidgets('shows the progress of correcting colours', (tester) async {
+      Future<void> pump(String? colourProgress) => tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ProgressWidget(
+              stabilizingRunningInMain: true,
+              videoCreationActiveInMain: false,
+              importRunningInMain: false,
+              progressPercent: 3.5,
+              goToPage: (index) {},
+              userRanOutOfSpace: false,
+              colourProgress: colourProgress,
+            ),
+          ),
+        ),
+      );
+      await pump('12 of 340');
+      expect(find.text('Correcting colors • 12 of 340'), findsOneWidget);
+      await pump(null);
+      expect(find.textContaining('Correcting'), findsNothing);
+      expect(find.textContaining('Stabilizing'), findsOneWidget);
     });
   });
 }

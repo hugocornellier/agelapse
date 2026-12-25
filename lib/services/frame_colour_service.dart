@@ -3,6 +3,7 @@ import 'dart:isolate';
 
 import 'package:path/path.dart' as path;
 
+import '../utils/atomic_file.dart';
 import '../utils/colour_profile.dart';
 import '../utils/dir_utils.dart';
 import '../utils/frame_encoder.dart';
@@ -10,6 +11,7 @@ import 'database_helper.dart';
 import 'face_stabilizer.dart';
 import 'isolate_pool.dart';
 import 'log_service.dart';
+import 'model_loading/model_service.dart';
 import 'stabilization_settings.dart';
 
 /// Keeps the colour spaces of stabilized frames known.
@@ -27,55 +29,100 @@ class FrameColourService {
   /// connected). Their frames look as before until it is.
   static const String repairedSetting = 'frame_colours_repaired';
 
-  final Map<int, Future<void>> _repairs = {};
+  static const Duration _progressInterval = Duration(milliseconds: 100);
+
+  /// What is unfinished since before this will not be finished. Not simply the
+  /// time of the first repair, when an import may be writing a thumbnail.
+  final int _leftoverTime = DateTime.now()
+      .subtract(const Duration(hours: 1))
+      .microsecondsSinceEpoch;
+
+  final Map<int, Future<bool>> _repairs = {};
 
   /// Repairs the existing frames of [projectId], once per photo. Stops early
   /// when [isCancelled]; the next call then does the rest.
-  Future<void> repairProject(
+  ///
+  /// [onProgress] gets how many of the photos are done. It is not called when
+  /// no frame needs a repair.
+  ///
+  /// Returns false when it stopped because the disk is full. Anything else that
+  /// goes wrong is no reason to stop a stabilization or a compile.
+  Future<bool> repairProject(
     int projectId, {
     required bool Function() isCancelled,
+    void Function(int done, int total)? onProgress,
   }) async {
     // A pass that is already running may be cancelled by whoever started it.
     while (_repairs[projectId] != null) {
       await _repairs[projectId];
     }
-    if (isCancelled()) return;
-    final repair = _repairProject(projectId, isCancelled);
+    if (isCancelled()) return true;
+    final repair = _repairProject(projectId, isCancelled, onProgress);
     _repairs[projectId] = repair;
     try {
-      await repair;
+      return await repair;
     } finally {
       _repairs.remove(projectId);
     }
   }
 
-  Future<void> _repairProject(
+  Future<bool> _repairProject(
     int projectId,
     bool Function() isCancelled,
+    void Function(int done, int total)? onProgress,
   ) async {
+    var isDiskFull = false;
     try {
+      final stabilizedDir = await DirUtils.getStabilizedDirPath(projectId);
+      for (final dir in [
+        await DirUtils.getThumbnailDirPath(projectId),
+        for (final orientation in _orientations) ...[
+          path.join(stabilizedDir, orientation),
+          path.join(stabilizedDir, orientation, DirUtils.thumbnailDirname),
+        ],
+      ]) {
+        await deleteUnfinishedFrames(dir, _leftoverTime);
+      }
+
       final done = await DB.instance.getSettingValueByTitle(
         repairedSetting,
         projectId.toString(),
       );
-      if (done == 'true') return;
+      if (done == 'true') return true;
       final left = done == 'false' ? null : done.split(',').toSet();
 
+      // A photo in Recently Deleted can come back.
+      final all = await DB.instance.getAllPhotoFilesIncludingDeleted(projectId);
+      final timestamps = {for (final p in all) p['timestamp'].toString()};
       final photos = [
-        // A photo in Recently Deleted can come back.
-        for (final photo in await DB.instance.getAllPhotoFilesIncludingDeleted(
-          projectId,
-        ))
-          if (left?.contains(photo['timestamp'].toString()) ?? true) photo,
+        for (final photo in all)
+          if (left == null ||
+              left.contains(photo['timestamp'].toString()) ||
+              // One that is gone may be there under another date.
+              !timestamps.containsAll(left))
+            photo,
       ];
       final background = (await StabilizationSettings.load(
         projectId,
       )).backgroundColorBGR;
-      final stabilizedDir = await DirUtils.getStabilizedDirPath(projectId);
       var repaired = 0;
       final pending = <String>[];
 
-      await _forEach(photos, isCancelled, (photo) async {
+      var handled = 0;
+      DateTime? shown;
+      void showProgress() {
+        final now = DateTime.now();
+        if (shown != null &&
+            handled < photos.length &&
+            now.difference(shown!) < _progressInterval) {
+          return;
+        }
+        shown = now;
+        onProgress?.call(handled, photos.length);
+      }
+
+      bool isStopped() => isCancelled() || isDiskFull;
+      await _forEach(photos, isStopped, (photo) async {
         final timestamp = photo['timestamp'].toString();
         try {
           final rawPath =
@@ -99,7 +146,7 @@ class FrameColourService {
             DirUtils.thumbnailPathForRaw(rawPath, projectId),
             profile,
           );
-          for (final orientation in const ['portrait', 'landscape']) {
+          for (final orientation in _orientations) {
             final frame = path.join(
               stabilizedDir,
               orientation,
@@ -114,22 +161,28 @@ class FrameColourService {
                 (profile.isSrgb || frameColourFor(profile) != FrameColour.srgb);
             if (marked != null && !isGuess) continue;
             if (profile.isSrgb && !await isFrame16Bit(frame)) continue;
+            if (shown == null) showProgress();
             // Before the frame: a marked one is not looked at again.
             final thumbnail = FaceStabilizer.getStabThumbnailPath(frame);
             await _markThumbnail(thumbnail, profile);
-            await IsolatePool.instance
-                .execute<FrameColour>('repairFrameColour', {
-                  'framePath': frame,
-                  'profile': profile,
-                  'backgroundColorBGR': background,
-                  'ignoreMark': isGuess,
-                  'thumbnailPath': thumbnail,
-                });
+            await _repairFrame({
+              'framePath': frame,
+              'profile': profile,
+              'backgroundColorBGR': background,
+              'ignoreMark': isGuess,
+              'thumbnailPath': thumbnail,
+            });
             repaired++;
           }
+          // Its date was changed meanwhile.
+          if (!await File(rawPath).exists()) pending.add(timestamp);
         } catch (e) {
           pending.add(timestamp);
+          if (ModelService.isDiskFull(e.toString())) isDiskFull = true;
           LogService.instance.log('[COLOUR] Could not repair a frame: $e');
+        } finally {
+          handled++;
+          if (shown != null) showProgress();
         }
       });
 
@@ -138,7 +191,7 @@ class FrameColourService {
         '$repaired frames repaired, ${pending.length} photos left',
       );
       if (repaired > 0) await DB.instance.setNewVideoNeeded(projectId);
-      if (!isCancelled()) {
+      if (!isStopped()) {
         await DB.instance.setSettingByTitle(
           repairedSetting,
           pending.isEmpty ? 'true' : pending.join(','),
@@ -149,14 +202,27 @@ class FrameColourService {
       // Colours are no reason to stop a stabilization or a compile.
       LogService.instance.log('[COLOUR] Repair stopped: $e');
     }
+    return !isDiskFull;
+  }
+
+  static const _orientations = ['portrait', 'landscape'];
+
+  /// Has the pool repair one frame. Throws when it could not.
+  static Future<void> _repairFrame(Map<String, dynamic> params) async {
+    final result = await IsolatePool.instance.execute<({String? error})>(
+      'repairFrameColour',
+      params,
+    );
+    if (result == null) throw StateError('The repair was stopped');
+    if (result.error != null) throw FileSystemException(result.error!);
   }
 
   /// Makes the frames in [framesDir] ready for one video, and returns whether
-  /// any is in Display P3.
+  /// any is in Display P3, or null when the disk is too full for it.
   ///
   /// FFmpeg gives a frame that does not say what it is the colour space of the
   /// frame before it, so either all of them say it or none is in Display P3.
-  Future<bool> prepareForVideo(
+  Future<bool?> prepareForVideo(
     String framesDir, {
     required bool Function() isCancelled,
   }) async {
@@ -176,17 +242,16 @@ class FrameColourService {
             for (final f in frames.entries)
               if (f.value == null) f.key,
           ];
-    await _forEach(wrong, isCancelled, (frame) async {
+    var isDiskFull = false;
+    await _forEach(wrong, () => isCancelled() || isDiskFull, (frame) async {
       try {
-        await IsolatePool.instance.execute<FrameColour>('repairFrameColour', {
-          'framePath': frame,
-          'profile': ColourProfile.srgb,
-        });
+        await _repairFrame({'framePath': frame, 'profile': ColourProfile.srgb});
       } catch (e) {
+        if (ModelService.isDiskFull(e.toString())) isDiskFull = true;
         LogService.instance.log('[COLOUR] Could not mark a frame: $e');
       }
     });
-    return !becomesSrgb;
+    return isDiskFull ? null : !becomesSrgb;
   }
 
   // Not a closure in [prepareForVideo]: it would take the variables there along
@@ -208,7 +273,7 @@ class FrameColourService {
     if (profile.isSrgb || !await file.exists()) return;
     final image = await file.readAsBytes();
     if (hasColourProfile(image)) return;
-    await file.writeAsBytes(embedColourProfile(image, profile), flush: true);
+    await replaceFile(thumbnail, embedColourProfile(image, profile));
   }
 
   /// Runs [action] on every item, as many at a time as there are workers.

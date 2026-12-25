@@ -704,14 +704,21 @@ class IsolatePool {
         }
 
       case 'repairFrameColour':
-        return repairFrameColour(
-          params['framePath'] as String,
-          params['profile'] as ColourProfile,
-          backgroundBgr: params['backgroundColorBGR'] as List<int>?,
-          ignoreMark: params['ignoreMark'] as bool? ?? false,
-          thumbnailPath: params['thumbnailPath'] as String?,
-          makeThumbnail: _thumbnailFromPng,
-        );
+        // The pool turns an error into null, which is also what a stopped pool
+        // gives. The caller has to know why a frame was not repaired.
+        try {
+          await repairFrameColour(
+            params['framePath'] as String,
+            params['profile'] as ColourProfile,
+            backgroundBgr: params['backgroundColorBGR'] as List<int>?,
+            ignoreMark: params['ignoreMark'] as bool? ?? false,
+            thumbnailPath: params['thumbnailPath'] as String?,
+            makeThumbnail: _thumbnailFromPng,
+          );
+          return (error: null);
+        } catch (e) {
+          return (error: e.toString());
+        }
 
       case 'clearMatCache':
         // Clear the cached source Mat to free memory
