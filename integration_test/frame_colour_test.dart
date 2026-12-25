@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:agelapse/models/video_background.dart';
 import 'package:agelapse/models/video_codec.dart';
 import 'package:agelapse/services/database_helper.dart';
 import 'package:agelapse/services/database_import_ffi.dart';
@@ -21,6 +22,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'display_p3_heic.dart';
 import 'test_utils.dart';
+import 'video_decoder.dart';
 
 /// Photos keep their colours: a Display P3 photo (what most phones take)
 /// shows the same colours after stabilization and in the video.
@@ -35,6 +37,7 @@ void main() {
   // The same colour in both colour spaces, by LittleCMS.
   const inP3 = [200, 150, 120];
   const inSrgb = [209, 147, 115];
+  const hidden = [20, 90, 220];
   final frameSpace = Platform.isLinux
       ? FrameColour.srgb
       : FrameColour.displayP3;
@@ -185,7 +188,9 @@ void main() {
 
   /// Two Display P3 photos and an sRGB one of the same colour, with frames as
   /// versions up to 2.8.0 left them: the numbers of the photo, no profile.
-  Future<int> oldProject({required bool transparent}) async {
+  /// Over a [background] they are transparent around the middle, and what is
+  /// hidden there is [hidden].
+  Future<int> oldProject(String? background) async {
     final id = projectId = await DB.instance.addProject(
       'Frame colours',
       'face',
@@ -196,8 +201,8 @@ void main() {
       'video_codec': VideoCodec.h264.name,
       'framerate': '10',
       'framerate_is_default': 'false',
-      if (transparent) 'background_color': '#TRANSPARENT',
-      if (transparent) 'video_background': '#102030',
+      if (background != null) 'background_color': '#TRANSPARENT',
+      'video_background': ?background,
     };
     for (final s in settings.entries) {
       await DB.instance.setSettingByTitle(s.key, s.value, '$id');
@@ -216,18 +221,22 @@ void main() {
       );
       await File(p.join(raws, '$ts.jpg')).writeAsBytes(raw);
 
+      final colour = img.ColorRgba8(rgb[0], rgb[1], rgb[2], 255);
       final frame = img.Image(width: 1920, height: 1080, numChannels: 4);
-      img.fillRect(
-        frame,
-        x1: transparent ? 960 : 0,
-        y1: 0,
-        x2: 1919,
-        y2: 1079,
-        color: img.ColorRgba8(rgb[0], rgb[1], rgb[2], 255),
-      );
+      if (background == null) {
+        img.fill(frame, color: colour);
+      } else {
+        img.fill(
+          frame,
+          color: img.ColorRgba8(hidden[0], hidden[1], hidden[2], 0),
+        );
+        img.fillRect(frame, x1: 480, y1: 270, x2: 1439, y2: 809, color: colour);
+      }
       final path = p.join(frames, '$ts.png');
       await File(path).writeAsBytes(
-        img.encodePng(transparent ? frame : frame.convert(numChannels: 3)),
+        img.encodePng(
+          background == null ? frame.convert(numChannels: 3) : frame,
+        ),
       );
       await File(
         FaceStabilizer.getStabThumbnailPath(path),
@@ -254,11 +263,18 @@ void main() {
     return id;
   }
 
-  for (final transparent in [false, true]) {
+  // The colour around the photo in the video. The blur is of the middle of the
+  // photo.
+  final backgrounds = {
+    null: inSrgb,
+    '#102030': [16, 32, 48],
+    VideoBackground.blurredValue: inSrgb,
+  };
+  for (final MapEntry(key: background, value: around) in backgrounds.entries) {
     testWidgets('an old project gets its colours back in the video'
-        '${transparent ? ', over a solid background' : ''}', (tester) async {
+        '${background == null ? '' : ', over $background'}', (tester) async {
       await launchApp(tester);
-      final id = await oldProject(transparent: transparent);
+      final id = await oldProject(background);
       expect(await VideoUtils.createTimelapseFromProjectId(id, null), isTrue);
 
       final dir = p.join(await DirUtils.getStabilizedDirPath(id), orientation);
@@ -270,7 +286,7 @@ void main() {
           i == 1 ? (Platform.isLinux ? isNull : FrameColour.srgb) : frameSpace,
         );
         if (readFrameColour(frame) != null) {
-          expectNear(meanSrgb(frame, 0.6), inSrgb, 1);
+          expectNear(meanSrgb(frame, 0.3, 0.3, 0.7, 0.7), inSrgb, 1);
         }
         expect(
           readColourProfile(
@@ -298,30 +314,22 @@ void main() {
       // BT.709 primaries and matrix with the sRGB curve, limited range.
       expect(_colourTag(bytes), [0, 1, 0, 13, 0, 1, 0]);
 
-      if (const bool.fromEnvironment('DUMP_VIDEO')) {
-        final text = base64Encode(gzip.encode(bytes));
-        for (var i = 0; i < text.length; i += 700) {
-          final end = i + 700 < text.length ? i + 700 : text.length;
-          // ignore: avoid_print
-          print('VIDEO-$transparent:${text.substring(i, end)}:');
+      final pixels = await decodeVideo(video);
+      if (pixels == null) return;
+      const width = 1920 ~/ 4, height = 1080 ~/ 4, size = width * height * 4;
+      expect(pixels.length, greaterThanOrEqualTo(3 * size));
+      expect(pixels.length % size, 0);
+      for (var start = 0; start < pixels.length; start += size) {
+        List<int> at(int x, int y) {
+          final i = start + (y * width + x) * 4;
+          return pixels.sublist(i, i + 3);
         }
-      }
 
-      // The bundled FFmpegs cannot decode a video, the ones of Linux can.
-      if (Platform.isLinux) {
-        for (final second in [0, 0.05, 0.15]) {
-          final raw = await Process.run('ffmpeg', [
-            '-v', 'error', '-ss', '$second', '-i', video.path, //
-            '-frames:v', '1', //
-            '-vf', 'scale=in_color_matrix=bt709:in_range=tv,format=rgb24', //
-            '-f', 'rawvideo', '-',
-          ], stdoutEncoding: null);
-          final rgb = raw.stdout as List<int>;
-          expect(rgb, hasLength(1920 * 1080 * 3), reason: '${raw.stderr}');
-          List<int> at(int x) =>
-              rgb.sublist((540 * 1920 + x) * 3, (540 * 1920 + x) * 3 + 3);
-          expectNear(at(1400), inSrgb, 3);
-          if (transparent) expectNear(at(400), [16, 32, 48], 3);
+        expectNear(at(width ~/ 2, height ~/ 2), inSrgb, 3);
+        for (final x in [30, width - 30]) {
+          for (final y in [30, height ~/ 2, height - 30]) {
+            expectNear(at(x, y), around, 3);
+          }
         }
       }
     }, timeout: const Timeout(Duration(minutes: 5)));
