@@ -64,7 +64,7 @@ class EncodeResult {
     this.expectedFrames = 0,
     this.lastFrame = 0,
     this.lastFrameIsFinal = false,
-    this.skippedFrames = 0,
+    this.allowedMissing = 0,
     this.suspectLine,
     this.encoderLine,
     this.frameProblem,
@@ -83,9 +83,12 @@ class EncodeResult {
   /// frame written to the file, and not from a progress line before it.
   final bool lastFrameIsFinal;
 
-  /// Frames that may be missing because FFmpeg could not read their photo
-  /// and left it out. That is a damaged photo, not a damaged video.
-  final int skippedFrames;
+  /// Frames that may be missing without the encoder being to blame: those of
+  /// photos FFmpeg could not read and left out, and, except with
+  /// VideoToolbox, less than one photo's worth. A Linux system's FFmpeg can
+  /// be older than 6.0, which cuts a photo short when it is shown for more
+  /// than one frame.
+  final int allowedMissing;
 
   /// First log line showing the output can't be trusted despite exit code 0.
   final String? suspectLine;
@@ -102,7 +105,7 @@ class EncodeResult {
     expectedFrames: expectedFrames,
     lastFrame: lastFrame,
     lastFrameIsFinal: lastFrameIsFinal,
-    skippedFrames: skippedFrames,
+    allowedMissing: allowedMissing,
     suspectLine: suspectLine,
     encoderLine: encoderLine,
     frameProblem: problem,
@@ -110,7 +113,7 @@ class EncodeResult {
 
   /// Frames the file must hold to be complete; 0 if unknown.
   int get requiredFrames =>
-      expectedFrames > skippedFrames ? expectedFrames - skippedFrames : 0;
+      expectedFrames > allowedMissing ? expectedFrames - allowedMissing : 0;
 
   /// Pictures a decoder must find in the file.
   int get decodableFrames => lastFrameIsFinal && lastFrame > requiredFrames
@@ -152,14 +155,18 @@ class EncodeResult {
 /// that make the output untrustworthy even when FFmpeg exits with 0.
 @visibleForTesting
 class EncodeMonitor {
-  EncodeMonitor({required int inputFrames, required int inputFps})
-    : expectedFrames = inputFps > 0
-          ? inputFrames * VideoUtils.outputFps(inputFps) ~/ inputFps
-          : 0,
-      _framesPerPhoto = inputFps > 0
-          ? (VideoUtils.outputFps(inputFps) / inputFps).ceil()
-          : 1;
+  EncodeMonitor({
+    required int inputFrames,
+    required int inputFps,
+    required this.isVideoToolbox,
+  }) : expectedFrames = inputFps > 0
+           ? inputFrames * VideoUtils.outputFps(inputFps) ~/ inputFps
+           : 0,
+       _framesPerPhoto = inputFps > 0
+           ? (VideoUtils.outputFps(inputFps) / inputFps).ceil()
+           : 1;
 
+  final bool isVideoToolbox;
   final int expectedFrames;
   final int _framesPerPhoto;
   int lastFrame = 0;
@@ -252,7 +259,9 @@ class EncodeMonitor {
         expectedFrames: expectedFrames,
         lastFrame: lastFrame,
         lastFrameIsFinal: _sawFinalReport,
-        skippedFrames: unreadablePhotos * _framesPerPhoto,
+        allowedMissing:
+            unreadablePhotos * _framesPerPhoto +
+            (isVideoToolbox ? 0 : _framesPerPhoto - 1),
         suspectLine: suspectLine,
         encoderLine: encoderLine,
       );
@@ -2152,6 +2161,7 @@ class VideoUtils {
           final monitor = EncodeMonitor(
             inputFrames: inputFrames,
             inputFps: framerate,
+            isVideoToolbox: VideoCodec.isVideoToolbox(encoder),
           );
 
           // This session's logs only: progress from another session must never
@@ -2286,10 +2296,11 @@ class VideoUtils {
         if (token.isCancelled) return result;
       }
       if (problem == null) {
-        if (result.skippedFrames > 0) {
+        if (result.lastFrameIsFinal &&
+            result.lastFrame < result.expectedFrames) {
           LogService.instance.log(
-            "[VIDEO] WARNING: FFmpeg left out photos it could not read "
-            "(up to ${result.skippedFrames} frames)",
+            "[VIDEO] WARNING: ${result.lastFrame} of ${result.expectedFrames} "
+            "frames; FFmpeg could not read a photo or cut one short",
           );
         }
         return result;
@@ -3228,6 +3239,7 @@ class VideoUtils {
           outputPath: outputPath,
           fps: fps,
           inputFrames: inputFrames,
+          isVideoToolbox: VideoCodec.isVideoToolbox(encoder),
           workingDirectory: dateStampOverlay?.workingDirectory,
           onLog: onLog,
           onProgress: onProgress,
@@ -3248,6 +3260,7 @@ class VideoUtils {
     required String outputPath,
     required int fps,
     required int inputFrames,
+    required bool isVideoToolbox,
     String? workingDirectory,
     void Function(String line)? onLog,
     void Function(int frameIndex)? onProgress,
@@ -3255,7 +3268,11 @@ class VideoUtils {
     LogService.instance.log("[VIDEO] ffmpeg arguments: ${args.join(' ')}");
     LogService.instance.log("[VIDEO] Starting ffmpeg process...");
 
-    final monitor = EncodeMonitor(inputFrames: inputFrames, inputFps: fps);
+    final monitor = EncodeMonitor(
+      inputFrames: inputFrames,
+      inputFps: fps,
+      isVideoToolbox: isVideoToolbox,
+    );
     try {
       final run = await FFmpegProcessManager.instance.startProcess(
         ffmpegExe,

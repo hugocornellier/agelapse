@@ -26,7 +26,7 @@ void main() {
     int expectedFrames = 690,
     int lastFrame = 690,
     bool lastFrameIsFinal = false,
-    int skippedFrames = 0,
+    int allowedMissing = 0,
     String? suspectLine,
     String? frameProblem,
   }) => EncodeResult(
@@ -35,7 +35,7 @@ void main() {
     expectedFrames: expectedFrames,
     lastFrame: lastFrame,
     lastFrameIsFinal: lastFrameIsFinal,
-    skippedFrames: skippedFrames,
+    allowedMissing: allowedMissing,
     suspectLine: suspectLine,
     frameProblem: frameProblem,
   );
@@ -46,8 +46,13 @@ void main() {
     required int photos,
     required int fps,
     int exitCode = 0,
+    bool isVideoToolbox = true,
   }) {
-    final monitor = EncodeMonitor(inputFrames: photos, inputFps: fps);
+    final monitor = EncodeMonitor(
+      inputFrames: photos,
+      inputFps: fps,
+      isVideoToolbox: isVideoToolbox,
+    );
     // As the desktop encode reads it: FFmpeg ends progress lines with \r.
     const LineSplitter().convert(log).forEach(monitor.onLine);
     return monitor.result(exitCode: exitCode, cancelled: false);
@@ -108,7 +113,7 @@ void main() {
       Future<String?> problem(int lastFrame) => result(
         lastFrame: lastFrame,
         lastFrameIsFinal: true,
-        skippedFrames: 3,
+        allowedMissing: 3,
       ).problemWith(output);
       expect(await problem(687), isNull);
       expect(await problem(686), 'encoded 686 of 690 frames');
@@ -234,6 +239,31 @@ void main() {
       expect(encode.encoderLine, isNull);
     });
 
+    test('a photo cut short by an FFmpeg older than 6.0', () async {
+      // Counts of FFmpeg 5.1.9 (Debian 12) for 1, 2 and 10 photos.
+      for (final (photos, frames) in [(1, 1), (2, 11), (10, 99)]) {
+        Future<String?> problem(int frames, {bool isVideoToolbox = false}) =>
+            read(
+              'frame=$frames fps=0.0 q=-0.0 Lsize=      14kB\n',
+              photos: photos,
+              fps: 1,
+              isVideoToolbox: isVideoToolbox,
+            ).problemWith(output);
+        expect(await problem(frames), isNull);
+        expect(await problem(frames, isVideoToolbox: true), isNotNull);
+        // A whole photo less is not that.
+        expect(await problem(photos * 10 - 10), isNotNull);
+      }
+      // From 10 photos per second on each has one frame, and none is cut.
+      final encode = read(
+        'frame=   29 fps=0.0 q=-0.0 Lsize=      14kB\n',
+        photos: 30,
+        fps: 30,
+        isVideoToolbox: false,
+      );
+      expect(await encode.problemWith(output), 'encoded 29 of 30 frames');
+    });
+
     test('photos FFmpeg cannot read', () async {
       const error =
           '[vist#0:0/png @ 0x600] [dec:png @ 0x700] Error submitting packet to '
@@ -245,7 +275,7 @@ void main() {
         fps: 4,
       );
       expect(one.expectedFrames, 120);
-      expect(one.skippedFrames, 3);
+      expect(one.allowedMissing, 3);
       expect(await one.problemWith(output), isNull);
       // Three in a row, which FFmpeg writes as one line and a repeat count.
       final three = read(
@@ -255,7 +285,7 @@ void main() {
         photos: 40,
         fps: 4,
       );
-      expect(three.skippedFrames, 9);
+      expect(three.allowedMissing, 9);
     });
   });
 
