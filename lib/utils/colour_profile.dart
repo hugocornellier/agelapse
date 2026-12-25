@@ -543,6 +543,8 @@ ColourProfile _heifProfile(Uint8List b) {
         size = end - at;
       }
       if (size < 8) return;
+      // Before it is added to anything: it can be close to 2^63.
+      if (size > b.length - at) throw _Truncated();
       yield (_ascii(b, at + 4, 4), body, at + size);
       at += size;
     }
@@ -550,10 +552,7 @@ ColourProfile _heifProfile(Uint8List b) {
 
   var isP3 = false;
   for (final (type, start, end) in boxes(0, b.length)) {
-    if (type != 'meta') {
-      if (end > b.length) throw _Truncated();
-      continue;
-    }
+    if (type != 'meta') continue;
     for (final (type, start, end) in boxes(start + 4, end)) {
       if (type != 'iprp') continue;
       for (final (type, start, end) in boxes(start, end)) {

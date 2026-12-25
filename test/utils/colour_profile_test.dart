@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:agelapse/utils/colour_profile.dart';
@@ -94,6 +95,39 @@ void main() {
         ColourProfile.fromIcc(broken);
       }
       expect(readColourProfile(Uint8List(0)).isSrgb, isTrue);
+
+      // A box in the `meta` box with a size of 64 bits.
+      final avif = displayP3Avifs.values.first;
+      final at = String.fromCharCodes(avif).indexOf('iprp') - 4;
+      for (final size in [
+        [0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
+        [0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0],
+        [0x80, 0, 0, 0, 0, 0, 0, 0],
+        [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
+      ]) {
+        for (final start in [0, at]) {
+          final broken = Uint8List.fromList(avif)
+            ..setAll(start, [0, 0, 0, 1])
+            ..setAll(start + 8, size);
+          expect(readColourProfile(broken).isSrgb, isTrue, reason: '$size');
+        }
+      }
+
+      final random = math.Random(1);
+      for (final whole in [jpeg, heic, png, ...displayP3Avifs.values]) {
+        final head = Uint8List.sublistView(
+          whole,
+          0,
+          math.min(whole.length, 6000),
+        );
+        for (var n = 0; n < 1000; n++) {
+          final broken = Uint8List.fromList(head);
+          for (var i = 0; i <= n % 8; i++) {
+            broken[random.nextInt(head.length)] = random.nextInt(256);
+          }
+          readColourProfile(broken);
+        }
+      }
     });
   });
 
