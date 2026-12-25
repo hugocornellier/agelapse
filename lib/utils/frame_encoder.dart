@@ -48,24 +48,18 @@ Uint8List? encodeFrame(
 /// space.
 ///
 /// Frames from before they were marked hold the colour numbers of their photo:
-/// those are in the [profile] given, or in that of the photo at [rawPath].
+/// those are in its [profile].
 ///
 /// Returns null when the frame was replaced meanwhile. The replacement is
 /// already right.
 Future<FrameColour?> repairFrameColour(
-  String framePath, {
-  ColourProfile? profile,
-  String? rawPath,
-}) async {
+  String framePath,
+  ColourProfile profile,
+) async {
   final file = File(framePath);
   final before = await file.stat();
   final marked = await readFileFrameColour(framePath);
-  final current = marked != null
-      ? ColourProfile.ofFrame(marked)
-      : profile ??
-            (rawPath != null
-                ? await readFileColourProfile(rawPath)
-                : ColourProfile.srgb);
+  final current = marked != null ? ColourProfile.ofFrame(marked) : profile;
   final colour = frameColourFor(current);
   if (marked == colour) return colour;
 

@@ -1595,11 +1595,7 @@ class VideoUtils {
       }
 
       final bool hasDisplayP3Frames = await FrameColourService.instance
-          .prepareForVideo(
-            projectId,
-            dir.path,
-            isCancelled: () => job.isCancelled,
-          );
+          .prepareForVideo(dir.path, isCancelled: () => job.isCancelled);
       if (job.isCancelled) return CompileOutcome.cancelled;
 
       final bool framerateIsDefault = await SettingsUtil.loadFramerateIsDefault(
@@ -2270,6 +2266,14 @@ class VideoUtils {
   ) async {
     final int projectId = job.projectId;
     try {
+      // Before the flag is read: repaired frames ask for a new video, and this
+      // compile is the one that makes it.
+      await FrameColourService.instance.repairProject(
+        projectId,
+        isCancelled: () => job.isCancelled,
+      );
+      if (job.isCancelled) return CompileOutcome.cancelled;
+
       // First, so a rebuild request made while inputs load isn't cleared.
       final int newVideoNeededAtStart =
           await DB.instance.getNewVideoNeeded(projectId) ?? 0;

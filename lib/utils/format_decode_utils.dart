@@ -98,7 +98,7 @@ class FormatDecodeUtils {
         inputPath,
         preserveMetadata: false,
       );
-      if (png == null || hasColourProfile(png)) return png;
+      if (hasColourProfile(png)) return png;
       // The pixels come out as they are in the file, without its profile.
       return embedColourProfile(png, await readFileColourProfile(inputPath));
     } catch (e) {

@@ -127,11 +127,9 @@ class FrameColourService {
   /// FFmpeg gives a frame that does not say what it is the colour space of the
   /// frame before it, so either all of them say it or none is in Display P3.
   Future<bool> prepareForVideo(
-    int projectId,
     String framesDir, {
     required bool Function() isCancelled,
   }) async {
-    await repairProject(projectId, isCancelled: isCancelled);
     final frames = await _scan(framesDir);
     final p3 = [
       for (final f in frames.entries)
@@ -149,10 +147,14 @@ class FrameColourService {
               if (f.value == null) f.key,
           ];
     await _forEach(wrong, isCancelled, (frame) async {
-      await IsolatePool.instance.execute<FrameColour>('repairFrameColour', {
-        'framePath': frame,
-        'profile': ColourProfile.srgb,
-      });
+      try {
+        await IsolatePool.instance.execute<FrameColour>('repairFrameColour', {
+          'framePath': frame,
+          'profile': ColourProfile.srgb,
+        });
+      } catch (e) {
+        LogService.instance.log('[COLOUR] Could not mark a frame: $e');
+      }
     });
     return !becomesSrgb;
   }

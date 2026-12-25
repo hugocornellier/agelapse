@@ -704,8 +704,7 @@ class IsolatePool {
       case 'repairFrameColour':
         return repairFrameColour(
           params['framePath'] as String,
-          profile: params['profile'] as ColourProfile?,
-          rawPath: params['rawPath'] as String?,
+          params['profile'] as ColourProfile,
         );
 
       case 'clearMatCache':
