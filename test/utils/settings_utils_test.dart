@@ -394,11 +394,6 @@ void main() {
   });
 
   group('SettingsUtil Loading Methods', () {
-    test('loadEnableGrid returns Future<bool>', () {
-      final result = SettingsUtil.loadEnableGrid();
-      expect(result, isA<Future<bool>>());
-    });
-
     test('loadSaveToCameraRoll returns Future<bool>', () {
       final result = SettingsUtil.loadSaveToCameraRoll();
       expect(result, isA<Future<bool>>());
@@ -444,12 +439,6 @@ void main() {
   });
 
   group('SettingsUtil Method Signatures', () {
-    test('loadEnableGrid accepts no parameters', () {
-      // Should compile and return Future<bool>
-      final result = SettingsUtil.loadEnableGrid();
-      expect(result, isA<Future<bool>>());
-    });
-
     test('loadProjectOrientation accepts project ID string', () async {
       // Should compile and return Future<String>
       final result1 = SettingsUtil.loadProjectOrientation('1');

@@ -535,7 +535,6 @@ class DB {
   static const defaultValues = {
     'theme': 'dark',
     'framerate': '14',
-    'enable_grid': 'true',
     'save_to_camera_roll': 'false',
     'camera_mirror': 'true',
     'default_project': 'none',
