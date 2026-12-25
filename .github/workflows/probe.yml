@@ -1,0 +1,15 @@
+name: ffmpeg colour probe
+on: push
+jobs:
+  p:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['ubuntu:24.04', 'debian:12', 'debian:13', 'ubuntu:25.10']
+    container: ${{ matrix.image }}
+    steps:
+      - run: apt-get update && apt-get install -y --no-install-recommends ffmpeg python3-numpy python3-pil git ca-certificates
+      - uses: actions/checkout@v5
+      - run: ffmpeg -version | head -1; mkdir -p /tmp/t; python3 mat.py /tmp/t ffmpeg; ffmpeg -hide_banner -filters | grep -E 'zscale|setparams| lut3d'; ffmpeg -hide_banner -h filter=scale | grep -E 'primaries|out_color_matrix' || true
