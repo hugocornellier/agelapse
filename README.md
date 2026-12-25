@@ -110,6 +110,8 @@ For previous releases, see the [full changelog](https://agelapse.com/docs/change
 | iOS      |        | ✅    | App Store            |
 | Android  | ✅     | ✅    | `.apk`               |
 
+The `.deb` and `.tar.gz` need Ubuntu 24.04, Debian 13 or another system with glibc 2.38 or newer, and make videos with the system's FFmpeg (4.4 or newer). The `.flatpak` depends on neither.
+
 ## Development Setup
 
 - To run the application in a development environment, refer to the [AgeLapse Documentation (Dev Setup)](https://agelapse.com/docs/dev-setup/).

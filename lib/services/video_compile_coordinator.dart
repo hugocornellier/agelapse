@@ -35,6 +35,10 @@ class CompileJob {
   final CancellationToken token = CancellationToken();
 
   bool get isCancelled => token.isCancelled;
+
+  /// Why the compile failed, in words for the user, when the reason is one
+  /// they can do something about. Set by the code that runs the job.
+  String? failureMessage;
 }
 
 /// Runs every video compile in the app, one at a time.
@@ -69,6 +73,7 @@ class VideoCompileCoordinator {
   int _nextJobId = 0;
   CompileJob? _active;
   final List<CompileJob> _waiting = [];
+  final Map<int, String> _failureMessages = {};
   Future<void> _tail = Future<void>.value();
 
   /// Whether a compile is running or waiting to run.
@@ -76,6 +81,10 @@ class VideoCompileCoordinator {
 
   /// The project of the running compile, if any.
   int? get activeProjectId => _active?.projectId;
+
+  /// Why the last compile of [projectId] failed, in words for the user; null
+  /// if it did not fail, or failed for a reason that only the logs explain.
+  String? failureMessage(int projectId) => _failureMessages[projectId];
 
   /// Compiles [projectId]'s video.
   ///
@@ -112,12 +121,22 @@ class VideoCompileCoordinator {
         projectId,
         () => runJob(job, onProgress),
       );
+      final failure = outcome == CompileOutcome.failed
+          ? job.failureMessage
+          : null;
+      if (failure == null) {
+        _failureMessages.remove(projectId);
+      } else {
+        _failureMessages[projectId] = failure;
+      }
       LogService.instance.log(
-        '[COMPILE] Job ${job.id} finished: ${outcome.name}',
+        '[COMPILE] Job ${job.id} finished: ${outcome.name}'
+        '${failure == null ? '' : ' ($failure)'}',
       );
       return outcome;
     } catch (e, stackTrace) {
       LogService.instance.log('[COMPILE] Job ${job.id} threw: $e\n$stackTrace');
+      _failureMessages.remove(projectId);
       return CompileOutcome.failed;
     } finally {
       _waiting.remove(job);

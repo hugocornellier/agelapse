@@ -62,10 +62,15 @@ class EncodeResult {
     this.expectedFrames = 0,
     this.lastFrame = 0,
     this.suspectLine,
+    this.failureMessage,
   });
 
   final int exitCode;
   final bool cancelled;
+
+  /// What the user can do about a failed encode, if the FFmpeg of their
+  /// system is the reason; see [FfmpegIssue].
+  final String? failureMessage;
 
   /// Output frames the encode should produce; 0 if unknown.
   final int expectedFrames;
@@ -96,15 +101,25 @@ class EncodeResult {
 
 /// Watches an encode's FFmpeg output for the frame count and for messages
 /// that make the output untrustworthy even when FFmpeg exits with 0.
-class _EncodeMonitor {
-  _EncodeMonitor({required int inputFrames, required int inputFps})
-    : expectedFrames = inputFps > 0
-          ? inputFrames * VideoUtils.outputFps(inputFps) ~/ inputFps
-          : 0;
+@visibleForTesting
+class EncodeMonitor {
+  EncodeMonitor({
+    required int inputFrames,
+    required int inputFps,
+    this.systemFfmpeg = false,
+    this.ffmpegVersion,
+  }) : expectedFrames = inputFps > 0
+           ? inputFrames * VideoUtils.outputFps(inputFps) ~/ inputFps
+           : 0;
+
+  /// Whether the encode runs an FFmpeg that AgeLapse does not ship.
+  final bool systemFfmpeg;
+  final String? ffmpegVersion;
 
   final int expectedFrames;
   int lastFrame = 0;
   String? suspectLine;
+  FfmpegIssue? ffmpegIssue;
 
   static final RegExp _frame = RegExp(r'frame=\s*(\d+)');
 
@@ -128,6 +143,7 @@ class _EncodeMonitor {
       final frame = int.tryParse(match.group(1)!);
       if (frame != null && frame > lastFrame) lastFrame = frame;
     }
+    if (systemFfmpeg) ffmpegIssue ??= FfmpegIssue.fromLogLine(line);
     if (suspectLine == null) {
       for (final message in _suspectMessages) {
         if (line.contains(message)) {
@@ -145,7 +161,214 @@ class _EncodeMonitor {
         expectedFrames: expectedFrames,
         lastFrame: lastFrame,
         suspectLine: suspectLine,
+        failureMessage: exitCode == 0
+            ? null
+            : ffmpegIssue?.message(version: ffmpegVersion),
       );
+}
+
+/// Why the ffmpeg of the user's system could not make a video, as opposed to a
+/// problem with the photos, the settings or the disk.
+///
+/// Only Linux outside the Flatpak runs an ffmpeg that AgeLapse does not ship,
+/// so only there can it be missing, broken, too old, or built without
+/// something a video needs.
+@visibleForTesting
+enum FfmpegIssueKind { notFound, cannotRun, noEncoder, noFilter, noOption }
+
+@visibleForTesting
+class FfmpegIssue {
+  const FfmpegIssue(this.kind, [this.detail = '']);
+
+  final FfmpegIssueKind kind;
+
+  /// The encoder, filter, option or library that is missing.
+  final String detail;
+
+  static final List<(RegExp, FfmpegIssueKind)> _logLines = [
+    // The same words in every FFmpeg from 4.4 to 9.1.
+    (RegExp(r"Unknown encoder '([^']+)'"), FfmpegIssueKind.noEncoder),
+    (RegExp(r"No such filter: '([^']+)'"), FfmpegIssueKind.noFilter),
+    (RegExp(r"Unrecognized option '([^']+)'"), FfmpegIssueKind.noOption),
+    // From the system's loader, when ffmpeg and its libraries do not match.
+    (
+      RegExp(r'error while loading shared libraries: ([^:]+)'),
+      FfmpegIssueKind.cannotRun,
+    ),
+    (
+      RegExp(r'symbol lookup error: (?:[^:]*/)?([^:/]+):'),
+      FfmpegIssueKind.cannotRun,
+    ),
+    (RegExp(r"version `([^']+)' not found"), FfmpegIssueKind.cannotRun),
+  ];
+
+  /// The problem that [line] of ffmpeg's output reports, if any.
+  static FfmpegIssue? fromLogLine(String line) {
+    for (final (pattern, kind) in _logLines) {
+      final match = pattern.firstMatch(line);
+      if (match != null) return FfmpegIssue(kind, match.group(1)!);
+    }
+    return null;
+  }
+
+  /// The problem behind a Linux [errorCode] from starting ffmpeg, if it is
+  /// one of ffmpeg itself. [exists] is whether the executable is there: the
+  /// same code also stands for a missing working directory.
+  static FfmpegIssue? fromStartError(int errorCode, {required bool exists}) {
+    const noEntry = 2, noPermission = 13;
+    return switch (errorCode) {
+      noEntry when !exists => const FfmpegIssue(FfmpegIssueKind.notFound),
+      noPermission => const FfmpegIssue(
+        FfmpegIssueKind.cannotRun,
+        'no permission',
+      ),
+      _ => null,
+    };
+  }
+
+  /// What to tell the user, without a full stop at the end. [version] is the
+  /// ffmpeg's version, if known.
+  String message({String? version}) {
+    // Some builds put a whole sentence there.
+    final name = version == null || version.length > 24
+        ? 'FFmpeg'
+        : 'FFmpeg $version';
+    return switch (kind) {
+      FfmpegIssueKind.notFound =>
+        'FFmpeg is not installed. Install the "ffmpeg" package of your '
+            'system and try again',
+      FfmpegIssueKind.cannotRun =>
+        'the FFmpeg of your system does not start ($detail). '
+            'Install its "ffmpeg" package again',
+      FfmpegIssueKind.noEncoder =>
+        'the $name of your system cannot write this codec. '
+            'Install a full FFmpeg, one with $detail',
+      FfmpegIssueKind.noFilter when detail == 'drawtext' =>
+        'the $name of your system cannot draw text. Install a full FFmpeg '
+            'or turn off the date stamp',
+      FfmpegIssueKind.noFilter || FfmpegIssueKind.noOption =>
+        'the $name of your system has no $detail. AgeLapse needs a full '
+            'FFmpeg, version ${FfmpegCapabilities.oldestTested} or newer',
+    };
+  }
+}
+
+/// What the ffmpeg executable of a desktop encode can do, read from the
+/// executable itself.
+///
+/// macOS, Windows and the Flatpak have one known ffmpeg. The other Linux
+/// packages use the system's, which can be any version.
+class FfmpegCapabilities {
+  const FfmpegCapabilities({
+    this.version,
+    this.filterGraphOption = FilterGraphOption.inline,
+    this.hasFpsMode = true,
+    this.cutsFirstPhoto = false,
+  });
+
+  /// The oldest FFmpeg that the videos are checked with.
+  static const String oldestTested = '4.4';
+
+  /// The version ffmpeg prints, such as `6.1.1`; null if unknown.
+  final String? version;
+
+  final FilterGraphOption filterGraphOption;
+
+  /// Whether the frame rate mode is set with `-fps_mode` (5.1 and newer).
+  /// Before that it is `-vsync`, which FFmpeg 9 no longer has.
+  final bool hasFpsMode;
+
+  /// Whether a photo that is the command's only input stream gets too few
+  /// frames; see [withSecondInput].
+  final bool cutsFirstPhoto;
+
+  /// Reads the output of `ffmpeg -version` and, for [hasFpsMode], of
+  /// `ffmpeg -h long`. Either is null if ffmpeg could not be asked.
+  ///
+  /// The library version decides where it can: every build prints it,
+  /// including git builds that have no release number. With no version at all
+  /// the ffmpeg is taken for a current one.
+  factory FfmpegCapabilities.from({String? versionOutput, String? longHelp}) {
+    final lavfi = _libavfilterVersion(versionOutput);
+    final versionMatch = RegExp(
+      r'^ffmpeg version (?:n?(\d+(?:\.\d+)+)|(\S+))',
+      multiLine: true,
+    ).firstMatch(versionOutput ?? '');
+    return FfmpegCapabilities(
+      version: versionMatch?.group(1) ?? versionMatch?.group(2),
+      filterGraphOption: VideoUtils.filterGraphOptionFromVersion(versionOutput),
+      hasFpsMode: longHelp != null
+          ? RegExp(r'^\s*-fps_mode\b', multiLine: true).hasMatch(longHelp)
+          // libavfilter 8.44 is FFmpeg 5.1.
+          : lavfi == null || !lavfi.isBefore(8, 44),
+      // libavfilter 9 is FFmpeg 6.0.
+      cutsFirstPhoto: lavfi != null && lavfi.isBefore(9, 0),
+    );
+  }
+
+  /// Whether [versionOutput] leaves open if ffmpeg has `-fps_mode`: 5.0 and
+  /// 5.1 have the same major version, and so do the git builds between them.
+  static bool needsLongHelp(String? versionOutput) {
+    final lavfi = _libavfilterVersion(versionOutput);
+    return lavfi == null || lavfi.isBefore(9, 0);
+  }
+
+  static _LibraryVersion? _libavfilterVersion(String? versionOutput) {
+    final match = RegExp(
+      r'^\s*libavfilter\s+(\d+)\.\s*(\d+)\.',
+      multiLine: true,
+    ).firstMatch(versionOutput ?? '');
+    if (match == null) return null;
+    return _LibraryVersion(
+      int.parse(match.group(1)!),
+      int.parse(match.group(2)!),
+    );
+  }
+
+  /// The output options for a constant rate of [outFps] frames per second.
+  List<String> frameRateArgs(int outFps) => [
+    hasFpsMode ? '-fps_mode' : '-vsync',
+    'cfr',
+    '-r',
+    '$outFps',
+  ];
+
+  /// The input arguments to add behind the [inputCount] inputs of a command
+  /// at [fps] photos per second, and [graph] with that input connected.
+  /// Nothing is added, and the graph is unchanged, unless the ffmpeg needs it.
+  ///
+  /// Below 10 photos per second each photo is repeated up to the output rate.
+  /// Before 6.0, FFmpeg took a frame to last a single output frame whenever
+  /// the filter graph had exactly one input (fftools/ffmpeg.c,
+  /// `ost->source_index`; changed by FFmpeg commit bda06c60fe). The first
+  /// photo was then one output frame short, and a second and last photo could
+  /// be cut to two frames. With a second input, such as a watermark, FFmpeg
+  /// goes by the frame rate of the photos. The one added here is a single tiny
+  /// picture that the graph throws away.
+  ({List<String> inputArgs, String graph}) withSecondInput(
+    String graph, {
+    required int inputCount,
+    required int fps,
+  }) {
+    final repeatsPhotos = VideoUtils.outputFps(fps) != fps;
+    if (!cutsFirstPhoto || inputCount != 1 || !repeatsPhotos) {
+      return (inputArgs: const [], graph: graph);
+    }
+    return (
+      inputArgs: ['-f', 'lavfi', '-i', 'nullsrc=s=16x16:r=$fps:d=${1 / fps}'],
+      graph: '$graph;[1:v]nullsink',
+    );
+  }
+}
+
+class _LibraryVersion {
+  const _LibraryVersion(this.major, this.minor);
+
+  final int major;
+  final int minor;
+
+  bool isBefore(int otherMajor, int otherMinor) =>
+      major < otherMajor || (major == otherMajor && minor < otherMinor);
 }
 
 /// Result of building an FFmpeg filter chain for video compilation.
@@ -261,19 +484,68 @@ class VideoUtils {
     }
   }
 
-  /// [FilterGraphOption] per ffmpeg executable, probed once.
-  static final Map<String, FilterGraphOption> _filterGraphOptions = {};
+  /// [FfmpegCapabilities] per ffmpeg executable, probed once.
+  static final Map<String, FfmpegCapabilities> _ffmpegCapabilities = {};
 
-  /// How to pass filter graphs to [ffmpegExe]. Runs `ffmpeg -version` the
-  /// first time; if that fails the graph goes inline, as before.
-  static Future<FilterGraphOption> _filterGraphOptionFor(
+  /// The key of [ffmpegExe] in what is remembered about executables. It is
+  /// another one once the file is replaced: a system's ffmpeg can be updated
+  /// while the app runs. Null, and nothing to remember, if the file is not
+  /// known (a system without `which`).
+  @visibleForTesting
+  static Future<String?> ffmpegKey(String ffmpegExe) async {
+    final stat = await FileStat.stat(ffmpegExe);
+    if (stat.type == FileSystemEntityType.notFound) return null;
+    return '$ffmpegExe|${stat.modified.millisecondsSinceEpoch}|${stat.size}';
+  }
+
+  /// What [ffmpegExe] can do. Asks it the first time.
+  static Future<FfmpegCapabilities> _ffmpegCapabilitiesOf(
     String ffmpegExe,
   ) async {
-    final cached = _filterGraphOptions[ffmpegExe];
+    final key = await ffmpegKey(ffmpegExe);
+    final cached = _ffmpegCapabilities[key];
     if (cached != null) return cached;
-    String? output;
+    final versionOutput = await _askFfmpeg(ffmpegExe, ['-version']);
+    final capabilities = FfmpegCapabilities.from(
+      versionOutput: versionOutput,
+      longHelp:
+          versionOutput != null &&
+              FfmpegCapabilities.needsLongHelp(versionOutput)
+          ? await _askFfmpeg(ffmpegExe, ['-h', 'long'])
+          : null,
+    );
+    LogService.instance.log(
+      "[VIDEO] ${versionOutput?.split('\n').first.trim() ?? 'ffmpeg version unknown'}; "
+      "filter graph passed as ${capabilities.filterGraphOption.name}, "
+      "${capabilities.hasFpsMode ? '-fps_mode' : '-vsync'}"
+      "${capabilities.cutsFirstPhoto ? ', needs a second input' : ''}",
+    );
+    // An unreadable probe is retried next compile.
+    if (key != null &&
+        capabilities.filterGraphOption != FilterGraphOption.inline) {
+      _ffmpegCapabilities[key] = capabilities;
+    }
+    return capabilities;
+  }
+
+  /// The [exitCode] of a process, once what it wrote is read to the end
+  /// ([output]). The exit can be reported before the last lines, and those say
+  /// why an encode failed. Waits no longer than [limit] for them.
+  @visibleForTesting
+  static Future<int> exitCodeOnceRead(
+    Future<int> exitCode,
+    Future<void> output, {
+    Duration limit = const Duration(seconds: 5),
+  }) async {
+    final code = await exitCode;
+    await output.timeout(limit, onTimeout: () {});
+    return code;
+  }
+
+  /// What [ffmpegExe] prints for [args], or null if it fails.
+  static Future<String?> _askFfmpeg(String ffmpegExe, List<String> args) async {
     try {
-      final proc = await Process.start(ffmpegExe, ['-hide_banner', '-version']);
+      final proc = await Process.start(ffmpegExe, ['-hide_banner', ...args]);
       final stdoutText = proc.stdout.transform(utf8.decoder).join();
       unawaited(proc.stderr.drain<void>());
       final code = await proc.exitCode.timeout(
@@ -283,21 +555,14 @@ class VideoUtils {
           return -1;
         },
       );
-      if (code == 0) output = await stdoutText;
+      if (code == 0) return await stdoutText;
+      LogService.instance.log(
+        "[VIDEO] ffmpeg ${args.join(' ')} exited with $code",
+      );
     } catch (e) {
-      LogService.instance.log("[VIDEO] ffmpeg version probe failed: $e");
+      LogService.instance.log("[VIDEO] ffmpeg ${args.join(' ')} failed: $e");
     }
-    final option = filterGraphOptionFromVersion(output);
-    final firstLine = output?.split('\n').first.trim();
-    LogService.instance.log(
-      "[VIDEO] ffmpeg version: ${firstLine ?? 'unknown'}; "
-      "filter graph passed as ${option.name}",
-    );
-    // An unreadable probe is retried next compile.
-    if (option != FilterGraphOption.inline) {
-      _filterGraphOptions[ffmpegExe] = option;
-    }
-    return option;
+    return null;
   }
 
   // Minimum output fps to ensure broad player/browser compatibility.
@@ -708,30 +973,16 @@ class VideoUtils {
   /// first time; if that fails the date stamp uses the chain, and the probe
   /// runs again next compile.
   static Future<bool> _ffmpegHasSendcmd(String ffmpegExe) async {
-    final cached = _sendcmdSupport[ffmpegExe];
+    final key = await ffmpegKey(ffmpegExe);
+    final cached = _sendcmdSupport[key];
     if (cached != null) return cached;
-    String? output;
-    try {
-      final proc = await Process.start(ffmpegExe, ['-hide_banner', '-filters']);
-      final stdoutText = proc.stdout.transform(utf8.decoder).join();
-      unawaited(proc.stderr.drain<void>());
-      final code = await proc.exitCode.timeout(
-        const Duration(seconds: 15),
-        onTimeout: () {
-          proc.kill();
-          return -1;
-        },
-      );
-      if (code == 0) output = await stdoutText;
-    } catch (e) {
-      LogService.instance.log("[VIDEO] ffmpeg filters probe failed: $e");
-    }
+    final output = await _askFfmpeg(ffmpegExe, ['-filters']);
     final has = ffmpegFiltersListSendcmd(output);
     LogService.instance.log(
       "[VIDEO] ffmpeg filters probe: "
       "${output == null ? 'failed' : (has ? 'sendcmd found' : 'no sendcmd')}",
     );
-    if (output != null) _sendcmdSupport[ffmpegExe] = has;
+    if (key != null && output != null) _sendcmdSupport[key] = has;
     return has;
   }
 
@@ -2005,7 +2256,7 @@ class VideoUtils {
         _logLineCount = 0;
         _lastProgressUpdate = DateTime.now();
 
-        final monitor = _EncodeMonitor(
+        final monitor = EncodeMonitor(
           inputFrames: await _countConcatFrames(listPath),
           inputFps: framerate,
         );
@@ -2143,6 +2394,7 @@ class VideoUtils {
       LogService.instance.log(
         "[VIDEO] Job ${job.id} rejected ($problem); keeping the previous video",
       );
+      job.failureMessage = encode.failureMessage;
       return CompileOutcome.failed;
     }
     if (!await _publishVideo(job, privatePath, publishPath)) {
@@ -2953,8 +3205,14 @@ class VideoUtils {
     // builds) the simple-graph path gives the first photo one frame too few
     // below 10 photos/s.
     String? graphFile;
-    final graph = filterResult.filterComplex;
-    final option = await _filterGraphOptionFor(ffmpegExe);
+    final ffmpeg = await _ffmpegCapabilitiesOf(ffmpegExe);
+    final (:inputArgs, :graph) = ffmpeg.withSecondInput(
+      filterResult.filterComplex,
+      inputCount: args.where((arg) => arg == '-i').length,
+      fps: fps,
+    );
+    args.addAll(inputArgs);
+    final option = ffmpeg.filterGraphOption;
     if (option != FilterGraphOption.inline) {
       graphFile = await writeFilterGraphFile(graph, Directory.systemTemp.path);
     }
@@ -2970,7 +3228,7 @@ class VideoUtils {
     );
 
     final int outFps = outputFps(fps);
-    args.addAll(['-fps_mode', 'cfr', '-r', '$outFps', '-pix_fmt', pixFmt]);
+    args.addAll([...ffmpeg.frameRateArgs(outFps), '-pix_fmt', pixFmt]);
 
     // Color space metadata for correct rendering in all players
     args.addAll(_videoColourArgs);
@@ -3032,9 +3290,11 @@ class VideoUtils {
     LogService.instance.log("[VIDEO] ffmpeg arguments: ${args.join(' ')}");
     LogService.instance.log("[VIDEO] Starting ffmpeg process...");
 
-    final monitor = _EncodeMonitor(
+    final monitor = EncodeMonitor(
       inputFrames: await _countConcatFrames(listPath),
       inputFps: fps,
+      systemFfmpeg: Platform.isLinux && !isFlatpak,
+      ffmpegVersion: ffmpeg.version,
     );
     try {
       final run = await FFmpegProcessManager.instance.startProcess(
@@ -3053,8 +3313,8 @@ class VideoUtils {
           .listen((line) {
             if (onLog != null) onLog(line);
           });
-      proc.stderr
-          .transform(utf8.decoder)
+      final stderrRead = proc.stderr
+          .transform(const Utf8Decoder(allowMalformed: true))
           .transform(const LineSplitter())
           .listen((line) {
             if (onLog != null) onLog(line);
@@ -3068,13 +3328,15 @@ class VideoUtils {
                 onProgress(f);
               }
             }
-          });
+          })
+          .asFuture<void>()
+          .onError((_, _) {});
 
       void cancelRun() => unawaited(run.cancel());
       job.token.addListener(cancelRun);
       final int code;
       try {
-        code = await run.exitCode;
+        code = await exitCodeOnceRead(run.exitCode, stderrRead);
       } finally {
         job.token.removeListener(cancelRun);
       }
@@ -3097,6 +3359,12 @@ class VideoUtils {
     } catch (e, stackTrace) {
       LogService.instance.log("[VIDEO] ERROR starting ffmpeg process: $e");
       LogService.instance.log("[VIDEO] Stack trace: $stackTrace");
+      if (e is ProcessException && monitor.systemFfmpeg) {
+        monitor.ffmpegIssue = FfmpegIssue.fromStartError(
+          e.errorCode,
+          exists: await File(ffmpegExe).exists(),
+        );
+      }
       return monitor.result(exitCode: -1, cancelled: job.isCancelled);
     } finally {
       await _deleteQuietly(listPath);

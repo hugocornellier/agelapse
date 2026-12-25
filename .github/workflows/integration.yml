@@ -400,6 +400,30 @@ jobs:
       - name: Run integration tests
         run: xvfb-run flutter test "integration_test/desktop_${{ matrix.group }}.dart" -d linux --reporter expanded
 
+      # The .deb and the tarball run the system's FFmpeg. The tests above use
+      # the runner's; this is the oldest one that is supported, from the image
+      # of Ubuntu 22.04.
+      - name: Run the frame timing test with FFmpeg 4.4
+        if: matrix.group == 'video'
+        run: |
+          for attempt in 1 2 3; do
+            printf '%s\n' 'FROM ubuntu:22.04' \
+              'RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg' |
+              timeout 300 docker build -t ffmpeg-4.4 - && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+          docker run -d --name ffmpeg-4.4 -v "$HOME:$HOME" -v /tmp:/tmp ffmpeg-4.4 sleep infinity
+          mkdir "$RUNNER_TEMP/ffmpeg-4.4"
+          cat > "$RUNNER_TEMP/ffmpeg-4.4/ffmpeg" <<'EOF'
+          #!/bin/sh
+          exec docker exec -i -e HOME=/tmp -u "$(id -u):$(id -g)" -w "$PWD" ffmpeg-4.4 ffmpeg "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/ffmpeg-4.4/ffmpeg"
+          export PATH="$RUNNER_TEMP/ffmpeg-4.4:$PATH"
+          ffmpeg -version | grep '^ffmpeg version 4\.4'
+          xvfb-run flutter test integration_test/video_frame_timing_test.dart -d linux --reporter expanded
+
       # A bare xvfb screen cannot maximize windows; that takes a window manager.
       - name: Run window test with a window manager
         if: matrix.group == 'fast'
