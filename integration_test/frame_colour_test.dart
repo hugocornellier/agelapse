@@ -147,10 +147,10 @@ void main() {
       size.height,
     );
     expect(readFrameColour(frame!), frameSpace);
-    // What ColorSync gives for a part of the photo in sRGB. In Display P3 it
-    // is (170, 182, 102).
+    // What ColorSync gives for the green plants in sRGB. In Display P3 they
+    // are (170, 182, 102).
     expect((size.width, size.height), (4032, 3024));
-    expectNear(meanSrgb(frame, 8 / 12, 9 / 12, 9 / 12, 10 / 12), [
+    expectNear(meanSrgb(frame, 3 / 12, 2 / 12, 4 / 12, 3 / 12), [
       167,
       183,
       86,
@@ -168,7 +168,7 @@ void main() {
     final settings = {
       'project_orientation': orientation,
       'video_codec': VideoCodec.h264.name,
-      'framerate': '1',
+      'framerate': '10',
       'framerate_is_default': 'false',
       if (transparent) 'background_color': '#TRANSPARENT',
       if (transparent) 'video_background': '#102030',
@@ -283,7 +283,7 @@ void main() {
 
       // The bundled FFmpegs cannot decode a video, the ones of Linux can.
       if (Platform.isLinux) {
-        for (final second in [0.5, 1.5, 2.5]) {
+        for (final second in [0, 0.05, 0.15]) {
           final raw = await Process.run('ffmpeg', [
             '-v', 'error', '-ss', '$second', '-i', video.path, //
             '-frames:v', '1', //
