@@ -9,7 +9,7 @@ import 'dart:typed_data';
 /// through a small server for a phone:
 ///
 /// `dart integration_test/video_decoder.dart` on the computer, then
-/// `flutter test integration_test/mixed_frames_test.dart -d <phone>
+/// `flutter test integration_test/mixed_frames_test.dart -d PHONE
 /// --dart-define=VIDEO_DECODER=http://localhost:8421` (`http://10.0.2.2:8421`
 /// in an Android emulator). `VIDEO_DECODER=none` leaves the pictures unchecked.
 ///

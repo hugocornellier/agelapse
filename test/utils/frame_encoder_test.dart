@@ -87,6 +87,20 @@ void main() {
     const background = [138, 58, 30];
     const size = (160, 120);
 
+    cv.Mat turned(cv.Mat photo, cv.Scalar border) {
+      final turn = cv.getRotationMatrix2D(cv.Point2f(50, 45), 12, 1);
+      turn.set<double>(0, 2, turn.at<double>(0, 2) + 30);
+      turn.set<double>(1, 2, turn.at<double>(1, 2) + 15);
+      return cv.warpAffine(
+        photo,
+        turn,
+        size,
+        flags: cv.INTER_CUBIC,
+        borderMode: cv.BORDER_CONSTANT,
+        borderValue: border,
+      );
+    }
+
     /// A frame as the stabilizer makes them: a photo in [profile], turned and
     /// moved, over [border].
     cv.Mat stabilized(cv.Scalar border) {
@@ -105,17 +119,7 @@ void main() {
           px.setAll((y * 100 + x) * 3, background);
         }
       }
-      final turn = cv.getRotationMatrix2D(cv.Point2f(50, 45), 12, 1);
-      turn.set<double>(0, 2, turn.at<double>(0, 2) + 30);
-      turn.set<double>(1, 2, turn.at<double>(1, 2) + 15);
-      return cv.warpAffine(
-        photo,
-        turn,
-        size,
-        flags: cv.INTER_CUBIC,
-        borderMode: cv.BORDER_CONSTANT,
-        borderValue: border,
-      );
+      return turned(photo, border);
     }
 
     test('becomes what the border of a new frame is', () async {
@@ -140,7 +144,12 @@ void main() {
         )!;
         final a = img.decodePng(File(path).readAsBytesSync())!;
         final b = img.decodePng(fresh)!;
-        var different = 0;
+        // How much of each pixel is photo. In between, the two are blended.
+        final share = turned(
+          cv.Mat.ones(90, 100, cv.MatType.CV_32FC1),
+          cv.Scalar(0),
+        );
+        var borders = 0, photos = 0;
         for (final p in a) {
           final q = b.getPixel(p.x, p.y);
           final isSame = [
@@ -148,10 +157,17 @@ void main() {
             p.g - q.g,
             p.b - q.b,
           ].every((d) => d.abs() <= 1);
-          if (!isSame) different++;
+          final part = share.at<double>(p.y, p.x);
+          final isBorder = part.abs() < 1e-6;
+          final isPhoto = (part - 1).abs() < 1e-6;
+          if (isBorder) borders++;
+          if (isPhoto) photos++;
+          if (isBorder || isPhoto) {
+            expect(isSame, isTrue, reason: '${p.x}, ${p.y}: $p, $q');
+          }
         }
-        // Only where the photo and the border blend, along 380 pixels.
-        expect(different, lessThan(700));
+        expect(borders, greaterThan(8000));
+        expect(photos, greaterThan(8000));
         expect(a.getPixel(2, 2), b.getPixel(2, 2));
         final inside = a.getPixel(80, 60), border = a.getPixel(2, 2);
         expect((
