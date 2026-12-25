@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 
 import '../../integration_test/display_p3_avif.dart';
+import '../full_disk.dart';
 
 const _fixtures = 'assets/test_fixtures';
 
@@ -106,7 +107,6 @@ void main() {
       }
     });
 
-    test('puts the parts of a profile in a JPEG in order', () {
     group('of a HEIF image are those of the primary item:', () {
       List<int> u16(int v) => [v >> 8, v & 255];
       List<int> u32(int v) => [...u16(v >> 16), ...u16(v & 0xFFFF)];
@@ -311,6 +311,7 @@ void main() {
       });
     });
 
+    test('puts the parts of a profile in a JPEG in order', () {
       List<int> part(int number, List<int> icc) {
         final length = icc.length + 16;
         return [
@@ -447,6 +448,23 @@ void main() {
       expect(readColourProfile(once).isDisplayP3, isTrue);
       await carryFileColourProfile('$_fixtures/sample_cats/day2.jpg', out.path);
       expect(out.readAsBytesSync(), once);
+    });
+
+    test('a full disk leaves a file without a profile whole', () async {
+      final dir = Directory.systemTemp.createTempSync('colour_profile');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final before = img.encodeJpg(small);
+      final out = File('${dir.path}/out.jpg')..writeAsBytesSync(before);
+      Future<void> carry() =>
+          carryFileColourProfile('$_fixtures/sample_cats/day4.jpg', out.path);
+      await expectLater(
+        withFullDisk((path) => path.startsWith(out.path), carry),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(out.readAsBytesSync(), before);
+      expect(dir.listSync(), hasLength(1));
+      await killedWhileWriting(carry);
+      expect(out.readAsBytesSync(), before);
     });
 
     test('carries a profile from a photo to a JPEG and a PNG', () {

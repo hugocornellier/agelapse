@@ -21,6 +21,7 @@ import '../../services/isolate_manager.dart';
 import '../../services/isolate_pool.dart';
 import '../../services/log_service.dart';
 import '../../services/model_loading/model_service.dart';
+import '../atomic_file.dart';
 import '../camera_utils.dart';
 import '../colour_profile.dart';
 import '../dir_utils.dart';
@@ -1127,9 +1128,7 @@ class StabUtils {
             );
             mat.dispose();
             if (success) {
-              await File(
-                filePath!,
-              ).writeAsBytes(carryColourProfile(bytes, jpgBytes));
+              await replaceFile(filePath!, carryColourProfile(bytes, jpgBytes));
               sendPort.send('File written successfully');
             } else {
               sendPort.send('Failed to encode JPG');

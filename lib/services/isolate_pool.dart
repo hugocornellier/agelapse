@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:opencv_dart/opencv_dart.dart' as cv;
 
 import 'log_service.dart';
+import '../utils/atomic_file.dart';
 import '../utils/colour_profile.dart';
 import '../utils/face_box_transform.dart';
 import '../utils/frame_encoder.dart';
@@ -289,9 +290,7 @@ class IsolatePool {
         );
         mat.dispose();
         if (success) {
-          await File(
-            filePath,
-          ).writeAsBytes(carryColourProfile(bytes, jpgBytes));
+          await replaceFile(filePath, carryColourProfile(bytes, jpgBytes));
           return 'File written successfully';
         }
         return 'Failed to encode JPG';

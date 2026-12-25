@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:archive/archive.dart' show getCrc32;
 
+import 'atomic_file.dart';
+
 /// Colour profiles, from the photo to the stabilised frame.
 ///
 /// OpenCV hands back the numbers stored in a photo and drops the profile that
@@ -558,13 +560,13 @@ ColourProfile _heifProfile(Uint8List b) {
   for (final (type, start, end) in boxes(0, b.length)) {
     if (type != 'meta') continue;
     for (final (type, start, end) in boxes(start + 4, end)) {
-      if (type != 'iprp') continue;
-      for (final (type, start, end) in boxes(start, end)) {
       if (type == 'pitm') primary = _slice(b, start, end);
       if (type == 'iref') references = _slice(b, start, end);
+      if (type != 'iprp') continue;
+      for (final (type, start, end) in boxes(start, end)) {
+        if (type == 'ipma') associations.add(_slice(b, start, end));
         if (type != 'ipco') continue;
         for (final (type, start, end) in boxes(start, end)) {
-        if (type == 'ipma') associations.add(_slice(b, start, end));
           properties.add(
             type == 'colr' ? _heifColour(_slice(b, start, end)) : null,
           );
@@ -707,7 +709,7 @@ Future<void> carryFileColourProfile(String from, String to) async {
   final file = File(to);
   final image = await file.readAsBytes();
   if (hasColourProfile(image)) return;
-  await file.writeAsBytes(embedColourProfile(image, profile), flush: true);
+  await replaceFile(to, embedColourProfile(image, profile));
 }
 
 /// Whether a JPEG or PNG says what its colours are.

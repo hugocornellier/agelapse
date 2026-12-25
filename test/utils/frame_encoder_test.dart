@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:opencv_dart/opencv_dart.dart' as cv;
 
+import '../full_disk.dart';
+
 /// Frames from before they were marked with their colour space.
 void main() {
   late Directory dir;
@@ -320,6 +322,63 @@ void main() {
       expect(dir.listSync(), hasLength(2));
     });
 
+    test('and its thumbnail stay as they are when the disk is full', () async {
+      final old = cv
+          .imencode('.png', stabilized(cv.Scalar(138, 58, 30), is16Bit: false))
+          .$2;
+      final path = '${dir.path}/frame.png';
+      File(path).writeAsBytesSync(old);
+      final thumbnail = File('${dir.path}/thumbnail.jpg')
+        ..writeAsBytesSync([1, 2]);
+      Future<void> repair() => repairFrameColour(
+        path,
+        ColourProfile.displayP3,
+        backgroundBgr: background,
+        thumbnailPath: thumbnail.path,
+        makeThumbnail: (_) => Uint8List.fromList([3, 4]),
+      );
+      bool isThumbnail(String path) => path.startsWith(thumbnail.path);
+      await expectLater(
+        withFullDisk(
+          (path) => isThumbnail(path) && path != thumbnail.path,
+          repair,
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(dir.listSync(), hasLength(2));
+      expect(thumbnail.readAsBytesSync(), [1, 2]);
+      expect(File(path).readAsBytesSync(), old);
+
+      await killedWhileWriting(repair);
+      expect(thumbnail.readAsBytesSync(), [1, 2]);
+      expect(File(path).readAsBytesSync(), old);
+    });
+
+    test('does not undo what was saved while it was written', () async {
+      final old = cv
+          .imencode('.png', stabilized(cv.Scalar(138, 58, 30), is16Bit: false))
+          .$2;
+      final path = '${dir.path}/frame.png';
+      File(path).writeAsBytesSync(old);
+      final thumbnail = File('${dir.path}/thumbnail.jpg')
+        ..writeAsBytesSync([1]);
+      final saved = Uint8List(9);
+      final result = await IOOverrides.runWithIOOverrides(
+        () => repairFrameColour(
+          path,
+          ColourProfile.displayP3,
+          backgroundBgr: background,
+          thumbnailPath: thumbnail.path,
+          makeThumbnail: (_) => Uint8List.fromList([2]),
+        ),
+        _WhenWritten(path, () => File(path).writeAsBytesSync(saved)),
+      );
+      expect(thumbnail.readAsBytesSync(), [2]);
+      expect(result, isNull);
+      expect(File(path).readAsBytesSync(), saved);
+      expect(dir.listSync(), hasLength(2));
+    });
+
     test('is scaled to the depth of the frame', () {
       for (final (type, top) in [
         (cv.MatType.CV_8UC3, 255),
@@ -416,6 +475,20 @@ void main() {
     expect(await readFileFrameColour(path), frameSpace);
   });
 
+  test('a full disk leaves the frame as it is, without leftovers', () async {
+    final path = write([200, 150, 120]);
+    final before = File(path).readAsBytesSync();
+    await expectLater(
+      withFullDisk(
+        (path) => path.endsWith('.tmp'),
+        () => repairFrameColour(path, ColourProfile.displayP3),
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(File(path).readAsBytesSync(), before);
+    expect(dir.listSync(), hasLength(1));
+  });
+
   test('a broken frame stays as it is, without leftovers', () async {
     final other = readColourProfile(
       File('assets/test_fixtures/sample_cats/day2.jpg').readAsBytesSync(),
@@ -427,4 +500,48 @@ void main() {
     expect(File(path).readAsBytesSync(), broken);
     expect(dir.listSync(), hasLength(1));
   });
+}
+
+/// Calls [then] right after the file at [path] was written.
+final class _WhenWritten extends IOOverrides {
+  _WhenWritten(this.path, this.then);
+
+  final String path;
+  final void Function() then;
+
+  @override
+  File createFile(String path) {
+    final file = super.createFile(path);
+    return path.startsWith('${this.path}.') ? _WatchedFile(file, then) : file;
+  }
+}
+
+class _WatchedFile implements File {
+  _WatchedFile(this.file, this.then);
+
+  final File file;
+  final void Function() then;
+
+  @override
+  Future<bool> exists() => file.exists();
+
+  @override
+  Future<FileSystemEntity> delete({bool recursive = false}) => file.delete();
+
+  @override
+  Future<File> rename(String newPath) => file.rename(newPath);
+
+  @override
+  Future<File> writeAsBytes(
+    List<int> bytes, {
+    FileMode mode = FileMode.write,
+    bool flush = false,
+  }) async {
+    await file.writeAsBytes(bytes, mode: mode, flush: flush);
+    then();
+    return this;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
