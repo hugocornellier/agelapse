@@ -756,6 +756,7 @@ class MainNavigationState extends State<MainNavigation>
       currentFrame: _currentFrame,
       unstabilizedPhotoCount: _unstabilizedPhotoCount,
       photoIndex: _photoIndex,
+      colourProgress: _stabProgress.colourProgress,
       stabCallback: () => _startStabilization(userAction: true),
       cancelStabCallback: _cancelStabilizationProcess,
       goToPage: _onItemTapped,
@@ -993,6 +994,7 @@ class MainNavigationState extends State<MainNavigation>
         recompileVideoCallback: _recompileVideo,
         minutesRemaining: minutesRemaining,
         stabilizingBatchSize: _unstabilizedPhotoCount,
+        colourProgress: _stabProgress.colourProgress,
         userRanOutOfSpace: _userRanOutOfSpace,
         stabUpdateStream: _stabUpdateController.stream,
       );

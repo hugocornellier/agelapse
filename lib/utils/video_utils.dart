@@ -804,7 +804,7 @@ class VideoUtils {
   /// are up to 7 off. It leaves sRGB frames alone, as it reads the colour space
   /// of each frame.
   static const String _roughFromDisplayP3 =
-      'scale=out_primaries=bt709:out_transfer=$_videoTransfer';
+      'scale=out_primaries=bt709:out_transfer=iec61966-2-1';
 
   /// Turns Display P3 frames into the colours of the video, with the numbers of
   /// [convertPixels]: to linear light, through the matrix, and back.
@@ -851,8 +851,8 @@ class VideoUtils {
       if (frames.hasAlpha && !frames.highBitDepth)
         "lutrgb=a='256*round(val/257)'",
       // Only says that the frames are sRGB now; the pixels stay.
-      'scale=in_primaries=bt709:in_transfer=$_videoTransfer:'
-          'out_primaries=bt709:out_transfer=$_videoTransfer',
+      'scale=in_primaries=bt709:in_transfer=iec61966-2-1:'
+          'out_primaries=bt709:out_transfer=iec61966-2-1',
     ].join(',');
   }
 
@@ -932,15 +932,14 @@ class VideoUtils {
     return '$alike,$convert,$format';
   }
 
-  /// Frames keep the sRGB curve of the photos all the way into the video.
-  /// Tagged as BT.709 instead, Apple players show them too bright.
-  static const String _videoTransfer = 'iec61966-2-1';
-
+  /// The pixels keep the sRGB curve of the photos all the way into the video,
+  /// but the video says BT.709, as nearly every video does. YouTube converts
+  /// one that says sRGB, which makes it darker.
   static const List<String> _videoColourArgs = [
     '-color_primaries',
     'bt709',
     '-color_trc',
-    _videoTransfer,
+    'bt709',
     '-colorspace',
     'bt709',
   ];
@@ -995,14 +994,16 @@ class VideoUtils {
       steps.add('$marked:format=gbrp$label');
     }
     // The encoder options alone don't tag the video: frames that carry no
-    // colour space, like a solid background, override them.
+    // colour space, like a solid background, override them. Naming the same
+    // colour space for both sides changes what they say, not the pixels.
     const toVideo = 'scale=out_color_matrix=bt709:out_range=tv';
     steps.add(
       systemFfmpeg ?? Platform.isLinux
           ? '$label$toVideo,format=$pixelFormat,'
-                'setparams=color_primaries=bt709:color_trc=$_videoTransfer'
+                'setparams=color_primaries=bt709:color_trc=bt709'
                 '[vout]'
-          : '$label$toVideo:out_primaries=bt709:out_transfer=$_videoTransfer,'
+          : '$label$toVideo:in_primaries=bt709:in_transfer=bt709:'
+                'out_primaries=bt709:out_transfer=bt709,'
                 'format=$pixelFormat[vout]',
     );
     return FilterChainResult(
@@ -1736,9 +1737,10 @@ class VideoUtils {
         return CompileOutcome.failed;
       }
       final (videoWidth, videoHeight) = dimensions;
-      final VideoFrames frames = await FrameColourService.instance
+      final VideoFrames? frames = await FrameColourService.instance
           .prepareForVideo(framePaths, isCancelled: () => job.isCancelled);
       if (job.isCancelled) return CompileOutcome.cancelled;
+      if (frames == null) return CompileOutcome.diskFull;
       LogService.instance.log(
         "[VIDEO] Frames: ${frames.pixelFormat}, "
         "displayP3=${frames.hasDisplayP3}",
@@ -2355,6 +2357,7 @@ class VideoUtils {
   static Future<CompileOutcome> compileVideo(
     int projectId,
     Function(int currentFrame)? setCurrentFrame, {
+    void Function(int done, int total)? onColourProgress,
     required String reason,
   }) {
     LogService.instance.log(
@@ -2365,6 +2368,7 @@ class VideoUtils {
       onProgress: setCurrentFrame == null
           ? null
           : (frame) => setCurrentFrame(frame),
+      onColourProgress: onColourProgress,
       reason: reason,
     );
   }
@@ -2378,11 +2382,13 @@ class VideoUtils {
     try {
       // Before the flag is read: repaired frames ask for a new video, and this
       // compile is the one that makes it.
-      await FrameColourService.instance.repairProject(
+      final hasSpace = await FrameColourService.instance.repairProject(
         projectId,
         isCancelled: () => job.isCancelled,
+        onProgress: job.onColourProgress,
       );
       if (job.isCancelled) return CompileOutcome.cancelled;
+      if (!hasSpace) return CompileOutcome.diskFull;
 
       // First, so a rebuild request made while inputs load isn't cleared.
       final int newVideoNeededAtStart =

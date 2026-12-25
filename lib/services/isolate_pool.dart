@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:opencv_dart/opencv_dart.dart' as cv;
 
 import 'log_service.dart';
+import '../utils/atomic_file.dart';
 import '../utils/colour_profile.dart';
 import '../utils/face_box_transform.dart';
 import '../utils/frame_encoder.dart';
@@ -289,9 +290,7 @@ class IsolatePool {
         );
         mat.dispose();
         if (success) {
-          await File(
-            filePath,
-          ).writeAsBytes(carryColourProfile(bytes, jpgBytes));
+          await replaceFile(filePath, carryColourProfile(bytes, jpgBytes));
           return 'File written successfully';
         }
         return 'Failed to encode JPG';
@@ -705,14 +704,21 @@ class IsolatePool {
         }
 
       case 'repairFrameColour':
-        return repairFrameColour(
-          params['framePath'] as String,
-          params['profile'] as ColourProfile,
-          backgroundBgr: params['backgroundColorBGR'] as List<int>?,
-          ignoreMark: params['ignoreMark'] as bool? ?? false,
-          thumbnailPath: params['thumbnailPath'] as String?,
-          makeThumbnail: _thumbnailFromPng,
-        );
+        // The pool turns an error into null, which is also what a stopped pool
+        // gives. The caller has to know why a frame was not repaired.
+        try {
+          await repairFrameColour(
+            params['framePath'] as String,
+            params['profile'] as ColourProfile,
+            backgroundBgr: params['backgroundColorBGR'] as List<int>?,
+            ignoreMark: params['ignoreMark'] as bool? ?? false,
+            thumbnailPath: params['thumbnailPath'] as String?,
+            makeThumbnail: _thumbnailFromPng,
+          );
+          return (error: null);
+        } catch (e) {
+          return (error: e.toString());
+        }
 
       case 'clearMatCache':
         // Clear the cached source Mat to free memory

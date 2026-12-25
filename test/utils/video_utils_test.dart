@@ -9,7 +9,8 @@ void main() {
     group('buildFilterChain', () {
       const finish =
           'scale=out_color_matrix=bt709:out_range=tv:'
-          'out_primaries=bt709:out_transfer=iec61966-2-1,format=yuv420p[vout]';
+          'in_primaries=bt709:in_transfer=bt709:'
+          'out_primaries=bt709:out_transfer=bt709,format=yuv420p[vout]';
       String curves(String curve, [String enable = '']) =>
           "lutrgb=r='$curve':g='$curve':b='$curve'$enable";
       const from8 =
@@ -91,7 +92,7 @@ void main() {
           chain(systemFfmpeg: true),
           '$first;[photo]'
           'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,'
-          'setparams=color_primaries=bt709:color_trc=iec61966-2-1[vout]',
+          'setparams=color_primaries=bt709:color_trc=bt709[vout]',
         );
       });
 

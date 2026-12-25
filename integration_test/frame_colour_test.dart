@@ -39,6 +39,8 @@ void main() {
   const inP3 = [200, 150, 120];
   const inSrgb = [209, 147, 115];
   const hidden = [20, 90, 220];
+  // The same in all colour spaces.
+  const greys = [16, 32, 64, 128];
   final frameSpace = Platform.isLinux
       ? FrameColour.srgb
       : FrameColour.displayP3;
@@ -200,8 +202,12 @@ void main() {
   /// versions up to 2.8.0 left them: the numbers of the photo, no profile.
   /// Over a [background] they are transparent around the middle, and what is
   /// hidden there is [hidden]. Or the photo has a [border], painted with its
-  /// sRGB numbers.
-  Future<int> oldProject(String? background, {List<int>? border}) async {
+  /// sRGB numbers. Without both the [greys] are in a row near the top.
+  Future<int> oldProject(
+    String? background, {
+    List<int>? border,
+    VideoCodec codec = VideoCodec.h264,
+  }) async {
     final id = projectId = await DB.instance.addProject(
       'Frame colours',
       'face',
@@ -209,7 +215,7 @@ void main() {
     );
     final settings = {
       'project_orientation': orientation,
-      'video_codec': VideoCodec.h264.name,
+      'video_codec': codec.name,
       'framerate': '10',
       'framerate_is_default': 'false',
       if (background != null) 'background_color': '#TRANSPARENT',
@@ -239,6 +245,16 @@ void main() {
       final frame = img.Image(width: 1920, height: 1080, numChannels: 4);
       if (background == null && border == null) {
         img.fill(frame, color: colour);
+        for (final (i, v) in greys.indexed) {
+          img.fillRect(
+            frame,
+            x1: 560 + i * 200,
+            y1: 40,
+            x2: 759 + i * 200,
+            y2: 239,
+            color: img.ColorRgba8(v, v, v, 255),
+          );
+        }
       } else {
         final around = border ?? hidden;
         img.fill(
@@ -404,8 +420,7 @@ void main() {
         ),
       );
       final bytes = await video.readAsBytes();
-      // BT.709 primaries and matrix with the sRGB curve, limited range.
-      expect(_colourTag(bytes), [0, 1, 0, 13, 0, 1, 0]);
+      expect(_colourTag(bytes), _bt709);
 
       final pixels = await decodeVideo(video);
       if (pixels == null) return;
@@ -424,6 +439,45 @@ void main() {
             expectNear(at(x, y), around, 3);
           }
         }
+        if (background != null) continue;
+        // The curve of the photo, although the video says BT.709.
+        for (final (i, v) in greys.indexed) {
+          expectNear(at(165 + i * 50, 35), [v, v, v], 3);
+        }
+      }
+    }, timeout: const Timeout(Duration(minutes: 5)));
+  }
+
+  final codecs = {
+    for (final isTransparent in [false, true])
+      for (final codec in VideoCodec.availableCodecs(
+        isTransparentVideo: isTransparent,
+      ))
+        if (codec != VideoCodec.h264) codec: isTransparent,
+  };
+  for (final MapEntry(key: codec, value: isTransparent) in codecs.entries) {
+    testWidgets('${codec.name} keeps the colours', (tester) async {
+      await launchApp(tester);
+      final id = await oldProject(null, codec: codec);
+      if (isTransparent) {
+        await DB.instance.setSettingByTitle(
+          'background_color',
+          '#TRANSPARENT',
+          '$id',
+        );
+      }
+      expect(await VideoUtils.createTimelapseFromProjectId(id, null), isTrue);
+      final video = File(
+        await DirUtils.getVideoOutputPath(id, orientation, codec: codec),
+      );
+      expect(_colourTag(await video.readAsBytes()), _bt709);
+      final pixels = await decodeVideo(video);
+      if (pixels == null) return;
+      const width = 1920 ~/ 4, height = 1080 ~/ 4, size = width * height * 4;
+      expect(pixels.length, greaterThanOrEqualTo(3 * size));
+      for (var start = 0; start < pixels.length; start += size) {
+        final middle = start + (height ~/ 2 * width + width ~/ 2) * 4;
+        expectNear(pixels.sublist(middle, middle + 3), inSrgb, 3);
       }
     }, timeout: const Timeout(Duration(minutes: 5)));
   }
@@ -549,16 +603,50 @@ final _chart = [
   for (var i = 0; i < 16; i++) [255 - i * 10, 160 - i * 9, 40 + i * 14],
 ];
 
-/// The colour numbers in the `colr` box of an MP4: primaries, transfer and
-/// matrix (two bytes each), and the full range flag.
-List<int> _colourTag(Uint8List mp4) {
-  final tag = ascii.encode('colrnclx');
-  for (var i = 0; i + 15 <= mp4.length; i++) {
-    var j = 0;
-    while (j < 8 && mp4[i + j] == tag[j]) {
-      j++;
+/// Primaries, transfer and matrix of BT.709, and limited range.
+const _bt709 = (primaries: 1, transfer: 1, matrix: 1, isLimited: true);
+
+typedef _Tag = ({int primaries, int transfer, int matrix, bool isLimited});
+
+/// What the container says about the colours of the video: the `colr` box of an
+/// MP4 or MOV, or the Colour element of a WebM.
+_Tag? _colourTag(Uint8List video) {
+  /// The first [length] bytes after [tag].
+  Uint8List? after(List<int> tag, int length) {
+    for (var i = 0; i + tag.length + length <= video.length; i++) {
+      var j = 0;
+      while (j < tag.length && video[i + j] == tag[j]) {
+        j++;
+      }
+      if (j == tag.length) return video.sublist(i + j, i + j + length);
     }
-    if (j == 8) return mp4.sublist(i + 8, i + 15);
+    return null;
   }
-  return const [];
+
+  // Two bytes per number. The one of a MOV has no range: ProRes is limited.
+  for (final (type, hasRange) in [('nclx', true), ('nclc', false)]) {
+    final box = after(ascii.encode('colr$type'), hasRange ? 7 : 6);
+    if (box == null) continue;
+    return (
+      primaries: box[1],
+      transfer: box[3],
+      matrix: box[5],
+      isLimited: !hasRange || box[6] & 0x80 == 0,
+    );
+  }
+
+  /// A number of the Colour element: an id, a size of 1 and the number.
+  int? number(int id) => after([0x55, id, 0x81], 1)?.first;
+  final (primaries, transfer, matrix) = (
+    number(0xBB),
+    number(0xBA),
+    number(0xB1),
+  );
+  if (primaries == null || transfer == null || matrix == null) return null;
+  return (
+    primaries: primaries,
+    transfer: transfer,
+    matrix: matrix,
+    isLimited: number(0xB9) == 1,
+  );
 }

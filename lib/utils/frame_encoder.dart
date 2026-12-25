@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:opencv_dart/opencv_dart.dart' as cv;
 
+import 'atomic_file.dart';
 import 'colour_profile.dart';
 
 /// The border for a warp of [source], whose pixels are in [profile].
@@ -189,30 +190,22 @@ Future<FrameColour?> repairFrameColour(
     }
   }
 
-  final temp = File('$framePath.${DateTime.now().microsecondsSinceEpoch}.tmp');
-  try {
-    await temp.writeAsBytes(repaired, flush: true);
-    // This takes a while, so it comes before the look at the frame.
-    final thumbnail =
-        isRepainted &&
-            thumbnailPath != null &&
-            await File(thumbnailPath).exists()
-        ? makeThumbnail?.call(repaired)
-        : null;
+  Future<bool> isReplaced() async {
     final after = await file.stat();
-    if (after.type == FileSystemEntityType.notFound ||
+    return after.type == FileSystemEntityType.notFound ||
         after.modified != before.modified ||
-        after.size != before.size) {
-      await temp.delete();
-      return null;
-    }
-    if (thumbnail != null) {
-      await File(thumbnailPath!).writeAsBytes(thumbnail, flush: true);
-    }
-    await temp.rename(framePath);
-  } catch (_) {
-    if (await temp.exists()) await temp.delete();
-    rethrow;
+        after.size != before.size;
+  }
+
+  final thumbnail =
+      isRepainted && thumbnailPath != null && await File(thumbnailPath).exists()
+      ? makeThumbnail?.call(repaired)
+      : null;
+  if (thumbnail != null) {
+    await replaceFile(thumbnailPath!, thumbnail, isObsolete: isReplaced);
+  }
+  if (!await replaceFile(framePath, repaired, isObsolete: isReplaced)) {
+    return null;
   }
   return colour;
 }

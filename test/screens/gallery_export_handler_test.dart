@@ -49,6 +49,14 @@ void main() {
       expect(result.any((p) => p.endsWith('file3.png')), isTrue);
     });
 
+    test('leaves out files that are not finished', () async {
+      await File('${tempDir.path}/1.png').writeAsString('content');
+      await File('${tempDir.path}/1.png.17.tmp').writeAsString('cont');
+      expect(await GalleryExportHandler.listFilesInDirectory(tempDir.path), [
+        '${tempDir.path}/1.png',
+      ]);
+    });
+
     test('filters out directories (only returns files)', () async {
       // Create a file and a subdirectory
       await File('${tempDir.path}/file.txt').writeAsString('content');
