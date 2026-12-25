@@ -584,13 +584,17 @@ void main() {
       test(
         'contains expected filter components at 1080p with default zoom',
         () {
-          final filter = VideoUtils.buildBlurFilter(1080);
-          expect(filter, contains('split=2'));
-          expect(filter, contains('[orig]'));
+          final filter = VideoUtils.buildBlurFilter(1920, 1080);
+          expect(
+            filter,
+            startsWith('[0:v]scale=1920:1080,format=rgba,split=2[orig][bg];'),
+          );
           expect(filter, contains('[bg]'));
           expect(filter, contains('format=rgb24'));
-          expect(filter, contains('scale=iw*3.0:ih*3.0'));
-          expect(filter, contains('crop=iw/3.0:ih/3.0'));
+          expect(
+            filter,
+            contains('crop=648:368,scale=1944:1104,crop=1920:1080,gblur'),
+          );
           expect(filter, contains('gblur=sigma=20'));
           expect(filter, contains('[blurred]'));
           expect(filter, contains('overlay=0:0'));
@@ -599,49 +603,108 @@ void main() {
       );
 
       test('uses resolution-aware sigma at 4K', () {
-        final filter = VideoUtils.buildBlurFilter(2160);
+        final filter = VideoUtils.buildBlurFilter(3840, 2160);
         expect(filter, contains('gblur=sigma=40'));
       });
 
       test('uses custom blur zoom factor', () {
-        final filter = VideoUtils.buildBlurFilter(1080, blurZoom: 1.5);
-        expect(filter, contains('scale=iw*1.5:ih*1.5'));
-        expect(filter, contains('crop=iw/1.5:ih/1.5'));
+        final filter = VideoUtils.buildBlurFilter(1920, 1080, blurZoom: 1.5);
+        expect(
+          filter,
+          contains('crop=1288:728,scale=1932:1092,crop=1920:1080,gblur'),
+        );
       });
 
       test('uses low zoom factor', () {
-        final filter = VideoUtils.buildBlurFilter(1080, blurZoom: 2.0);
-        expect(filter, contains('scale=iw*2.0:ih*2.0'));
-        expect(filter, contains('crop=iw/2.0:ih/2.0'));
+        final filter = VideoUtils.buildBlurFilter(1920, 1080, blurZoom: 2.0);
+        expect(
+          filter,
+          contains('crop=968:548,scale=1936:1096,crop=1920:1080,gblur'),
+        );
       });
 
       test('uses custom blur strength', () {
-        final filter = VideoUtils.buildBlurFilter(1080, blurStrength: 0.5);
+        final filter = VideoUtils.buildBlurFilter(
+          1920,
+          1080,
+          blurStrength: 0.5,
+        );
         expect(filter, contains('gblur=sigma=10'));
       });
 
       test('uses heavy blur strength', () {
-        final filter = VideoUtils.buildBlurFilter(1080, blurStrength: 2.0);
+        final filter = VideoUtils.buildBlurFilter(
+          1920,
+          1080,
+          blurStrength: 2.0,
+        );
         expect(filter, contains('gblur=sigma=40'));
       });
 
       test('combines custom zoom and strength', () {
         final filter = VideoUtils.buildBlurFilter(
+          1920,
           1080,
           blurZoom: 1.5,
           blurStrength: 2.0,
         );
-        expect(filter, contains('scale=iw*1.5:ih*1.5'));
-        expect(filter, contains('crop=iw/1.5:ih/1.5'));
+        expect(
+          filter,
+          contains('crop=1288:728,scale=1932:1092,crop=1920:1080,gblur'),
+        );
         expect(filter, contains('gblur=sigma=40'));
+      });
+    });
+
+    group('blurZoomSizes', () {
+      test('stays centred, covers the video and never grows much', () {
+        // Every zoom the settings accept with two decimals, on the sides of
+        // every resolution and on odd ones.
+        const sizes = [
+          480,
+          853,
+          1080,
+          1440,
+          1920,
+          2304,
+          3072,
+          4096,
+          4320,
+          5760,
+          7679,
+          7680, //
+        ];
+        for (final size in sizes) {
+          for (var hundredths = 110; hundredths <= 400; hundredths++) {
+            final zoom = hundredths / 100;
+            final (cut, zoomed) = VideoUtils.blurZoomSizes(size, zoom);
+            final reason = '$size at $zoom: cut $cut, zoomed $zoomed';
+            expect((size - cut) % 2, 0, reason: reason);
+            expect((zoomed - size) % 2, 0, reason: reason);
+            expect(cut, inInclusiveRange(1, size), reason: reason);
+            expect(zoomed, greaterThanOrEqualTo(size), reason: reason);
+            expect(zoomed, lessThanOrEqualTo(size + 40), reason: reason);
+            // Within one pixel of the exact size.
+            expect(zoomed, closeTo(cut * zoom, 1.001), reason: reason);
+          }
+        }
+      });
+
+      test('8K at the default zoom', () {
+        expect(VideoUtils.blurZoomSizes(7680, 3), (2568, 7704));
+        expect(VideoUtils.blurZoomSizes(4320, 3), (1448, 4344));
+      });
+
+      test('a zoom of 1 leaves the picture alone', () {
+        expect(VideoUtils.blurZoomSizes(1080, 1), (1080, 1080));
       });
     });
 
     group('buildFilterChain with blur filter', () {
       // Reusable test fixtures (mirrors the fixtures at the top of buildFilterChain group)
       const testPixelFormat = 'yuv420p';
-      // Blur filter produced by buildBlurFilter(1080)
-      final testBlurFilter = VideoUtils.buildBlurFilter(1080);
+      // Blur filter produced by buildBlurFilter(1920, 1080)
+      final testBlurFilter = VideoUtils.buildBlurFilter(1920, 1080);
       final testDateStamp = DateStampOverlayInfo(
         filterComplex: '[base][2:v]overlay=enable=between(n\\,0\\,5)[dsOut]',
         pngInputPaths: ['/tmp/ds1.png', '/tmp/ds2.png'],
