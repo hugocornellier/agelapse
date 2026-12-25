@@ -1,3 +1,7 @@
+import 'dart:io';
+
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:agelapse/widgets/progress_widget.dart';
@@ -203,6 +207,45 @@ void main() {
       await pump(null);
       expect(find.textContaining('Correcting'), findsNothing);
       expect(find.textContaining('Stabilizing'), findsOneWidget);
+    });
+
+    // It has 32 pixels of height: a second line would be cut off.
+    testWidgets('correcting many colours fits on a small phone', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 2;
+      tester.view.physicalSize = const Size(640, 1136);
+      addTearDown(tester.view.reset);
+      for (final font in ['Inter', 'Roboto']) {
+        final file = File('assets/fonts/$font/$font-Medium.ttf');
+        await (FontLoader(font)..addFont(
+              Future.value(file.readAsBytesSync().buffer.asByteData()),
+            ))
+            .load();
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(fontFamily: font),
+            home: Scaffold(
+              body: ProgressWidget(
+                stabilizingRunningInMain: true,
+                videoCreationActiveInMain: false,
+                importRunningInMain: false,
+                progressPercent: 100,
+                goToPage: (index) {},
+                userRanOutOfSpace: false,
+                colourProgress: '99999 of 99999',
+              ),
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+        final text = tester.renderObject<RenderParagraph>(
+          find.text('Correcting colors • 99999 of 99999'),
+        );
+        expect(text.getMaxIntrinsicWidth(double.infinity), lessThan(320));
+        expect(text.getMaxIntrinsicWidth(double.infinity), greaterThan(150));
+        expect(text.size.height, lessThan(20));
+      }
     });
   });
 }

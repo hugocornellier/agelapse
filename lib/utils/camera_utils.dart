@@ -299,7 +299,12 @@ class CameraUtils {
                   outputPath: thumbnailPath,
                 );
             if (thumbnailResult == null) return false;
-            await carryFileColourProfile(rawPhotoPath, thumbnailPath);
+            try {
+              await carryFileColourProfile(rawPhotoPath, thumbnailPath);
+            } on FileSystemException catch (e) {
+              // Only its colours are off: no reason to lose the photo.
+              LogService.instance.log('[Capture] thumbnail colours: $e');
+            }
             orientation =
                 thumbnailResult.originalHeight > thumbnailResult.originalWidth
                 ? "portrait"

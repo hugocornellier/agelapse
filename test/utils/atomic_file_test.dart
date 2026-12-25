@@ -17,7 +17,10 @@ void main() {
     dir = Directory.systemTemp.createTempSync('atomic_file');
     file = File(p.join(dir.path, '1700.jpg'))..writeAsBytesSync(before);
   });
-  tearDown(() => dir.deleteSync(recursive: true));
+  tearDown(() {
+    isWindows = Platform.isWindows;
+    dir.deleteSync(recursive: true);
+  });
 
   Set<String> names() => {
     for (final entry in dir.listSync()) p.basename(entry.path),
@@ -65,6 +68,136 @@ void main() {
     );
     expect(file.readAsBytesSync(), before);
     expect(names(), {'1700.jpg'});
+  });
+
+  // Windows has to wait for the reader, the others need not.
+  test('replaces a file that is being read', () async {
+    final reader = file.openSync();
+    final read = Future.delayed(const Duration(milliseconds: 200), () {
+      final seen = reader.readSync(9);
+      reader.closeSync();
+      return seen;
+    });
+    expect(await replaceFile(file.path, after), isTrue);
+    expect(file.readAsBytesSync(), after);
+    expect(names(), {'1700.jpg'});
+    expect(await read, before);
+  });
+
+  test('writes into a file that stays open when it may', () async {
+    final reader = file.openSync();
+    addTearDown(reader.closeSync);
+    expect(await replaceFile(file.path, after, mayOverwrite: true), isTrue);
+    expect(file.readAsBytesSync(), after);
+    expect(names(), {'1700.jpg'});
+  });
+
+  // What Windows does while a file is open.
+  for (final error in [5, 32, 33, 1224]) {
+    test('waits while the old file is in use ($error)', () async {
+      isWindows = true;
+      await withFilesInUse(
+        error,
+        times: 3,
+        () => replaceFile(file.path, after),
+      );
+      expect(file.readAsBytesSync(), after);
+      expect(names(), {'1700.jpg'});
+    });
+  }
+
+  test('leaves a file that stays in use', () async {
+    isWindows = true;
+    await expectLater(
+      withFilesInUse(32, () => replaceFile(file.path, after)),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(file.readAsBytesSync(), before);
+    expect(names(), {'1700.jpg'});
+  });
+
+  test('writes into a file that stays in use when it may', () async {
+    isWindows = true;
+    final done = await withFilesInUse(
+      32,
+      () => replaceFile(file.path, after, mayOverwrite: true),
+    );
+    expect(done, isTrue);
+    expect(file.readAsBytesSync(), after);
+    expect(names(), {'1700.jpg'});
+  });
+
+  test('does not write into a file for another reason', () async {
+    isWindows = true;
+    for (final error in [13, 28]) {
+      await expectLater(
+        withFilesInUse(
+          error,
+          times: 1,
+          () => replaceFile(file.path, after, mayOverwrite: true),
+        ),
+        throwsA(isA<FileSystemException>()),
+      );
+    }
+    expect(file.readAsBytesSync(), before);
+    expect(names(), {'1700.jpg'});
+  });
+
+  // There 5 is a broken disk.
+  test('does not write into a file where a rename needs no wait', () async {
+    isWindows = false;
+    await expectLater(
+      withFilesInUse(
+        5,
+        times: 1,
+        () => replaceFile(file.path, after, mayOverwrite: true),
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(file.readAsBytesSync(), before);
+    expect(names(), {'1700.jpg'});
+  });
+
+  test('asks again whether it is obsolete after waiting', () async {
+    isWindows = true;
+    var asked = 0;
+    final done = await withFilesInUse(
+      32,
+      times: 1,
+      () => replaceFile(file.path, after, isObsolete: () async => ++asked == 2),
+    );
+    expect(done, isFalse);
+    expect(file.readAsBytesSync(), before);
+    expect(names(), {'1700.jpg'});
+  });
+
+  test('writes again what was removed because the clock was set', () async {
+    var asked = 0;
+    final done = await replaceFile(
+      file.path,
+      after,
+      isObsolete: () async {
+        if (asked++ == 0) {
+          await deleteUnfinishedFrames(
+            dir.path,
+            DateTime.now().add(const Duration(days: 1)).microsecondsSinceEpoch,
+          );
+          expect(names(), {'1700.jpg'});
+        }
+        return false;
+      },
+    );
+    expect(done, isTrue);
+    expect(asked, 2);
+    expect(file.readAsBytesSync(), after);
+    expect(names(), {'1700.jpg'});
+  });
+
+  test('does not make a folder that is gone', () async {
+    await expectLater(
+      replaceFile(p.join(dir.path, 'gone', '1700.jpg'), after),
+      throwsA(isA<PathNotFoundException>()),
+    );
   });
 
   test('the end of the app leaves the old file, and what is removed', () async {

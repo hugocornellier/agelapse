@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as path;
 
 /// Replaces the file at [target] by [bytes] through a file next to it, so that
@@ -8,23 +9,61 @@ import 'package:path/path.dart' as path;
 ///
 /// Returns false, and changes nothing, when [isObsolete] says so right before
 /// the replacement.
+///
+/// Windows cannot replace a file while something reads it. This then waits for
+/// up to 1.5 seconds. After that it throws, or writes into the old file when
+/// [mayOverwrite], which Windows does allow.
 Future<bool> replaceFile(
   String target,
   Uint8List bytes, {
   Future<bool> Function()? isObsolete,
+  bool mayOverwrite = false,
 }) async {
-  final temp = File('$target.${DateTime.now().microsecondsSinceEpoch}.tmp');
-  try {
-    await temp.writeAsBytes(bytes, flush: true);
-    if (await isObsolete?.call() ?? false) {
-      await temp.delete();
-      return false;
+  for (var isLastTry = false; ; isLastTry = true) {
+    final temp = File('$target.${DateTime.now().microsecondsSinceEpoch}.tmp');
+    try {
+      await temp.writeAsBytes(bytes, flush: true);
+      for (var wait = 50; wait <= 1600; wait *= 2) {
+        if (await isObsolete?.call() ?? false) {
+          await _deleteQuietly(temp);
+          return false;
+        }
+        try {
+          await temp.rename(target);
+          return true;
+        } on FileSystemException catch (e) {
+          final isLastWait = wait == 1600;
+          if (!_isInUse(e) || isLastWait && !mayOverwrite) rethrow;
+          if (!isLastWait) {
+            await Future<void>.delayed(Duration(milliseconds: wait));
+          }
+        }
+      }
+      await File(target).writeAsBytes(bytes, flush: true);
+      await _deleteQuietly(temp);
+      return true;
+    } on FileSystemException catch (e) {
+      // [deleteUnfinishedFrames] took it for an old one: the clock was set.
+      if (e is PathNotFoundException && !isLastTry) continue;
+      await _deleteQuietly(temp);
+      rethrow;
     }
-    await temp.rename(target);
-    return true;
-  } catch (_) {
-    if (await temp.exists()) await temp.delete();
-    rethrow;
+  }
+}
+
+@visibleForTesting
+bool isWindows = Platform.isWindows;
+
+/// Whether Windows says that a file is open: access denied, sharing violation,
+/// lock violation or mapped into memory.
+bool _isInUse(FileSystemException e) =>
+    isWindows && const {5, 32, 33, 1224}.contains(e.osError?.errorCode);
+
+Future<void> _deleteQuietly(File file) async {
+  try {
+    await file.delete();
+  } on FileSystemException {
+    // [deleteUnfinishedFrames] does it later.
   }
 }
 
@@ -39,16 +78,14 @@ bool isUnfinishedFrame(String file) =>
 /// Deletes the unfinished frames and thumbnails in [dir] that are from before
 /// [time], in microseconds since the epoch.
 Future<void> deleteUnfinishedFrames(String dir, int time) async {
-  final directory = Directory(dir);
-  if (!await directory.exists()) return;
-  await for (final entry in directory.list(followLinks: false)) {
-    if (entry is! File) continue;
-    final made = _unfinished.firstMatch(path.basename(entry.path))?.group(1);
-    if (made == null || (int.tryParse(made) ?? time) >= time) continue;
-    try {
-      await entry.delete();
-    } on FileSystemException {
-      // The next repair tries again.
+  try {
+    await for (final entry in Directory(dir).list(followLinks: false)) {
+      if (entry is! File) continue;
+      final made = _unfinished.firstMatch(path.basename(entry.path))?.group(1);
+      if (made == null || (int.tryParse(made) ?? time) >= time) continue;
+      await _deleteQuietly(entry);
     }
+  } on FileSystemException {
+    // Not there, or not readable: they are in nobody's way.
   }
 }
