@@ -818,9 +818,12 @@ class VideoUtils {
   ];
 
   /// The filters that make every frame alike, so that the rest of the graph
-  /// sees no change: the pixel format is the richest of them all, which loses
-  /// nothing, and the size is that of the video. Frames that are like that
-  /// already pass through untouched.
+  /// sees no change. The pixel format is the richest of them all, which holds
+  /// every frame without loss. Frames that have it already pass untouched.
+  ///
+  /// The frames of a project all have the size of the video, as new settings
+  /// delete the old ones. One that has not is only fitted to it as a safeguard,
+  /// and not by every FFmpeg: 7.1 and 8.0 can lose photos then.
   ///
   /// It also turns Display P3 frames into the colours of the video. sRGB frames
   /// in the same project keep theirs: FFmpeg reads the colour space of each
@@ -1383,12 +1386,11 @@ class VideoUtils {
     }
   }
 
-  /// Get video dimensions from the first frame in a directory
-  static Future<(int, int)?> _getFrameDimensions(String framesDir) async {
-    final files = await _listSortedPngFiles(Directory(framesDir));
-    if (files == null) return null;
+  /// The size of a video of [frames], which is that of the first one.
+  static Future<(int, int)?> _getFrameDimensions(List<String> frames) async {
+    if (frames.isEmpty) return null;
 
-    final ihdr = await _readPngIhdr(files.first);
+    final ihdr = await _readPngIhdr(frames.first);
     if (ihdr == null) return null;
 
     LogService.instance.log(
@@ -1625,9 +1627,23 @@ class VideoUtils {
         return CompileOutcome.failed;
       }
 
-      await _deleteOrphanedFrames(dir.path, projectId, projectOrientation);
+      // The size and the format of the video come from the frames that are in
+      // it, not from others that may still be in the folder.
+      final List<String> framePaths = await _framesToEncode(
+        dir.path,
+        projectId,
+        projectOrientation,
+      );
+      final dimensions = await _getFrameDimensions(framePaths);
+      if (dimensions == null) {
+        LogService.instance.log(
+          "[VIDEO] ERROR: Could not get frame dimensions",
+        );
+        return CompileOutcome.failed;
+      }
+      final (videoWidth, videoHeight) = dimensions;
       final VideoFrames frames = await FrameColourService.instance
-          .prepareForVideo(dir.path, isCancelled: () => job.isCancelled);
+          .prepareForVideo(framePaths, isCancelled: () => job.isCancelled);
       if (job.isCancelled) return CompileOutcome.cancelled;
       LogService.instance.log(
         "[VIDEO] Frames: ${frames.pixelFormat}, "
@@ -1656,16 +1672,6 @@ class VideoUtils {
             stabilizedDirPath,
             projectOrientation,
           );
-
-          // Get frame dimensions for date stamp overlay
-          final dimensions = await _getFrameDimensions(framesDir);
-          if (dimensions == null) {
-            LogService.instance.log(
-              "[VIDEO] ERROR: Could not get frame dimensions",
-            );
-            return CompileOutcome.failed;
-          }
-          final (videoWidth, videoHeight) = dimensions;
 
           // Input index offset: 0 normally, 1 when color overlay is present
           final int idxOffset = needsColorOverlay ? 1 : 0;
@@ -1815,19 +1821,6 @@ class VideoUtils {
       final wmSettingsMobile = await _loadWatermarkSettings(projectId);
 
       final String framesDir = path.join(stabilizedDirPath, projectOrientation);
-
-      // Get frame dimensions for date stamp overlay
-      final dimensions = await _getFrameDimensions(framesDir);
-      if (dimensions == null) {
-        LogService.instance.log(
-          "[VIDEO] ERROR: Could not get frame dimensions",
-        );
-        return CompileOutcome.failed;
-      }
-      final (videoWidth, videoHeight) = dimensions;
-      LogService.instance.log(
-        "[VIDEO] Frame dimensions: ${videoWidth}x$videoHeight",
-      );
 
       // Generate date stamp overlay with PNG assets (if enabled)
       // When color overlay is present, video input shifts and indices offset by 1.
@@ -2688,16 +2681,20 @@ class VideoUtils {
     return (valid: valid, orphaned: orphaned);
   }
 
-  /// Deletes the frames that outlived their photo. This goes first: the size
-  /// and the format of the video are read from the frames in [framesDir].
-  static Future<void> _deleteOrphanedFrames(
+  /// The frames of the photos in the project, in the order of the video. Tries
+  /// to delete the frames that outlived their photo.
+  static Future<List<String>> _framesToEncode(
     String framesDir,
     int projectId,
     String orientation,
   ) async {
-    final frames = await _framesByPhoto(framesDir, projectId, orientation);
-    final orphaned = frames.orphaned;
-    if (orphaned.isEmpty) return;
+    final (:valid, :orphaned) = await _framesByPhoto(
+      framesDir,
+      projectId,
+      orientation,
+    );
+    valid.sort(GalleryUtils.compareByNumericBasename);
+    if (orphaned.isEmpty) return valid;
     LogService.instance.log(
       "[VIDEO] Cleaning up ${orphaned.length} orphaned files",
     );
@@ -2716,6 +2713,7 @@ class VideoUtils {
         }),
       );
     }
+    return valid;
   }
 
   static Future<String> _buildConcatListFromDir(

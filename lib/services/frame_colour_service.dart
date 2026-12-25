@@ -36,7 +36,8 @@ class VideoFrames {
   /// Whether any frame has more than 8 bits per channel.
   final bool highBitDepth;
 
-  /// The FFmpeg pixel format that holds every frame without loss.
+  /// The FFmpeg pixel format that holds every frame without loss. The app
+  /// writes no frames with a palette, whose transparency would not show here.
   String get pixelFormat => switch ((hasAlpha, highBitDepth)) {
     (false, false) => 'rgb24',
     (true, false) => 'rgba',
@@ -156,16 +157,15 @@ class FrameColourService {
     }
   }
 
-  /// Makes the frames in [framesDir] ready for one video, and returns what they
-  /// are.
+  /// Makes the frames in [paths] ready for one video, and returns what they are.
   ///
   /// FFmpeg gives a frame that does not say what it is the colour space of the
   /// frame before it, so either all of them say it or none is in Display P3.
   Future<VideoFrames> prepareForVideo(
-    String framesDir, {
+    List<String> paths, {
     required bool Function() isCancelled,
   }) async {
-    final frames = await _scan(framesDir);
+    final frames = await _scan(paths);
     final p3 = [
       for (final f in frames.entries)
         if (f.value.colour == FrameColour.displayP3) f.key,
@@ -201,13 +201,11 @@ class FrameColourService {
 
   // Not a closure in [prepareForVideo]: it would take the variables there along
   // to the isolate, and those cannot all be sent.
-  static Future<Map<String, _Frame>> _scan(String framesDir) =>
-      Isolate.run(() => _readFrames(framesDir));
+  static Future<Map<String, _Frame>> _scan(List<String> paths) =>
+      Isolate.run(() => _readFrames(paths));
 
-  static Future<Map<String, _Frame>> _readFrames(String framesDir) async => {
-    await for (final entry in Directory(framesDir).list())
-      if (entry is File && entry.path.toLowerCase().endsWith('.png'))
-        entry.path: _readFrame(await readFrameHead(entry.path)),
+  static Future<Map<String, _Frame>> _readFrames(List<String> paths) async => {
+    for (final path in paths) path: _readFrame(await readFrameHead(path)),
   };
 
   static _Frame _readFrame(Uint8List head) =>

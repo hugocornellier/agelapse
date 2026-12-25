@@ -33,11 +33,14 @@ void main() {
   }
 
   Future<VideoFrames> prepare(List<Uint8List> frames) async {
+    final paths = [
+      for (var i = 0; i < frames.length; i++) p.join(dir.path, '$i.png'),
+    ];
     for (final (i, png) in frames.indexed) {
-      await File(p.join(dir.path, '$i.png')).writeAsBytes(png);
+      await File(paths[i]).writeAsBytes(png);
     }
     return FrameColourService.instance.prepareForVideo(
-      dir.path,
+      paths,
       isCancelled: () => false,
     );
   }
