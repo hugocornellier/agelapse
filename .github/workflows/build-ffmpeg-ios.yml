@@ -166,6 +166,7 @@ jobs:
               --enable-filter=color \
               --enable-filter=drawtext \
               --enable-filter=sendcmd \
+              --enable-filter=lutrgb \
               --enable-libfreetype \
               --enable-libharfbuzz \
               --enable-protocol=file \
