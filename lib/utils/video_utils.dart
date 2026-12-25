@@ -3263,8 +3263,7 @@ class VideoUtils {
       args.addAll(['-movflags', '+faststart']);
     }
 
-    // Codec tag (e.g. -tag:v avc1 for H.264, -tag:v hvc1 for HEVC on Apple).
-    // Returns '' on non-Apple platforms, so the guard handles it safely.
+    // Codec tag (-tag:v hvc1 for HEVC, -tag:v avc1 for H.264 on Apple).
     final tag = codec.codecTag;
     if (tag.isNotEmpty) {
       args.addAll(tag.split(' '));
