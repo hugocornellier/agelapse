@@ -2,9 +2,15 @@ import 'package:cupertino_ui/cupertino_ui.dart';
 import '../styles/styles.dart';
 import '../widgets/setting_list_tile.dart';
 
-class BoolSettingSwitch extends StatefulWidget {
+/// A settings row with an on/off switch.
+///
+/// Like Flutter's own switches it keeps no copy of the value: it shows
+/// [value], and a tap only calls [onChanged]. The parent has to store the new
+/// value and rebuild, or the switch stays where it was. That way it can never
+/// show something other than what the parent holds.
+class BoolSettingSwitch extends StatelessWidget {
   final String title;
-  final bool initialValue;
+  final bool value;
   final ValueChanged<bool> onChanged;
   final bool? showInfo;
   final String? infoContent;
@@ -16,7 +22,7 @@ class BoolSettingSwitch extends StatefulWidget {
   const BoolSettingSwitch({
     super.key,
     required this.title,
-    required this.initialValue,
+    required this.value,
     required this.onChanged,
     this.showInfo,
     this.infoContent,
@@ -25,42 +31,16 @@ class BoolSettingSwitch extends StatefulWidget {
   });
 
   @override
-  BoolSettingSwitchState createState() => BoolSettingSwitchState();
-}
-
-class BoolSettingSwitchState extends State<BoolSettingSwitch> {
-  late bool currentValue;
-
-  @override
-  void initState() {
-    super.initState();
-    currentValue = widget.initialValue;
-  }
-
-  @override
-  void didUpdateWidget(BoolSettingSwitch oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    currentValue = widget.initialValue;
-  }
-
-  void _handleChanged(bool newValue) {
-    setState(() {
-      currentValue = newValue;
-    });
-    widget.onChanged(newValue);
-  }
-
-  @override
   Widget build(BuildContext context) {
     return SettingListTile(
-      showInfo: widget.showInfo,
-      infoContent: widget.infoContent,
-      title: widget.title,
-      showDivider: widget.showDivider,
-      disabled: !widget.enabled,
+      showInfo: showInfo,
+      infoContent: infoContent,
+      title: title,
+      showDivider: showDivider,
+      disabled: !enabled,
       contentWidget: CupertinoSwitch(
-        value: currentValue,
-        onChanged: widget.enabled ? _handleChanged : null,
+        value: value,
+        onChanged: enabled ? onChanged : null,
         activeTrackColor: AppColors.settingsAccent,
         thumbColor: AppColors.textPrimary,
         inactiveTrackColor: AppColors.settingsCardBorder,
