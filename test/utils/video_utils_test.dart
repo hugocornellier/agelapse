@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:agelapse/utils/video_utils.dart';
 
@@ -5,8 +7,8 @@ void main() {
   group('VideoUtils', () {
     group('buildFilterChain', () {
       const finish =
-          'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,'
-          'setparams=color_primaries=bt709:color_trc=iec61966-2-1[vout]';
+          'scale=out_color_matrix=bt709:out_range=tv:'
+          'out_primaries=bt709:out_transfer=iec61966-2-1,format=yuv420p[vout]';
       const fromP3 = 'scale=out_primaries=bt709:out_transfer=iec61966-2-1';
       const solid = '[0:v][1:v]overlay=shortest=1:format=gbrp[base]';
       final blur = VideoUtils.buildBlurFilter(1080);
@@ -26,6 +28,7 @@ void main() {
         String pixelFormat = 'yuv420p',
         int framesInput = 0,
         bool p3 = false,
+        bool systemFfmpeg = false,
       }) {
         final result = VideoUtils.buildFilterChain(
           colorOverlayFilter: background,
@@ -35,6 +38,7 @@ void main() {
           pixelFormat: pixelFormat,
           framesInput: framesInput,
           hasDisplayP3Frames: p3,
+          systemFfmpeg: systemFfmpeg,
         );
         expect(result.mapLabel, '[vout]');
         return result.filterComplex;
@@ -48,8 +52,44 @@ void main() {
       test('uses the pixel format given', () {
         expect(
           chain(pixelFormat: 'yuva444p10le'),
-          contains('format=yuva444p10le,'),
+          endsWith(',format=yuva444p10le[vout]'),
         );
+      });
+
+      test('tags the video without newer options for the FFmpeg of Linux', () {
+        expect(
+          chain(systemFfmpeg: true),
+          '[0:v]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,'
+          'setparams=color_primaries=bt709:color_trc=iec61966-2-1[vout]',
+        );
+      });
+
+      test('only uses filters that the bundled FFmpegs have', () {
+        final used = {
+          for (final background in [solid, blur])
+            for (final step in chain(
+              p3: true,
+              background: background,
+              framesInput: background == solid ? 1 : 0,
+              dateStamp: stamp('base'),
+              mark: watermark,
+              markInput: 2,
+            ).split(RegExp(r'[;,](?=[\[a-z])')))
+              RegExp(r'^(?:\[[^\]]*\])*([a-z]+)').firstMatch(step)!.group(1)!,
+        };
+        expect(used, containsAll(['scale', 'format', 'overlay', 'gblur']));
+        for (final platform in ['android', 'ios', 'macos', 'windows']) {
+          final build = File(
+            '.github/workflows/build-ffmpeg-$platform.yml',
+          ).readAsStringSync();
+          expect(
+            RegExp(
+              r'--enable-filter=([a-z]+)',
+            ).allMatches(build).map((m) => m.group(1)),
+            containsAll(used),
+            reason: platform,
+          );
+        }
       });
 
       test('converts Display P3 frames before anything else', () {

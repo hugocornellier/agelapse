@@ -802,6 +802,11 @@ class VideoUtils {
   /// step converts to [pixelFormat] with the BT.709 matrix the video is tagged
   /// with. Older versions of FFmpeg use BT.601 when they are not told.
   ///
+  /// [systemFfmpeg] is whether the graph is for the FFmpeg installed on the
+  /// system, as on Linux. That one has every filter, but may be too old for
+  /// `out_primaries`. The bundled builds are recent, but only have the filters
+  /// listed in `.github/workflows/build-ffmpeg-*.yml`.
+  ///
   /// Pure function; all async work (loading settings, generating PNGs) must
   /// be done by the caller before invoking this.
   @visibleForTesting
@@ -813,6 +818,7 @@ class VideoUtils {
     required String pixelFormat,
     int framesInput = 0,
     bool hasDisplayP3Frames = false,
+    bool? systemFfmpeg,
   }) {
     final String frames = '[$framesInput:v]';
     final List<String> steps = [];
@@ -837,10 +843,16 @@ class VideoUtils {
       label = '[marked]';
       steps.add('$marked:format=gbrp$label');
     }
+    // The encoder options alone don't tag the video: frames that carry no
+    // colour space, like a solid background, override them.
+    const toVideo = 'scale=out_color_matrix=bt709:out_range=tv';
     steps.add(
-      '${label}scale=out_color_matrix=bt709:out_range=tv,'
-      'format=$pixelFormat,'
-      'setparams=color_primaries=bt709:color_trc=$_videoTransfer[vout]',
+      systemFfmpeg ?? Platform.isLinux
+          ? '$label$toVideo,format=$pixelFormat,'
+                'setparams=color_primaries=bt709:color_trc=$_videoTransfer'
+                '[vout]'
+          : '$label$toVideo:out_primaries=bt709:out_transfer=$_videoTransfer,'
+                'format=$pixelFormat[vout]',
     );
     return FilterChainResult(
       filterComplex: steps.join(';'),
