@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
+# Runs files of integration_test/ on the booted emulator, by name:
+#   tool/run_android_integration.sh frame_colour_test.dart
+# Without a name it runs the two suites of the integration workflow.
 set -euo pipefail
+
+[ $# -gt 0 ] || set -- mobile_fast mobile_video
 
 RESULTS_DIR="build/test-results/android"
 mkdir -p "$RESULTS_DIR"
@@ -139,8 +144,9 @@ run_suite() {
 # so the first attempt installs one of those too. The prewarm and flutter test
 # builds also differ in target, so this one uses a test target as flutter test
 # does, which also stops Gradle reusing the prewarm APK as up to date.
-flutter build apk --debug --target integration_test/mobile_fast.dart
+flutter build apk --debug --target "integration_test/${1%.dart}.dart"
 
-run_suite mobile_fast
-run_suite mobile_video
+for suite in "$@"; do
+  run_suite "${suite%.dart}"
+done
 exit "$status"

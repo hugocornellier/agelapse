@@ -228,6 +228,10 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.platform == 'android'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      # The app ships ARM libraries only. Without this the emulator gets an app
+      # it cannot start, and flutter test waits for it until the job times out.
+      ORG_GRADLE_PROJECT_agelapseCiX64: 'true'
     steps:
       - name: Free disk space
         uses: jlumbroso/free-disk-space@v1.3.1
@@ -281,17 +285,24 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      # The emulator and the script of integration.yml. The script retries a
+      # launch that hangs before any test starts, and keeps the device log.
       - name: Run integration test on Android emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
           arch: x86_64
-          target: google_apis
-          profile: pixel_6
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          target: default
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -memory 4096
           disable-animations: true
-          script: |
-            flutter test "integration_test/${{ inputs.test_file }}" -d emulator-5554 --reporter expanded
+          script: bash tool/run_android_integration.sh "${{ inputs.test_file }}"
+
+      - name: Upload Android test logs
+        if: failure() || hashFiles('build/test-results/android/launch-retried') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-android
+          path: build/test-results/android/
 
   # ── Integration: Linux (manual) ────────────────────────────────────────
   integration-linux:
