@@ -272,7 +272,7 @@ void main() {
       // BT.709 primaries and matrix with the sRGB curve, limited range.
       expect(_colourTag(bytes), [0, 1, 0, 13, 0, 1, 0]);
 
-      if (const bool.fromEnvironment('DUMP_VIDEO')) {
+      if (const bool.fromEnvironment('DUMP_VIDEO', defaultValue: true)) {
         final text = base64Encode(gzip.encode(bytes));
         for (var i = 0; i < text.length; i += 700) {
           final end = i + 700 < text.length ? i + 700 : text.length;
