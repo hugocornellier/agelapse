@@ -187,19 +187,69 @@ void main() {
 
     test('no hardware encoder', () async {
       final encode = read(
-        '[h264_videotoolbox @ 0x7be7404000] Cannot create compression '
-        'session: -12908\n'
-        '[h264_videotoolbox @ 0x7be7404000] Try -allow_sw 1. The hardware '
+        '[h264_videotoolbox @ 0x78b4c28a80] Cannot create compression '
+        'session: -12903\n'
+        '[h264_videotoolbox @ 0x78b4c28a80] Try -allow_sw 1. The hardware '
         'encoder may be busy, or not supported.\n'
-        '[vost#0:0/h264_videotoolbox @ 0x7be7400000] [enc:h264_videotoolbox @ '
-        '0x7be7404000] Error while opening encoder - maybe incorrect '
-        'parameters such as bit_rate, rate, width or height.\n',
+        '[vost#0:0/h264_videotoolbox @ 0x78b4c34000] [enc:h264_videotoolbox @ '
+        '0x78b50380a0] Error while opening encoder - maybe incorrect '
+        'parameters such as bit_rate, rate, width or height.\n'
+        'frame=    0 fps=0.0 q=0.0 Lsize=       0KiB time=N/A bitrate=N/A '
+        'speed=N/A elapsed=0:00:00.08\n'
+        'Conversion failed!\n',
         photos: 10,
         fps: 1,
         exitCode: 187,
       );
-      expect(await encode.problemWith(output), contains('-12908'));
+      expect(await encode.problemWith(output), contains('-12903'));
       expect(encode.isEncoderFailure, isTrue);
+    });
+
+    test('a session restarted on iOS', () async {
+      // Composed from FFmpeg's source: it takes an app going to the
+      // background. The frames in the old session may be gone.
+      final encode = read(
+        '[h264_videotoolbox @ 0x7be7404000] VT session restarted because of a '
+        'kVTInvalidSessionErr error.\n',
+        photos: 10,
+        fps: 1,
+      );
+      expect(await encode.problemWith(output), contains('restarted'));
+      expect(encode.isEncoderFailure, isTrue);
+    });
+  });
+
+  group('the closing report', () {
+    const progress =
+        'frame=   12 fps=0.0 q=-0.0 size=       0KiB time=00:00:01.00 '
+        'bitrate=   0.3kbits/s dup=10 drop=0 speed=1.99x elapsed=0:00:00.50';
+    const closing =
+        'frame=   30 fps=0.0 q=-0.0 Lsize=      16KiB time=00:00:02.90 '
+        'bitrate=  44.2kbits/s dup=27 drop=0 speed=5.93x elapsed=0:00:00.48';
+
+    EncodeMonitor monitor() =>
+        EncodeMonitor(inputFrames: 3, inputFps: 1, isVideoToolbox: true);
+
+    test('a progress line is not one', () {
+      expect(read(progress, photos: 3, fps: 1).lastFrameIsFinal, isFalse);
+      expect(read(closing, photos: 3, fps: 1).lastFrameIsFinal, isTrue);
+    });
+
+    test('is waited for when it comes after the exit code', () async {
+      final late = monitor()..onLine(progress);
+      final wait = late.waitForFinalReport();
+      late.onLine(closing);
+      await wait;
+      final result = late.result(exitCode: 0, cancelled: false);
+      expect(result.lastFrame, 30);
+      expect(result.lastFrameIsFinal, isTrue);
+    });
+
+    test('is not waited for forever', () async {
+      final never = monitor()..onLine(progress);
+      await never.waitForFinalReport(quiet: const Duration(milliseconds: 50));
+      final result = never.result(exitCode: 0, cancelled: false);
+      expect(result.lastFrameIsFinal, isFalse);
     });
   });
 

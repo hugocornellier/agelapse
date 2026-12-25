@@ -89,11 +89,12 @@ void main() {
 
   test('no plugin and a failing plugin say nothing', () async {
     expect(await check(30), isNull);
-    messenger.setMockMethodCallHandler(
-      channel,
-      (_) async => throw PlatformException(code: 'X'),
-    );
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      throw PlatformException(code: 'X');
+    });
     expect(await check(30), isNull);
+    expect(calls, hasLength(1), reason: 'asking again would not help');
   });
 
   test('a cancel stops the decoder', () async {
