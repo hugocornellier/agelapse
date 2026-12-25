@@ -22,12 +22,18 @@ cv.Scalar frameBorder(
 
 /// What the border of a frame from before colours were handled has to become.
 /// It was painted with the sRGB numbers of [backgroundBgr] among pixels in
-/// [profile]. Null when those are the right numbers, as they are for black.
-List<int>? repairedBorder(List<int>? backgroundBgr, ColourProfile profile) {
+/// [profile], also with 16 bits, where those are nearly black. Null when they
+/// are the right numbers, as they are for black.
+List<int>? repairedBorder(
+  List<int>? backgroundBgr,
+  ColourProfile profile, {
+  required bool is16Bit,
+}) {
   if (backgroundBgr == null) return null;
+  final top = is16Bit ? 65535 : 255;
   final bgr = [
     for (final v in backgroundInProfile(backgroundBgr, profile))
-      (v * 255).round(),
+      (v * top).round(),
   ];
   for (var i = 0; i < 3; i++) {
     if (bgr[i] != backgroundBgr[i]) return bgr;
@@ -35,15 +41,29 @@ List<int>? repairedBorder(List<int>? backgroundBgr, ColourProfile profile) {
   return null;
 }
 
+/// Whether the frame at [path] has 16 bits per channel.
+Future<bool> isFrame16Bit(String path) async {
+  final file = await File(path).open();
+  try {
+    return _is16Bit(await file.read(25));
+  } finally {
+    await file.close();
+  }
+}
+
+bool _is16Bit(Uint8List png) => png.length > 24 && png[24] == 16;
+
 /// Repaints the border of [frame] from [old] to [bgr]. Returns whether it has
 /// one.
 ///
 /// The photo in a frame is a turned rectangle, so every pixel of the border can
-/// be reached from an edge in a straight line.
+/// be reached from an edge in a straight line. Next to the photo the two are
+/// blended, and those pixels stay as they are.
 bool _repaintBorder(cv.Mat frame, List<int> old, List<int> bgr) {
-  // A border of 16 bits was nearly black: the numbers were not scaled.
-  if (frame.type.depth != cv.MatType.CV_8U || frame.channels != 3) return false;
-  final px = frame.data;
+  if (frame.channels != 3) return false;
+  final List<int> px = frame.type.depth == cv.MatType.CV_16U
+      ? Uint16List.sublistView(frame.data)
+      : frame.data;
   final width = frame.cols, height = frame.rows;
   bool isBorder(int x, int y) {
     final i = (y * width + x) * 3;
@@ -117,6 +137,9 @@ Uint8List? encodeFrame(
 /// those are in its [profile], around them a border of [backgroundBgr]. With
 /// [ignoreMark] the frame is such a one although it is marked.
 ///
+/// A new border also needs a new thumbnail: [onNewBorder] gets the repaired
+/// frame before it is in place, so that a repair that is cut off is done again.
+///
 /// Returns null when the frame was replaced meanwhile. The replacement is
 /// already right.
 Future<FrameColour?> repairFrameColour(
@@ -124,6 +147,7 @@ Future<FrameColour?> repairFrameColour(
   ColourProfile profile, {
   List<int>? backgroundBgr,
   bool ignoreMark = false,
+  Future<void> Function(Uint8List frame)? onNewBorder,
 }) async {
   final file = File(framePath);
   final before = await file.stat();
@@ -131,10 +155,13 @@ Future<FrameColour?> repairFrameColour(
   final current = marked != null ? ColourProfile.ofFrame(marked) : profile;
   final colour = frameColourFor(current);
   if (marked == colour) return colour;
-  final border = marked == null ? repairedBorder(backgroundBgr, profile) : null;
 
   final Uint8List png = await file.readAsBytes();
+  final border = marked == null
+      ? repairedBorder(backgroundBgr, profile, is16Bit: _is16Bit(png))
+      : null;
   final Uint8List repaired;
+  var isRepainted = false;
   final isRight =
       current.isSrgb || current.isDisplayP3 && colour != FrameColour.srgb;
   if (border == null && isRight) {
@@ -142,7 +169,7 @@ Future<FrameColour?> repairFrameColour(
   } else {
     final frame = cv.imdecode(png, cv.IMREAD_UNCHANGED);
     try {
-      final isRepainted =
+      isRepainted =
           border != null &&
           !frame.isEmpty &&
           _repaintBorder(frame, backgroundBgr!, border);
@@ -170,6 +197,7 @@ Future<FrameColour?> repairFrameColour(
       await temp.delete();
       return null;
     }
+    if (isRepainted) await onNewBorder?.call(repaired);
     await temp.rename(framePath);
   } catch (_) {
     if (await temp.exists()) await temp.delete();

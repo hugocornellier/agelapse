@@ -359,6 +359,16 @@ void main() {
         '${background == null ? '' : ', over $background'}', (tester) async {
       await launchApp(tester);
       final id = await oldProject(background);
+      if (background == null) {
+        // A photo in Recently Deleted can come back.
+        const deleted = 1700000000000 + 2 * 86400000;
+        expect(await DB.instance.softDeletePhoto(deleted, id), 1);
+        await FrameColourService.instance.repairProject(
+          id,
+          isCancelled: () => false,
+        );
+        expect(await DB.instance.restorePhotoFromTrash(deleted, id), 1);
+      }
       expect(await VideoUtils.createTimelapseFromProjectId(id, null), isTrue);
 
       final dir = p.join(await DirUtils.getStabilizedDirPath(id), orientation);

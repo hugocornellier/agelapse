@@ -177,7 +177,6 @@ class IsolatePool {
     });
   }
 
-  /// Execute an operation in the worker isolate.
   static ColourProfile _profileFor(Map<String, dynamic> params) {
     final srcBytes = params['srcBytes'];
     return params['profile'] as ColourProfile? ??
@@ -186,6 +185,61 @@ class IsolatePool {
             : ColourProfile.srgb);
   }
 
+  static Uint8List? _thumbnailFromPng(Uint8List input) {
+    var mat = cv.imdecode(input, cv.IMREAD_UNCHANGED);
+    if (mat.isEmpty) {
+      mat.dispose();
+      return null;
+    }
+
+    // Thumbnails are always 8-bit JPEG: downcast 16-bit sources
+    if (mat.type.depth != 0) {
+      // depth 0 = CV_8U
+      final mat8 = mat.convertTo(
+        cv.MatType.CV_8UC(mat.channels),
+        alpha: 1.0 / 256.0,
+      );
+      mat.dispose();
+      mat = mat8;
+    }
+
+    cv.Mat composited;
+    if (mat.channels == 4) {
+      final bg = cv.Mat.zeros(mat.rows, mat.cols, cv.MatType.CV_8UC3);
+      final channels = cv.split(mat);
+      final bgr = cv.merge(
+        cv.VecMat.fromList([channels[0], channels[1], channels[2]]),
+      );
+      final alpha = channels[3];
+      bgr.copyTo(bg, mask: alpha);
+      for (final ch in channels) {
+        ch.dispose();
+      }
+      bgr.dispose();
+      composited = bg;
+    } else {
+      composited = mat.clone();
+    }
+    mat.dispose();
+
+    final aspectRatio = composited.rows / composited.cols;
+    final height = (800 * aspectRatio).round();
+    final thumb = cv.resize(composited, (
+      800,
+      height,
+    ), interpolation: cv.INTER_CUBIC);
+    composited.dispose();
+
+    final (success, jpgBytes) = cv.imencode(
+      '.jpg',
+      thumb,
+      params: cv.VecI32.fromList([cv.IMWRITE_JPEG_QUALITY, 90]),
+    );
+    thumb.dispose();
+    return success ? carryColourProfile(input, jpgBytes) : null;
+  }
+
+  /// Execute an operation in the worker isolate.
   static Future<dynamic> _executeOperation(
     String operation,
     Map<String, dynamic> params, {
@@ -283,58 +337,7 @@ class IsolatePool {
         return success ? carryColourProfile(input, pngBytes) : null;
 
       case 'thumbnailFromPng':
-        final input = params['bytes'] as Uint8List;
-        var mat = cv.imdecode(input, cv.IMREAD_UNCHANGED);
-        if (mat.isEmpty) {
-          mat.dispose();
-          return null;
-        }
-
-        // Thumbnails are always 8-bit JPEG: downcast 16-bit sources
-        if (mat.type.depth != 0) {
-          // depth 0 = CV_8U
-          final mat8 = mat.convertTo(
-            cv.MatType.CV_8UC(mat.channels),
-            alpha: 1.0 / 256.0,
-          );
-          mat.dispose();
-          mat = mat8;
-        }
-
-        cv.Mat composited;
-        if (mat.channels == 4) {
-          final bg = cv.Mat.zeros(mat.rows, mat.cols, cv.MatType.CV_8UC3);
-          final channels = cv.split(mat);
-          final bgr = cv.merge(
-            cv.VecMat.fromList([channels[0], channels[1], channels[2]]),
-          );
-          final alpha = channels[3];
-          bgr.copyTo(bg, mask: alpha);
-          for (final ch in channels) {
-            ch.dispose();
-          }
-          bgr.dispose();
-          composited = bg;
-        } else {
-          composited = mat.clone();
-        }
-        mat.dispose();
-
-        final aspectRatio = composited.rows / composited.cols;
-        final height = (800 * aspectRatio).round();
-        final thumb = cv.resize(composited, (
-          800,
-          height,
-        ), interpolation: cv.INTER_CUBIC);
-        composited.dispose();
-
-        final (success, jpgBytes) = cv.imencode(
-          '.jpg',
-          thumb,
-          params: cv.VecI32.fromList([cv.IMWRITE_JPEG_QUALITY, 90]),
-        );
-        thumb.dispose();
-        return success ? carryColourProfile(input, jpgBytes) : null;
+        return _thumbnailFromPng(params['bytes'] as Uint8List);
 
       case 'thumbnailFromPngKeepAlpha':
         final inputAlpha = params['bytes'] as Uint8List;
@@ -707,6 +710,12 @@ class IsolatePool {
           params['profile'] as ColourProfile,
           backgroundBgr: params['backgroundColorBGR'] as List<int>?,
           ignoreMark: params['ignoreMark'] as bool? ?? false,
+          onNewBorder: (frame) async {
+            final thumbnail = File(params['thumbnailPath'] as String);
+            if (!await thumbnail.exists()) return;
+            final jpg = _thumbnailFromPng(frame);
+            if (jpg != null) await thumbnail.writeAsBytes(jpg, flush: true);
+          },
         );
 
       case 'clearMatCache':

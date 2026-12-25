@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:typed_data';
 
 import 'package:path/path.dart' as path;
 
@@ -63,7 +62,10 @@ class FrameColourService {
       final left = done == 'false' ? null : done.split(',').toSet();
 
       final photos = [
-        for (final photo in await DB.instance.getPhotosByProjectID(projectId))
+        // A photo in Recently Deleted can come back.
+        for (final photo in await DB.instance.getAllPhotoFilesIncludingDeleted(
+          projectId,
+        ))
           if (left?.contains(photo['timestamp'].toString()) ?? true) photo,
       ];
       final background = (await StabilizationSettings.load(
@@ -87,7 +89,11 @@ class FrameColourService {
             return;
           }
           final profile = await readFileColourProfile(rawPath);
-          if (profile.isSrgb) return;
+          // The frames of these were right, except for a border of 16 bits.
+          if (profile.isSrgb &&
+              repairedBorder(background, profile, is16Bit: true) == null) {
+            return;
+          }
 
           await _markThumbnail(
             DirUtils.thumbnailPathForRaw(rawPath, projectId),
@@ -105,27 +111,20 @@ class FrameColourService {
             final isGuess =
                 left != null &&
                 marked == FrameColour.srgb &&
-                frameColourFor(profile) != FrameColour.srgb;
+                (profile.isSrgb || frameColourFor(profile) != FrameColour.srgb);
             if (marked != null && !isGuess) continue;
+            if (profile.isSrgb && !await isFrame16Bit(frame)) continue;
+            // Before the frame: a marked one is not looked at again.
+            final thumbnail = FaceStabilizer.getStabThumbnailPath(frame);
+            await _markThumbnail(thumbnail, profile);
             await IsolatePool.instance
                 .execute<FrameColour>('repairFrameColour', {
                   'framePath': frame,
                   'profile': profile,
                   'backgroundColorBGR': background,
                   'ignoreMark': isGuess,
+                  'thumbnailPath': thumbnail,
                 });
-            final thumbnail = FaceStabilizer.getStabThumbnailPath(frame);
-            if (repairedBorder(background, profile) == null) {
-              await _markThumbnail(thumbnail, profile);
-            } else if (await File(thumbnail).exists()) {
-              final jpg = await IsolatePool.instance.execute<Uint8List>(
-                'thumbnailFromPng',
-                {'bytes': await File(frame).readAsBytes()},
-              );
-              if (jpg != null) {
-                await File(thumbnail).writeAsBytes(jpg, flush: true);
-              }
-            }
             repaired++;
           }
         } catch (e) {
@@ -206,7 +205,7 @@ class FrameColourService {
   /// Puts [profile] on a thumbnail, which has the colour numbers of the photo.
   Future<void> _markThumbnail(String thumbnail, ColourProfile profile) async {
     final file = File(thumbnail);
-    if (!await file.exists()) return;
+    if (profile.isSrgb || !await file.exists()) return;
     final image = await file.readAsBytes();
     if (hasColourProfile(image)) return;
     await file.writeAsBytes(embedColourProfile(image, profile), flush: true);

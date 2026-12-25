@@ -103,15 +103,22 @@ void main() {
 
     /// A frame as the stabilizer makes them: a photo in [profile], turned and
     /// moved, over [border].
-    cv.Mat stabilized(cv.Scalar border) {
+    cv.Mat stabilized(cv.Scalar border, {required bool is16Bit}) {
       final photo = cv.Mat.create(
         rows: 90,
         cols: 100,
-        type: cv.MatType.CV_8UC3,
+        type: is16Bit ? cv.MatType.CV_16UC3 : cv.MatType.CV_8UC3,
       );
-      final px = photo.data;
+      final List<int> px = is16Bit
+          ? Uint16List.sublistView(photo.data)
+          : photo.data;
+      final unit = is16Bit ? 257 : 1;
       for (var i = 0; i < px.length; i += 3) {
-        px.setAll(i, [i ~/ 3 % 100 * 2, 150, 60 + i ~/ 300]);
+        px.setAll(i, [
+          i ~/ 3 % 100 * 2 * unit,
+          150 * unit,
+          (60 + i ~/ 300) * unit,
+        ]);
       }
       // Not a part of the border, although it has the same numbers.
       for (var y = 40; y < 50; y++) {
@@ -126,19 +133,56 @@ void main() {
       final others = readColourProfile(
         File('assets/test_fixtures/sample_cats/day2.jpg').readAsBytesSync(),
       );
-      for (final profile in [ColourProfile.displayP3, others]) {
-        // Up to 2.8.0 the numbers of the background went in as they are.
-        final old = cv.imencode('.png', stabilized(cv.Scalar(138, 58, 30))).$2;
+      for (final (profile, is16Bit) in [
+        (ColourProfile.displayP3, false),
+        (others, false),
+        (ColourProfile.srgb, true),
+        (ColourProfile.displayP3, true),
+        (others, true),
+      ]) {
+        // Up to 2.8.0 the numbers of the background went in as they are, which
+        // is nearly black with 16 bits.
+        final old = cv
+            .imencode(
+              '.png',
+              stabilized(cv.Scalar(138, 58, 30), is16Bit: is16Bit),
+            )
+            .$2;
         final path = (File(
           '${dir.path}/frame.png',
         )..writeAsBytesSync(old)).path;
+        expect(await isFrame16Bit(path), is16Bit);
+        final space = frameColourFor(profile);
+        Uint8List? forThumbnail;
         expect(
-          await repairFrameColour(path, profile, backgroundBgr: background),
-          frameSpace,
+          await repairFrameColour(
+            path,
+            profile,
+            backgroundBgr: background,
+            onNewBorder: (frame) async {
+              // Cut off here, the repair has to be done again.
+              expect(await readFileFrameColour(path), isNull);
+              forThumbnail = frame;
+            },
+          ),
+          space,
         );
-        final source = cv.Mat.zeros(1, 1, cv.MatType.CV_8UC3);
+        final repaired = File(path).readAsBytesSync();
+        expect(forThumbnail, repaired);
+        // Again changes nothing.
+        await repairFrameColour(path, profile, backgroundBgr: background);
+        expect(File(path).readAsBytesSync(), repaired);
+
+        final source = cv.Mat.zeros(
+          1,
+          1,
+          is16Bit ? cv.MatType.CV_16UC3 : cv.MatType.CV_8UC3,
+        );
         final fresh = encodeFrame(
-          stabilized(frameBorder(source, background, profile)),
+          stabilized(
+            frameBorder(source, background, profile),
+            is16Bit: is16Bit,
+          ),
           profile,
           compression: 1,
         )!;
@@ -149,6 +193,22 @@ void main() {
           cv.Mat.ones(90, 100, cv.MatType.CV_32FC1),
           cv.Scalar(0),
         );
+        // Blending can go below black. With 16 bits that cuts single pixels of
+        // the border off from the edges, so there it counts from one pixel on.
+        final near = is16Bit ? 1 : 0;
+        bool isOnlyBorder(int x, int y) {
+          for (var v = y - near; v <= y + near; v++) {
+            for (var u = x - near; u <= x + near; u++) {
+              if (u < 0 || v < 0 || u >= share.cols || v >= share.rows) {
+                continue;
+              }
+              if (share.at<double>(v, u).abs() >= 1e-6) return false;
+            }
+          }
+          return true;
+        }
+
+        final before = img.decodePng(old)!;
         var borders = 0, photos = 0;
         for (final p in a) {
           final q = b.getPixel(p.x, p.y);
@@ -156,14 +216,18 @@ void main() {
             p.r - q.r,
             p.g - q.g,
             p.b - q.b,
-          ].every((d) => d.abs() <= 1);
-          final part = share.at<double>(p.y, p.x);
-          final isBorder = part.abs() < 1e-6;
-          final isPhoto = (part - 1).abs() < 1e-6;
+          ].every((d) => d.abs() <= (is16Bit ? 8 : 1));
+          final isBorder = isOnlyBorder(p.x, p.y);
+          final isPhoto = (share.at<double>(p.y, p.x) - 1).abs() < 1e-6;
           if (isBorder) borders++;
           if (isPhoto) photos++;
           if (isBorder || isPhoto) {
             expect(isSame, isTrue, reason: '${p.x}, ${p.y}: $p, $q');
+          }
+          final o = before.getPixel(p.x, p.y);
+          if (profile.isSrgb && (o.r, o.g, o.b) != (30, 58, 138)) {
+            // Nothing but the old border is touched, not even next to it.
+            expect((p.r, p.g, p.b), (o.r, o.g, o.b), reason: '${p.x}, ${p.y}');
           }
         }
         expect(borders, greaterThan(8000));
@@ -176,13 +240,14 @@ void main() {
           inside.b,
         ), isNot((border.r, border.g, border.b)));
         final shown = Uint8List.fromList([
-          for (final v in [border.b, border.g, border.r]) v.toInt(),
+          for (final v in [border.b, border.g, border.r])
+            is16Bit ? (v / 257).round() : v.toInt(),
         ]);
         convertPixels(
           shown,
           channels: 3,
           is16Bit: false,
-          from: ColourProfile.ofFrame(frameSpace),
+          from: ColourProfile.ofFrame(space),
           to: FrameColour.srgb,
         );
         expectNear(shown, background);
@@ -190,14 +255,59 @@ void main() {
     });
 
     test('is left alone when its numbers are right', () {
+      const p3 = ColourProfile.displayP3, srgb = ColourProfile.srgb;
       for (final grey in [0, 16, 128, 255]) {
-        expect(
-          repairedBorder([grey, grey, grey], ColourProfile.displayP3),
-          isNull,
-        );
+        expect(repairedBorder([grey, grey, grey], p3, is16Bit: false), isNull);
       }
-      expect(repairedBorder(null, ColourProfile.displayP3), isNull);
-      expect(repairedBorder(background, ColourProfile.srgb), isNull);
+      expect(repairedBorder(background, srgb, is16Bit: false), isNull);
+      for (final profile in [p3, srgb]) {
+        for (final is16Bit in [false, true]) {
+          expect(repairedBorder(null, profile, is16Bit: is16Bit), isNull);
+          expect(repairedBorder([0, 0, 0], profile, is16Bit: is16Bit), isNull);
+        }
+      }
+    });
+
+    test('of 16 bits is not mistaken for a dark photo', () async {
+      // From left to right: border, a black photo, then what only looks like
+      // the border because it does not reach an edge.
+      final frame = cv.Mat.zeros(20, 30, cv.MatType.CV_16UC3);
+      final px = Uint16List.sublistView(frame.data);
+      for (var y = 0; y < 20; y++) {
+        for (var x = 0; x < 30; x++) {
+          if (x < 10 || x > 20 && x < 25 && y > 5 && y < 15) {
+            px.setAll((y * 30 + x) * 3, background);
+          }
+        }
+      }
+      for (final colour in [
+        [0, 0, 0],
+        background,
+      ]) {
+        final path = '${dir.path}/dark.png';
+        File(path).writeAsBytesSync(cv.imencode('.png', frame).$2);
+        await repairFrameColour(
+          path,
+          ColourProfile.srgb,
+          backgroundBgr: colour,
+        );
+        final after = img.decodePng(File(path).readAsBytesSync())!;
+        List<int> at(int x, int y) {
+          final p = after.getPixel(x, y);
+          return [p.b.toInt(), p.g.toInt(), p.r.toInt()];
+        }
+
+        final isBlack = colour != background;
+        expect(
+          at(5, 10),
+          isBlack ? background : [for (final v in background) v * 257],
+        );
+        for (var x = 10; x <= 20; x++) {
+          expect(at(x, 10), [0, 0, 0]);
+        }
+        expect(at(29, 0), [0, 0, 0]);
+        expect(at(22, 10), background);
+      }
     });
 
     test('a photo without a border is only marked', () async {
