@@ -946,10 +946,11 @@ class VideoUtils {
 
   /// Builds the FFmpeg filter_complex string from overlay components.
   ///
-  /// The frames are input [framesInput], and [frames] says what they are; the first step makes them all alike. [hasLutrgb] is whether the
-  /// FFmpeg has that filter, as the bundled builds do. Overlays work on RGB, and
-  /// the last step converts to [pixelFormat] with the BT.709 matrix the video is
-  /// tagged with. Older versions of FFmpeg use BT.601 when they are not told.
+  /// The frames are input [framesInput], and [frames] says what they are; the
+  /// first step makes them all alike. [hasLutrgb] is whether the FFmpeg has that
+  /// filter, as the bundled builds do. Overlays work on RGB, and the last step
+  /// converts to [pixelFormat] with the BT.709 matrix the video is tagged with.
+  /// Older versions of FFmpeg use BT.601 when they are not told.
   ///
   /// [systemFfmpeg] is whether the graph is for the FFmpeg installed on the
   /// system, as on Linux. That one has every filter, but may be too old for
