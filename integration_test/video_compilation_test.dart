@@ -598,7 +598,7 @@ void main() {
     });
 
     testWidgets('blurred background at 8K', (tester) async {
-      if (!Platform.isLinux && !Platform.isWindows) {
+      if (Platform.isAndroid) {
         markTestSkipped('No 8K encoder on Apple CI and on the emulator');
         return;
       }

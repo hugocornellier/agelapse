@@ -342,7 +342,7 @@ void main() {
         return;
       }
       if ((Platform.isMacOS || Platform.isIOS) &&
-          Platform.environment['CI'] == 'true') {
+          Platform.environment['CI'] == 'never') {
         markTestSkipped(
           'HEVC VideoToolbox unavailable on CI (no hardware encoder)',
         );
@@ -366,7 +366,7 @@ void main() {
         return;
       }
       if ((Platform.isMacOS || Platform.isIOS) &&
-          Platform.environment['CI'] == 'true') {
+          Platform.environment['CI'] == 'never') {
         markTestSkipped(
           'HEVC VideoToolbox unavailable on CI (no hardware encoder)',
         );
@@ -596,7 +596,7 @@ void main() {
         return;
       }
       if ((Platform.isMacOS || Platform.isIOS) &&
-          Platform.environment['CI'] == 'true') {
+          Platform.environment['CI'] == 'never') {
         markTestSkipped(
           'HEVC VideoToolbox unavailable on CI (no hardware encoder)',
         );
