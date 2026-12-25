@@ -17,7 +17,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:integration_test/integration_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
+import 'display_p3_heic.dart';
 import 'test_utils.dart';
 
 /// Photos keep their colours: a Display P3 photo (what most phones take)
@@ -42,10 +44,7 @@ void main() {
   setUpAll(() async {
     initDatabase();
     await DB.instance.createTablesIfNotExist();
-    await preloadFixtures();
   });
-
-  tearDownAll(cleanupFixtures);
 
   tearDown(() async {
     final id = projectId;
@@ -130,12 +129,9 @@ void main() {
     expectNear(meanSrgb(frame), inSrgb, 2);
   });
 
-  testWidgets('a HEIC photo keeps its colours', (tester) async {
-    await launchApp(tester);
-    final photo = await FormatDecodeUtils.loadCvCompatibleBytes(
-      await getFixturePathAsync('sample-heic.HEIC'),
-    );
-    expect(photo, isNotNull);
+  /// The frame of a HEIC photo that fills it, with the size of the photo.
+  Future<(Uint8List, (int, int))> heicFrame(String path) async {
+    final photo = await FormatDecodeUtils.loadCvCompatibleBytes(path);
     final size = img.PngDecoder().startDecode(photo!)!;
     final frame = await StabUtils.generateStabilizedImageBytesCVAsync(
       photo,
@@ -147,15 +143,45 @@ void main() {
       size.height,
     );
     expect(readFrameColour(frame!), frameSpace);
-    // What ColorSync gives for the green plants in sRGB. In Display P3 they
-    // are (170, 182, 102).
-    expect((size.width, size.height), (4032, 3024));
-    expectNear(meanSrgb(frame, 3 / 12, 2 / 12, 4 / 12, 3 / 12), [
-      167,
-      183,
-      86,
-    ], 3);
+    return (frame, (size.width, size.height));
+  }
+
+  testWidgets('a HEIC photo keeps its colours', (tester) async {
+    await launchApp(tester);
+    final folder = await (await getTemporaryDirectory()).createTemp('heic');
+    try {
+      final file = File(p.join(folder.path, 'photo.heic'));
+      await file.writeAsBytes(displayP3Heic);
+      final (frame, size) = await heicFrame(file.path);
+      expect(size, (480, 640));
+      // The patches in sRGB, by LittleCMS and ColorSync. Without the profile
+      // each is 13 to 20 off in one channel.
+      expectNear(meanSrgb(frame, 0.1, 0.1, 0.4, 0.4), [216, 81, 62], 3);
+      expectNear(meanSrgb(frame, 0.6, 0.1, 0.9, 0.4), [100, 182, 102], 3);
+      expectNear(meanSrgb(frame, 0.1, 0.6, 0.4, 0.9), [67, 121, 206], 3);
+      expectNear(meanSrgb(frame, 0.6, 0.6, 0.9, 0.9), [216, 179, 71], 3);
+    } finally {
+      await deleteQuietly(folder);
+    }
   });
+
+  // A photo of an iPhone 12 Pro. The app on a phone does not have the file.
+  if (!Platform.isAndroid && !Platform.isIOS) {
+    testWidgets('a HEIC photo from an iPhone keeps its colours', (
+      tester,
+    ) async {
+      await launchApp(tester);
+      final (frame, size) = await heicFrame(getFixturePath('sample-heic.HEIC'));
+      expect(size, (4032, 3024));
+      // What ColorSync gives for the green plants in sRGB. In Display P3 they
+      // are (170, 182, 102).
+      expectNear(meanSrgb(frame, 3 / 12, 2 / 12, 4 / 12, 3 / 12), [
+        167,
+        183,
+        86,
+      ], 3);
+    });
+  }
 
   /// Two Display P3 photos and an sRGB one of the same colour, with frames as
   /// versions up to 2.8.0 left them: the numbers of the photo, no profile.
