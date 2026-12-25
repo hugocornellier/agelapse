@@ -1,0 +1,99 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:agelapse/services/cancellation_token.dart';
+import 'package:agelapse/services/video_frame_check.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const channel = MethodChannel('com.agelapse/video_frame_check');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final video = File('/tmp/video.mp4');
+
+  late List<MethodCall> calls;
+  setUp(() => calls = []);
+  tearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+  /// Answers each countFrames call with the next of [replies].
+  void answer(List<Map<String, Object?>> replies) {
+    var next = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return call.method == 'countFrames' ? replies[next++] : null;
+    });
+  }
+
+  Map<String, Object?> decoded(int frames, [int errorCode = 0]) => {
+    'frames': frames,
+    'errorCode': errorCode,
+    'error': errorCode == 0 ? '' : 'Cannot Decode',
+  };
+
+  Future<String?> check(int frames) =>
+      VideoFrameCheck.problemWith(video, frames, CancellationToken());
+
+  test('every frame decoded', () async {
+    answer([decoded(30)]);
+    expect(await check(30), isNull);
+    expect((calls.single.arguments as Map)['path'], video.path);
+  });
+
+  test('more frames than required are fine', () async {
+    answer([decoded(31)]);
+    expect(await check(30), isNull);
+  });
+
+  test('missing frames and decode errors are a problem', () async {
+    answer([decoded(29), decoded(29)]);
+    expect(await check(30), contains('29 of 30'));
+    answer([decoded(0, -11821), decoded(0, -11821)]);
+    expect(await check(100), contains('0 of 100'));
+    answer([decoded(30, -11829), decoded(30, -11829)]);
+    expect(await check(30), contains('-11829'));
+  });
+
+  test('a problem that does not come back is not one', () async {
+    answer([decoded(12, -11821), decoded(30)]);
+    expect(await check(30), isNull);
+    expect(calls, hasLength(2));
+  });
+
+  test('an error that does not blame the file says nothing', () async {
+    // Operation interrupted: the app went to the background.
+    answer([decoded(12, -11847)]);
+    expect(await check(30), isNull);
+    expect(calls, hasLength(1));
+  });
+
+  test('no plugin and a failing plugin say nothing', () async {
+    expect(await check(30), isNull);
+    messenger.setMockMethodCallHandler(
+      channel,
+      (_) async => throw PlatformException(code: 'X'),
+    );
+    expect(await check(30), isNull);
+  });
+
+  test('a cancel stops the decoder', () async {
+    final token = CancellationToken();
+    final reply = Completer<Map<String, Object?>>();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (call.method == 'countFrames') return reply.future;
+      reply.complete(decoded(3));
+      return null;
+    });
+    final result = VideoFrameCheck.problemWith(video, 30, token);
+    await Future<void>.delayed(Duration.zero);
+    token.cancel();
+    expect(await result, isNull);
+    expect(calls.map((c) => c.method), ['countFrames', 'cancel']);
+    expect(
+      (calls[0].arguments as Map)['id'],
+      (calls[1].arguments as Map)['id'],
+    );
+  });
+}

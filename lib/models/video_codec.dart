@@ -133,23 +133,48 @@ enum VideoCodec {
   /// Whether movflags +faststart should be applied.
   bool get usesMovFlags => this == h264 || this == hevc;
 
-  /// FFmpeg encoder string for macOS/iOS (VideoToolbox hardware acceleration).
-  String get encoderApple {
+  /// FFmpeg encoder strings for macOS/iOS, in the order to try them.
+  ///
+  /// VideoToolbox can lose or damage frames while FFmpeg still exits with 0,
+  /// mostly when other programs use the hardware encoder at the same time, so
+  /// H.264 and HEVC have further tries (see [VideoUtils.encodeWithFallback]).
+  ///
+  /// FFmpeg opens two VideoToolbox sessions for one video: the first only for
+  /// the parameter sets in the file header, the second for the frames. With
+  /// `-allow_sw 1` each may get the hardware or the software encoder, and a
+  /// header from one with frames from the other cannot be decoded at all. The
+  /// first two tries therefore name the encoder: hardware only (also what a
+  /// Mac without one fails at immediately), then software only. The last one
+  /// is for a Mac that can do neither.
+  ///
+  /// iOS ignores these flags, so there every try is the same command. A new
+  /// session is what recovers from a VideoToolbox failure.
+  List<String> get encodersApple {
     switch (this) {
       case VideoCodec.h264:
-        return 'h264_videotoolbox -allow_sw 1';
+        return _videoToolboxTries('h264_videotoolbox');
       case VideoCodec.hevc:
-        return 'hevc_videotoolbox -allow_sw 1';
+        return _videoToolboxTries('hevc_videotoolbox');
       case VideoCodec.prores422:
-        return 'prores_ks -profile:v standard';
+        return const ['prores_ks -profile:v standard'];
       case VideoCodec.prores422hq:
-        return 'prores_ks -profile:v hq';
+        return const ['prores_ks -profile:v hq'];
       case VideoCodec.prores4444:
-        return 'prores_ks -profile:v 4444 -vendor apl0 -alpha_bits 16';
+        return const ['prores_ks -profile:v 4444 -vendor apl0 -alpha_bits 16'];
       case VideoCodec.vp9:
         throw StateError('VP9 is not available on Apple platforms');
     }
   }
+
+  static List<String> _videoToolboxTries(String encoder) => [
+    '$encoder -allow_sw 0',
+    '$encoder -require_sw 1',
+    '$encoder -allow_sw 1',
+  ];
+
+  /// Whether [encoder] (an FFmpeg encoder string) encodes with VideoToolbox.
+  static bool isVideoToolbox(String encoder) =>
+      encoder.split(' ').first.endsWith('_videotoolbox');
 
   /// FFmpeg encoder string for Windows/Linux (software encoding).
   ///
@@ -190,11 +215,11 @@ enum VideoCodec {
     }
   }
 
-  /// Resolves the correct encoder string for the current platform.
-  String get encoder {
-    if (isApple) return encoderApple;
-    if (Platform.isAndroid) return encoderAndroid;
-    return encoderDesktop;
+  /// Encoder strings for the current platform, in the order to try them.
+  List<String> get encoders {
+    if (isApple) return encodersApple;
+    if (Platform.isAndroid) return [encoderAndroid];
+    return [encoderDesktop];
   }
 
   /// Codec tag for container metadata (e.g., -tag:v avc1).

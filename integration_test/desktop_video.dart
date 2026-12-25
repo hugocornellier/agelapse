@@ -16,6 +16,7 @@ import 'video_playback_test.dart' as video_playback_tests;
 import 'settings_pipeline_test.dart' as settings_pipeline_tests;
 import 'ffmpeg_binary_test.dart' as ffmpeg_binary_tests;
 import 'e2e_pipeline_test.dart' as e2e_pipeline_tests;
+import 'video_encoder_failure_test.dart' as video_encoder_failure_tests;
 import 'video_frame_timing_test.dart' as video_frame_timing_tests;
 import 'crash_loop_guard_test.dart' as crash_loop_guard_tests;
 import 'frame_colour_test.dart' as frame_colour_tests;
@@ -31,6 +32,7 @@ void main() {
   video_playback_tests.main();
   settings_pipeline_tests.main();
   e2e_pipeline_tests.main();
+  video_encoder_failure_tests.main();
   video_frame_timing_tests.main();
   crash_loop_guard_tests.main();
   frame_colour_tests.main();
