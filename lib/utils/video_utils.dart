@@ -792,6 +792,12 @@ class VideoUtils {
     _lastProgressUpdate = DateTime.fromMillisecondsSinceEpoch(0);
   }
 
+  /// Turns Display P3 frames into the colours of the video. sRGB frames in the
+  /// same project pass through unchanged: FFmpeg reads the colour space of each
+  /// frame from its `cICP` chunk.
+  static const String _fromDisplayP3 =
+      'scale=out_primaries=bt709:out_transfer=$_videoTransfer';
+
   /// Input options for the frames, before their `-i`.
   ///
   /// The input `-r` stamps each photo at an exact multiple of 1/[fps]. Without
@@ -825,18 +831,15 @@ class VideoUtils {
   /// delete the old ones. One that has not is only fitted to it as a safeguard,
   /// and not by every FFmpeg: 7.1 and 8.0 can lose photos then.
   ///
-  /// It also turns Display P3 frames into the colours of the video. sRGB frames
-  /// in the same project keep theirs: FFmpeg reads the colour space of each
-  /// frame from its `cICP` chunk. That is a scaler of its own, which has nothing
-  /// to do for an sRGB frame. One scaler for all of it would make its Display P3
-  /// table again, about a second of work, whenever the frame format changes.
+  /// [_fromDisplayP3] is a scaler of its own, which has nothing to do for an
+  /// sRGB frame. One scaler for all of it would make its Display P3 table again,
+  /// about a second of work, whenever the frame format changes.
   @visibleForTesting
   static String oneFrameFormat(VideoFrames frames, int width, int height) {
     final format = 'format=${frames.pixelFormat}';
     final alike = 'scale=$width:$height,$format';
     if (!frames.hasDisplayP3) return alike;
-    return '$alike,'
-        'scale=out_primaries=bt709:out_transfer=$_videoTransfer,$format';
+    return '$alike,$_fromDisplayP3,$format';
   }
 
   /// Frames keep the sRGB curve of the photos all the way into the video.
