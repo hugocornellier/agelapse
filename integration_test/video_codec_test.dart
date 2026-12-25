@@ -276,10 +276,11 @@ void main() {
         reason: '$testName should use ${codec.containerExtension} extension',
       );
 
-      // Players go by the tag: Apple's refuse HEVC tagged hev1.
+      // Players go by the tag: Apple's refuse HEVC tagged hev1. Windows makes
+      // H.264 when HEVC is chosen.
       final expectedTag = switch (codec) {
         VideoCodec.h264 => 'avc1',
-        VideoCodec.hevc => 'hvc1',
+        VideoCodec.hevc => Platform.isWindows ? 'avc1' : 'hvc1',
         VideoCodec.prores422 => 'apcn',
         VideoCodec.prores422hq => 'apch',
         VideoCodec.prores4444 => 'ap4h',
