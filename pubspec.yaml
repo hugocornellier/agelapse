@@ -14,8 +14,11 @@ environment:
 dependencies:
   animated_bottom_navigation_bar: ^1.4.2
   archive: ^4.8.0
-  camera: ^0.12.2
-  camera_desktop: ^3.0.1
+  # camera 0.12.2 shows the front camera upside down in landscape on iOS 17 and
+  # later. Return to a caret range once
+  # https://github.com/flutter/packages/pull/13858 is released.
+  camera: 0.12.1
+  camera_desktop: ^3.1.0
   chewie: ^1.18.1
   desktop_drop:
     git:
