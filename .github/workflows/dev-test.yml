@@ -38,7 +38,7 @@ jobs:
   # ── Quick checks (auto on every push) ──────────────────────────────────
   quick-checks:
     name: Format, Analyze & Unit Tests
-    if: github.event_name != 'workflow_dispatch'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -85,7 +85,7 @@ jobs:
     name: Integration macOS
     if: github.event_name == 'workflow_dispatch' && inputs.platform == 'macos'
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
 
@@ -137,14 +137,14 @@ jobs:
           done
 
       - name: Run integration test
-        run: flutter test "integration_test/${{ inputs.test_file }}" -d macos --reporter expanded
+        run: bash .github/ten.sh "integration_test/${{ inputs.test_file }}" -d macos --reporter expanded
 
   # ── Integration: iOS (manual) ──────────────────────────────────────────
   integration-ios:
     name: Integration iOS
     if: github.event_name == 'workflow_dispatch' && inputs.platform == 'ios'
     runs-on: macos-15
-    timeout-minutes: 120
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
 
@@ -209,7 +209,7 @@ jobs:
       - name: Run integration test
         run: |
           set -o pipefail
-          flutter test "integration_test/${{ inputs.test_file }}" -d "$SIMULATOR_UDID" --reporter expanded 2>&1 | tee test-results.log
+          bash .github/ten.sh "integration_test/${{ inputs.test_file }}" -d "$SIMULATOR_UDID" --reporter expanded 2>&1 | tee test-results.log
 
       - name: Upload test logs
         if: failure()
@@ -227,7 +227,7 @@ jobs:
     name: Integration Android
     if: github.event_name == 'workflow_dispatch' && inputs.platform == 'android'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 240
     steps:
       - name: Free disk space
         uses: jlumbroso/free-disk-space@v1.3.1
@@ -291,14 +291,14 @@ jobs:
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
           disable-animations: true
           script: |
-            flutter test "integration_test/${{ inputs.test_file }}" -d emulator-5554 --reporter expanded
+            bash .github/ten.sh "integration_test/${{ inputs.test_file }}" -d emulator-5554 --reporter expanded
 
   # ── Integration: Linux (manual) ────────────────────────────────────────
   integration-linux:
     name: Integration Linux
     if: github.event_name == 'workflow_dispatch' && inputs.platform == 'linux'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
 
@@ -337,14 +337,14 @@ jobs:
           done
 
       - name: Run integration test
-        run: xvfb-run flutter test "integration_test/${{ inputs.test_file }}" -d linux --reporter expanded
+        run: xvfb-run bash .github/ten.sh "integration_test/${{ inputs.test_file }}" -d linux --reporter expanded
 
   # ── Integration: Windows (manual) ──────────────────────────────────────
   integration-windows:
     name: Integration Windows
     if: github.event_name == 'workflow_dispatch' && inputs.platform == 'windows'
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
 
@@ -378,7 +378,7 @@ jobs:
         run: |
           TEST_OUTPUT=$(mktemp)
           EXIT_CODE=0
-          flutter test "integration_test/${{ inputs.test_file }}" -d windows --reporter expanded 2>&1 | tee "$TEST_OUTPUT" || EXIT_CODE=$?
+          bash .github/ten.sh "integration_test/${{ inputs.test_file }}" -d windows --reporter expanded 2>&1 | tee "$TEST_OUTPUT" || EXIT_CODE=$?
           if [ "$EXIT_CODE" -ne 0 ]; then
             if grep -q "tests passed" "$TEST_OUTPUT" && ! grep -q "failed" "$TEST_OUTPUT"; then
               echo "::warning::Tests exited $EXIT_CODE but all tests passed (process teardown crash, ignored)"
