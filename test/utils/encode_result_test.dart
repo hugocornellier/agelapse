@@ -256,8 +256,14 @@ void main() {
   group('not the encoder', () {
     test('a full disk', () {
       final encode = read(
-        '[out#0/mp4 @ 0x600] Error writing trailer: No space left on device\n'
-        'frame=   20 fps=0.0 q=-0.0 Lsize=      14KiB time=00:00:09.90\n',
+        '[vost#0:0/h264_videotoolbox @ 0x7588c58000] Error submitting a packet '
+        'to the muxer: No space left on device\n'
+        '[out#0/mp4 @ 0x7588c3c0c0] Error muxing a packet\n'
+        '[out#0/mp4 @ 0x7588c3c0c0] Error writing trailer: No space left on '
+        'device\n'
+        'frame=    1 fps=0.0 q=-0.0 Lsize=     768KiB time=00:00:00.00 '
+        'bitrate=N/A dup=36 drop=0 speed=   0x elapsed=0:00:00.63\n'
+        'Conversion failed!\n',
         photos: 10,
         fps: 1,
         exitCode: 228,
@@ -267,8 +273,11 @@ void main() {
 
     test('a missing photo', () async {
       final encode = read(
-        "[concat @ 0x600] Impossible to open '/tmp/2.png'\n"
-        'frame=   20 fps=0.0 q=-0.0 Lsize=      14KiB time=00:00:09.90\n',
+        "[in#0/concat @ 0x75ab018000] Impossible to open 'small/p/5.png'\n"
+        '[in#0/concat @ 0x75aac10000] Error during demuxing: No such file or '
+        'directory\n'
+        'frame=   40 fps=0.0 q=-0.0 Lsize=   24952KiB time=00:00:03.90 '
+        'bitrate=52411.3kbits/s dup=36 drop=0 speed=6.48x elapsed=0:00:00.60\n',
         photos: 10,
         fps: 1,
       );
