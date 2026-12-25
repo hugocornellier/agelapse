@@ -133,6 +133,10 @@ void main() {
 
     final frames = p.join(await DirUtils.getStabilizedDirPath(id), orientation);
     await Directory(frames).create(recursive: true);
+    // Left behind by a photo that is gone. The video must not take its size.
+    await File(
+      p.join(frames, '1600000000000.png'),
+    ).writeAsBytes(img.encodePng(img.Image(width: 640, height: 480)));
     for (final (i, kind) in c.photos.indexed) {
       final ts = '${1700000000000 + i * 86400000}';
       final png = encodeFrame(photoColours[i], kind);
@@ -158,19 +162,26 @@ void main() {
     return id;
   }
 
-  /// The number of frames, from the time-to-sample table of the only track.
-  int frameCount(Uint8List mp4) {
+  /// The number of frames and their size, from the tables of the only track.
+  ({int count, int width, int height}) readVideo(Uint8List mp4) {
     final data = ByteData.sublistView(mp4);
-    for (var at = mp4.length - 16; at >= 4; at--) {
-      if (String.fromCharCodes(mp4, at, at + 4) != 'stts') continue;
-      final entries = data.getUint32(at + 8);
-      var count = 0;
-      for (var i = 0; i < entries; i++) {
-        count += data.getUint32(at + 12 + i * 8);
+    int find(String box) {
+      for (var at = mp4.length - 32; at >= 4; at--) {
+        if (String.fromCharCodes(mp4, at, at + 4) == box) return at;
       }
-      return count;
+      throw StateError('no $box in the MP4');
     }
-    throw StateError('no frames in the MP4');
+
+    final times = find('stts'), picture = find('avc1');
+    var count = 0;
+    for (var i = 0; i < data.getUint32(times + 8); i++) {
+      count += data.getUint32(times + 12 + i * 8);
+    }
+    return (
+      count: count,
+      width: data.getUint16(picture + 28),
+      height: data.getUint16(picture + 30),
+    );
   }
 
   Future<void> expectPictures(File video, _Case c, double markOpacity) async {
@@ -254,10 +265,11 @@ void main() {
           codec: VideoCodec.h264,
         ),
       );
-      expect(
-        frameCount(await video.readAsBytes()),
-        c.photos.length * c.framesPerPhoto,
-      );
+      expect(readVideo(await video.readAsBytes()), (
+        count: c.photos.length * c.framesPerPhoto,
+        width: width,
+        height: height,
+      ));
       if (Platform.isLinux) {
         final opacity = await SettingsUtil.loadWatermarkOpacity();
         await expectPictures(video, c, double.parse(opacity));

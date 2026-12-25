@@ -1625,6 +1625,7 @@ class VideoUtils {
         return CompileOutcome.failed;
       }
 
+      await _deleteOrphanedFrames(dir.path, projectId, projectOrientation);
       final VideoFrames frames = await FrameColourService.instance
           .prepareForVideo(dir.path, isCancelled: () => job.isCancelled);
       if (job.isCancelled) return CompileOutcome.cancelled;
@@ -2664,11 +2665,64 @@ class VideoUtils {
     return timestamps;
   }
 
+  /// The frames in [framesDir], apart by whether their photo is still in the
+  /// project.
+  static Future<({List<String> valid, List<String> orphaned})> _framesByPhoto(
+    String framesDir,
+    int projectId,
+    String orientation,
+  ) async {
+    final validTimestamps = await _getValidTimestampsFromDB(
+      projectId,
+      orientation,
+    );
+    final List<String> valid = [];
+    final List<String> orphaned = [];
+    await for (final entry in Directory(framesDir).list()) {
+      if (entry is! File || !entry.path.toLowerCase().endsWith('.png')) {
+        continue;
+      }
+      final timestamp = int.tryParse(path.basenameWithoutExtension(entry.path));
+      (validTimestamps.contains(timestamp) ? valid : orphaned).add(entry.path);
+    }
+    return (valid: valid, orphaned: orphaned);
+  }
+
+  /// Deletes the frames that outlived their photo. This goes first: the size
+  /// and the format of the video are read from the frames in [framesDir].
+  static Future<void> _deleteOrphanedFrames(
+    String framesDir,
+    int projectId,
+    String orientation,
+  ) async {
+    final frames = await _framesByPhoto(framesDir, projectId, orientation);
+    final orphaned = frames.orphaned;
+    if (orphaned.isEmpty) return;
+    LogService.instance.log(
+      "[VIDEO] Cleaning up ${orphaned.length} orphaned files",
+    );
+    // Batched to avoid overwhelming the filesystem.
+    const int batchSize = 20;
+    for (int i = 0; i < orphaned.length; i += batchSize) {
+      await Future.wait(
+        orphaned.skip(i).take(batchSize).map((filePath) async {
+          try {
+            await File(filePath).delete();
+          } catch (e) {
+            LogService.instance.log(
+              "[VIDEO] Failed to delete orphaned file: $e",
+            );
+          }
+        }),
+      );
+    }
+  }
+
   static Future<String> _buildConcatListFromDir(
     String framesDir,
     int fps, {
-    int? projectId,
-    String? orientation,
+    required int projectId,
+    required String orientation,
   }) async {
     if (fps <= 0) {
       throw ArgumentError('fps must be positive, got $fps');
@@ -2683,61 +2737,11 @@ class VideoUtils {
       );
       throw FileSystemException('image directory not found', framesDir);
     }
-    var files = await dir
-        .list()
-        .where((e) => e is File && e.path.toLowerCase().endsWith('.png'))
-        .map((e) => e.path)
-        .toList();
-
-    // Validate files against database and clean up orphans
-    if (projectId != null && orientation != null) {
-      final validTimestamps = await _getValidTimestampsFromDB(
-        projectId,
-        orientation,
-      );
-      final int originalFileCount = files.length;
-      final List<String> validFiles = [];
-      final List<String> orphanedFiles = [];
-
-      for (final filePath in files) {
-        final filename = path.basenameWithoutExtension(filePath);
-        final timestamp = int.tryParse(filename);
-        if (timestamp != null && validTimestamps.contains(timestamp)) {
-          validFiles.add(filePath);
-        } else {
-          orphanedFiles.add(filePath);
-        }
-      }
-
-      // Delete orphaned files in parallel (batched to avoid overwhelming filesystem)
-      if (orphanedFiles.isNotEmpty) {
-        LogService.instance.log(
-          "[VIDEO] Cleaning up ${orphanedFiles.length} orphaned files in parallel",
-        );
-        const int batchSize = 20;
-        for (int i = 0; i < orphanedFiles.length; i += batchSize) {
-          final batch = orphanedFiles.skip(i).take(batchSize);
-          await Future.wait(
-            batch.map((filePath) async {
-              try {
-                await File(filePath).delete();
-              } catch (e) {
-                LogService.instance.log(
-                  "[VIDEO] Failed to delete orphaned file: $e",
-                );
-              }
-            }),
-          );
-        }
-      }
-
-      final int orphansRemoved = originalFileCount - validFiles.length;
-      files = validFiles;
-      LogService.instance.log(
-        "[VIDEO] After DB validation: ${files.length} valid files (removed $orphansRemoved orphans)",
-      );
-    }
-
+    final files = (await _framesByPhoto(
+      framesDir,
+      projectId,
+      orientation,
+    )).valid;
     files.sort(GalleryUtils.compareByNumericBasename);
     LogService.instance.log(
       "[VIDEO] Found ${files.length} PNG files for concat list",
