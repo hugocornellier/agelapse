@@ -550,33 +550,135 @@ ColourProfile _heifProfile(Uint8List b) {
     }
   }
 
-  var isP3 = false;
+  /// What the properties of the image say about its colours, in the order in
+  /// which items refer to them. Null for a property that says nothing.
+  final properties = <_HeifColour?>[];
+  final associations = <Uint8List>[];
+  Uint8List? primary, references;
   for (final (type, start, end) in boxes(0, b.length)) {
     if (type != 'meta') continue;
     for (final (type, start, end) in boxes(start + 4, end)) {
       if (type != 'iprp') continue;
       for (final (type, start, end) in boxes(start, end)) {
+      if (type == 'pitm') primary = _slice(b, start, end);
+      if (type == 'iref') references = _slice(b, start, end);
         if (type != 'ipco') continue;
         for (final (type, start, end) in boxes(start, end)) {
-          if (type != 'colr') continue;
-          final box = _slice(b, start, end);
-          if (box.length < 11) continue;
-          switch (_ascii(box, 0, 4)) {
-            case 'prof' || 'rICC':
-              // Skips the grey profile of a depth map.
-              final profile = ColourProfile.fromIcc(
-                Uint8List.sublistView(box, 4),
-              );
-              if (profile != null) return profile;
-            case 'nclx':
-              isP3 |= box[5] == 12 && box[7] == 13;
-          }
+        if (type == 'ipma') associations.add(_slice(b, start, end));
+          properties.add(
+            type == 'colr' ? _heifColour(_slice(b, start, end)) : null,
+          );
         }
       }
     }
     break;
   }
-  return isP3 ? ColourProfile.displayP3 : ColourProfile.srgb;
+
+  // Other items can have other colours: a thumbnail, a depth map, a gain map.
+  ColourProfile? ofPrimary;
+  try {
+    ofPrimary = _heifPrimaryProfile(
+      properties,
+      associations,
+      primary,
+      references,
+    );
+  } on RangeError {
+    // A box that is shorter than what it says it holds.
+  }
+  return ofPrimary ?? _pickHeifColour(properties) ?? ColourProfile.srgb;
+}
+
+typedef _HeifColour = ({ColourProfile profile, bool isIcc});
+
+/// What a `colr` property says. Null if that is nothing the app knows, such as
+/// the grey profile of a depth map.
+_HeifColour? _heifColour(Uint8List box) {
+  if (box.length < 11) return null;
+  switch (_ascii(box, 0, 4)) {
+    case 'prof' || 'rICC':
+      final profile = ColourProfile.fromIcc(Uint8List.sublistView(box, 4));
+      return profile == null ? null : (profile: profile, isIcc: true);
+    case 'nclx':
+      final isP3 = box[5] == 12 && box[7] == 13;
+      return (
+        profile: isP3 ? ColourProfile.displayP3 : ColourProfile.srgb,
+        isIcc: false,
+      );
+  }
+  return null;
+}
+
+/// An ICC profile counts before colour numbers.
+ColourProfile? _pickHeifColour(Iterable<_HeifColour?> colours) {
+  ColourProfile? numbers;
+  for (final colour in colours.nonNulls) {
+    if (colour.isIcc) return colour.profile;
+    if (numbers == null || numbers.isSrgb) numbers = colour.profile;
+  }
+  return numbers;
+}
+
+/// The colours of the primary item, or null if nothing says them. The colours
+/// of an image made of tiles can be on the image or only on the tiles.
+///
+/// Throws a [RangeError] when a box is cut off.
+ColourProfile? _heifPrimaryProfile(
+  List<_HeifColour?> properties,
+  List<Uint8List> associations,
+  Uint8List? primary,
+  Uint8List? references,
+) {
+  if (primary == null) return null;
+  final propertiesOf = <int, List<int>>{};
+  for (final box in associations) {
+    final data = ByteData.sublistView(box);
+    final isLongId = box[0] > 0, isLongIndex = box[3] & 1 == 1;
+    var at = 8;
+    for (var left = data.getUint32(4); left > 0; left--) {
+      final item = isLongId ? data.getUint32(at) : data.getUint16(at);
+      at += isLongId ? 4 : 2;
+      final indexes = propertiesOf[item] ??= [];
+      for (var count = box[at++]; count > 0; count--) {
+        // The highest bit is a flag. Zero is no property.
+        indexes.add(isLongIndex ? data.getUint16(at) & 0x7FFF : box[at] & 0x7F);
+        at += isLongIndex ? 2 : 1;
+      }
+    }
+  }
+
+  /// The first image that [item] is made of.
+  int? firstPart(int item) {
+    if (references == null) return null;
+    final data = ByteData.sublistView(references);
+    final isLongId = references[0] > 0;
+    int id(int at) => isLongId ? data.getUint32(at) : data.getUint16(at);
+    for (var at = 4; at < references.length;) {
+      final size = data.getUint32(at);
+      if (size < 8) return null;
+      final parts = at + 8 + (isLongId ? 4 : 2);
+      if (_ascii(references, at + 4, 4) == 'dimg' &&
+          id(at + 8) == item &&
+          data.getUint16(parts) > 0) {
+        return id(parts + 2);
+      }
+      at += size;
+    }
+    return null;
+  }
+
+  final data = ByteData.sublistView(primary);
+  int? item = primary[0] > 0 ? data.getUint32(4) : data.getUint16(4);
+  // An image made of images made of tiles, at most.
+  for (var depth = 0; depth < 4 && item != null; depth++) {
+    final colour = _pickHeifColour([
+      for (final index in propertiesOf[item] ?? const <int>[])
+        if (index > 0 && index <= properties.length) properties[index - 1],
+    ]);
+    if (colour != null) return colour;
+    item = firstPart(item);
+  }
+  return null;
 }
 
 // ---------------------------------------------------------------------------

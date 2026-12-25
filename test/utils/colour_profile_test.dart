@@ -107,6 +107,210 @@ void main() {
     });
 
     test('puts the parts of a profile in a JPEG in order', () {
+    group('of a HEIF image are those of the primary item:', () {
+      List<int> u16(int v) => [v >> 8, v & 255];
+      List<int> u32(int v) => [...u16(v >> 16), ...u16(v & 0xFFFF)];
+      List<int> box(String type, List<int> body) => [
+        ...u32(body.length + 8),
+        ...type.codeUnits,
+        ...body,
+      ];
+      List<int> numbers(int primaries, int transfer) => box('colr', [
+        ...'nclx'.codeUnits,
+        ...[0, primaries, 0, transfer, 0, 1, 128],
+      ]);
+      final p3 = numbers(12, 13), srgb = numbers(1, 13);
+      final p3Icc = box('colr', [...'prof'.codeUnits, ...displayP3Icc]);
+      final size = box('ispe', Uint8List(12));
+      final other = readColourProfile(
+        _load('$_fixtures/sample_cats/day2.jpg'),
+      ).icc!;
+
+      /// [items] are the numbers of the properties of each item, from 1, and
+      /// [parts] the images that an item is made of.
+      ColourProfile read(
+        List<List<int>> properties,
+        Map<int, List<int>> items, {
+        int? primary = 1,
+        Map<int, List<int>> parts = const {},
+        String partType = 'dimg',
+        bool longIds = false,
+        bool longIndexes = false,
+        int extraItems = 0,
+      }) {
+        List<int> id(int v) => longIds ? u32(v) : u16(v);
+        final version = longIds ? 1 : 0;
+        return readColourProfile(
+          Uint8List.fromList([
+            ...box('ftyp', 'heic0000'.codeUnits),
+            ...box('meta', [
+              ...u32(0),
+              if (primary != null)
+                ...box('pitm', [version, 0, 0, 0, ...id(primary)]),
+              ...box('iref', [
+                ...[version, 0, 0, 0],
+                // The thumbnail of the primary item, which is not a part.
+                ...box('thmb', [...id(9), ...u16(1), ...id(primary ?? 1)]),
+                for (final MapEntry(key: item, value: of) in parts.entries)
+                  ...box(partType, [
+                    ...id(item),
+                    ...u16(of.length),
+                    for (final part in of) ...id(part),
+                  ]),
+              ]),
+              ...box('iprp', [
+                ...box('ipco', [for (final p in properties) ...p]),
+                ...box('ipma', [
+                  ...[version, 0, 0, longIndexes ? 1 : 0],
+                  ...u32(items.length + extraItems),
+                  for (final MapEntry(key: item, value: of)
+                      in items.entries) ...[
+                    ...id(item),
+                    of.length,
+                    // Every property is marked as essential.
+                    for (final index in of)
+                      if (longIndexes) ...u16(index | 0x8000) else index | 0x80,
+                  ],
+                ]),
+              ]),
+            ]),
+            ...box('mdat', Uint8List(16)),
+          ]),
+        );
+      }
+
+      test('another item with other colours does not count', () {
+        for (final longIds in [false, true]) {
+          for (final longIndexes in [false, true]) {
+            ColourProfile of(int primary) => read(
+              [size, srgb, p3],
+              {
+                1: [1, 2],
+                2: [1, 3],
+              },
+              primary: primary,
+              longIds: longIds,
+              longIndexes: longIndexes,
+            );
+            expect(of(1).isSrgb, isTrue);
+            expect(of(2).isDisplayP3, isTrue);
+          }
+        }
+      });
+
+      test('an iPhone photo of tiles, with a thumbnail and a gain map', () {
+        // The tiles, the image made of them, the thumbnail and the gain map,
+        // which has a profile of its own.
+        final properties = [
+          p3Icc,
+          size,
+          box('colr', [...'prof'.codeUnits, ...other]),
+          srgb,
+        ];
+        ColourProfile of(List<int> grid, List<int> tile) => read(
+          properties,
+          {
+            2: tile,
+            3: tile,
+            1: grid,
+            9: [4, 2],
+            12: [3, 2],
+          },
+          parts: {
+            12: [9],
+            1: [2, 3],
+          },
+        );
+        expect(of([1, 2], [1, 2]).isDisplayP3, isTrue);
+        // The colours can be on the image only, or on the tiles only.
+        expect(of([1, 2], [2]).isDisplayP3, isTrue);
+        expect(of([2], [1, 2]).isDisplayP3, isTrue);
+        // When they differ, the image counts.
+        expect(of([4, 2], [1, 2]).isSrgb, isTrue);
+      });
+
+      test('an image made of another image, such as a cropped one', () {
+        ColourProfile of(
+          int first, {
+          String type = 'dimg',
+          bool long = false,
+        }) => read(
+          [size, srgb, p3],
+          {
+            1: [1],
+            2: [1],
+            3: [2],
+            4: [3],
+          },
+          parts: {
+            1: [2],
+            2: [first, 7 - first],
+          },
+          partType: type,
+          longIds: long,
+        );
+        for (final long in [false, true]) {
+          expect(of(3, long: long).isSrgb, isTrue);
+          expect(of(4, long: long).isDisplayP3, isTrue);
+        }
+        // What it only belongs to does not count, so nothing is known.
+        expect(of(3, type: 'auxl').isDisplayP3, isTrue);
+      });
+
+      test('an image made of itself ends', () {
+        expect(
+          read(
+            [size, srgb],
+            {
+              1: [1],
+            },
+            parts: {
+              1: [1],
+            },
+          ).isSrgb,
+          isTrue,
+        );
+      });
+
+      test('a depth map with a profile that is unknown is no answer', () {
+        final grey = box('colr', [...'prof'.codeUnits, ...Uint8List(200)]);
+        expect(
+          read(
+            [grey, p3],
+            {
+              1: [1, 2],
+            },
+          ).isDisplayP3,
+          isTrue,
+        );
+      });
+
+      test('without a link to a property any item counts', () {
+        final properties = [size, p3];
+        // No primary item (an image sequence), no properties for it, only
+        // properties that are not there, and a list that is cut off.
+        expect(read(properties, {}, primary: null).isDisplayP3, isTrue);
+        expect(
+          read(properties, {
+            2: [2],
+          }).isDisplayP3,
+          isTrue,
+        );
+        expect(
+          read(properties, {
+            1: [0, 9],
+          }).isDisplayP3,
+          isTrue,
+        );
+        expect(
+          read(properties, {
+            1: [1],
+          }, extraItems: 5).isDisplayP3,
+          isTrue,
+        );
+      });
+    });
+
       List<int> part(int number, List<int> icc) {
         final length = icc.length + 16;
         return [
