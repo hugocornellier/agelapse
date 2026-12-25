@@ -127,36 +127,35 @@ void main() {
     expect(names(), {'1700.jpg'});
   });
 
-  test('does not write into a file for another reason', () async {
-    isWindows = true;
-    for (final error in [13, 28]) {
-      await expectLater(
-        withFilesInUse(
-          error,
-          times: 1,
-          () => replaceFile(file.path, after, mayOverwrite: true),
+  // 5 is a broken disk elsewhere, 395 is what OneDrive says.
+  for (final (windows, error) in [(false, 5), (true, 1), (true, 395)]) {
+    test('does not wait for another reason ($windows, $error)', () async {
+      isWindows = windows;
+      var asked = 0;
+      Future<bool> replace({required bool mayOverwrite}) => withFilesInUse(
+        error,
+        () => replaceFile(
+          file.path,
+          after,
+          isObsolete: () async => ++asked == 0,
+          mayOverwrite: mayOverwrite,
         ),
+      );
+
+      await expectLater(
+        replace(mayOverwrite: false),
         throwsA(isA<FileSystemException>()),
       );
-    }
-    expect(file.readAsBytesSync(), before);
-    expect(names(), {'1700.jpg'});
-  });
+      expect(asked, 1);
+      expect(file.readAsBytesSync(), before);
+      expect(names(), {'1700.jpg'});
 
-  // There 5 is a broken disk.
-  test('does not write into a file where a rename needs no wait', () async {
-    isWindows = false;
-    await expectLater(
-      withFilesInUse(
-        5,
-        times: 1,
-        () => replaceFile(file.path, after, mayOverwrite: true),
-      ),
-      throwsA(isA<FileSystemException>()),
-    );
-    expect(file.readAsBytesSync(), before);
-    expect(names(), {'1700.jpg'});
-  });
+      expect(await replace(mayOverwrite: true), isTrue);
+      expect(asked, 2);
+      expect(file.readAsBytesSync(), after);
+      expect(names(), {'1700.jpg'});
+    });
+  }
 
   test('asks again whether it is obsolete after waiting', () async {
     isWindows = true;
