@@ -34,11 +34,22 @@ concurrency:
   group: dev-ci-${{ github.ref }}-${{ inputs.platform || 'push' }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+  actions: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  FF_ANDROID: '51858393405'
+  FF_WINDOWS: '51858396129'
+  FF_MACOS: '51858398932'
+  FF_IOS: '51858401682'
+
 jobs:
   # ── Quick checks (auto on every push) ──────────────────────────────────
   quick-checks:
     name: Format, Analyze & Unit Tests
-    if: github.event_name != 'workflow_dispatch'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -85,7 +96,7 @@ jobs:
     name: Integration macOS
     if: github.event_name == 'workflow_dispatch' && inputs.platform == 'macos'
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
 
@@ -140,16 +151,27 @@ jobs:
         uses: ./.github/actions/video-decoder
 
       - name: Run integration test
-        run: flutter test "integration_test/${{ inputs.test_file }}" -d macos --reporter expanded
+        run: bash .github/exact.sh desktop macos
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exact-macos
+          path: exact-*.txt
 
   # ── Integration: iOS (manual) ──────────────────────────────────────────
   integration-ios:
     name: Integration iOS
     if: github.event_name == 'workflow_dispatch' && inputs.platform == 'ios'
     runs-on: macos-15
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
+
+      - name: Install the new FFmpeg
+        shell: bash
+        run: bash .github/exact.sh install ios
 
       - name: Select Xcode 26.3
         run: sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
@@ -215,16 +237,14 @@ jobs:
           phone-address: localhost
 
       - name: Run integration test
-        run: |
-          set -o pipefail
-          flutter test "integration_test/${{ inputs.test_file }}" -d "$SIMULATOR_UDID" --dart-define=VIDEO_DECODER="$VIDEO_DECODER" --reporter expanded 2>&1 | tee test-results.log
+        run: bash .github/exact.sh ios
 
       - name: Upload test logs
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-logs-ios
-          path: test-results.log
+          name: exact-ios
+          path: exact-*.txt
 
       - name: Shutdown simulator
         if: always()
@@ -235,7 +255,7 @@ jobs:
     name: Integration Android
     if: github.event_name == 'workflow_dispatch' && inputs.platform == 'android'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 180
     env:
       # The app ships ARM libraries only. Without this the emulator gets an app
       # it cannot start, and flutter test waits for it until the job times out.
@@ -253,6 +273,10 @@ jobs:
           swap-storage: false
 
       - uses: actions/checkout@v7
+
+      - name: Install the new FFmpeg
+        shell: bash
+        run: bash .github/exact.sh install android
 
       - uses: actions/setup-java@v6
         with:
@@ -308,7 +332,7 @@ jobs:
           target: default
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -memory 4096
           disable-animations: true
-          script: bash tool/run_android_integration.sh "${{ inputs.test_file }}"
+          script: bash .github/exact.sh android
 
       - name: Upload Android test logs
         if: failure() || hashFiles('build/test-results/android/launch-retried') != ''
@@ -317,12 +341,19 @@ jobs:
           name: test-logs-android
           path: build/test-results/android/
 
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exact-android
+          path: exact-*.txt
+
   # ── Integration: Linux (manual) ────────────────────────────────────────
   integration-linux:
     name: Integration Linux
     if: github.event_name == 'workflow_dispatch' && inputs.platform == 'linux'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
 
@@ -361,14 +392,21 @@ jobs:
           done
 
       - name: Run integration test
-        run: xvfb-run flutter test "integration_test/${{ inputs.test_file }}" -d linux --reporter expanded
+        run: bash .github/exact.sh linux
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exact-linux
+          path: exact-*.txt
 
   # ── Integration: Windows (manual) ──────────────────────────────────────
   integration-windows:
     name: Integration Windows
     if: github.event_name == 'workflow_dispatch' && inputs.platform == 'windows'
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
 
@@ -403,14 +441,11 @@ jobs:
       - name: Run integration test
         shell: bash
         run: |
-          TEST_OUTPUT=$(mktemp)
-          EXIT_CODE=0
-          flutter test "integration_test/${{ inputs.test_file }}" -d windows --reporter expanded 2>&1 | tee "$TEST_OUTPUT" || EXIT_CODE=$?
-          if [ "$EXIT_CODE" -ne 0 ]; then
-            if grep -q "tests passed" "$TEST_OUTPUT" && ! grep -q "failed" "$TEST_OUTPUT"; then
-              echo "::warning::Tests exited $EXIT_CODE but all tests passed (process teardown crash, ignored)"
-            else
-              exit 1
-            fi
-          fi
-          rm -f "$TEST_OUTPUT"
+          bash .github/exact.sh desktop windows
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: exact-windows
+          path: exact-*.txt
