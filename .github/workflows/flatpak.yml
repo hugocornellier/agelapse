@@ -1,0 +1,125 @@
+name: Flatpak
+
+# The Flatpak has an FFmpeg of its own, flatpak/ffmpeg.yaml, with only what the
+# app uses. So whenever that or the export code changes, this builds the
+# Flatpak from its manifest, with integration_test/flatpak.dart as its app, and
+# runs it in the sandbox: every codec, background, date stamp and watermark has
+# to give the right video, in the colours of the photos. The Desktop Release
+# workflow checks the finished package.
+on:
+  pull_request:
+    branches: [main]
+    paths: &paths
+      - 'flatpak/**'
+      - 'lib/utils/video_utils.dart'
+      - 'lib/utils/colour_profile.dart'
+      - 'lib/services/ffmpeg_process_manager.dart'
+      - 'lib/models/video_codec.dart'
+      - 'lib/utils/frame_encoder.dart'
+      - 'lib/services/frame_colour_service.dart'
+      - 'integration_test/flatpak.dart'
+      - 'integration_test/export_settings_test.dart'
+      - 'integration_test/frame_colour_test.dart'
+      - '.github/workflows/flatpak.yml'
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: flatpak-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  APP: com.hugocornellier.agelapse
+
+jobs:
+  export:
+    name: Flatpak video export
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Linux dependencies
+        timeout-minutes: 30
+        uses: ./.github/actions/install-linux-deps
+        with:
+          packages: >-
+            ninja-build libgtk-3-dev
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+            libmpv-dev libheif-dev libpng-dev libturbojpeg0-dev
+            flatpak flatpak-builder xvfb
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.4
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Prefetch native artifacts
+        uses: ./.github/actions/prefetch-native-artifacts
+        with:
+          target: linux
+
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
+        with:
+          platform: linux
+          dest: build/linux/x64/debug
+
+      - name: Build the test app
+        run: |
+          for attempt in 1 2 3; do
+            flutter build linux --debug --target integration_test/flatpak.dart && exit 0
+            echo "flutter build linux attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+
+      # The same cache as in the Desktop Release workflow.
+      - name: Cache Flatpak builder
+        uses: actions/cache@v6
+        with:
+          path: flatpak/.flatpak-builder
+          key: flatpak-builder-${{ hashFiles('flatpak/com.hugocornellier.agelapse.yaml', 'flatpak/ffmpeg.yaml') }}
+          restore-keys: flatpak-builder-
+
+      - name: Build and install the Flatpak
+        working-directory: flatpak
+        run: |
+          flatpak remote-add --user --if-not-exists \
+            flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          rm -rf bundle
+          cp -r ../build/linux/x64/debug/bundle bundle
+          # Again when a source could not be downloaded.
+          for attempt in 1 2 3; do
+            flatpak-builder --user --install --install-deps-from=flathub \
+              --force-clean --ccache build-dir "$APP.yaml" && exit 0
+            echo "flatpak-builder attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+
+      - name: Export videos in the sandbox
+        run: |
+          LOG="$RUNNER_TEMP/export.log"
+          # The tests read a photo from the checkout.
+          dbus-run-session -- xvfb-run -a flatpak run \
+            --filesystem="$PWD:ro" --cwd="$PWD" "$APP" >"$LOG" 2>&1 &
+          RUN=$!
+          # The app stays open after its tests.
+          for _ in $(seq 360); do
+            grep -qE 'All tests passed!|Some tests failed' "$LOG" && break
+            kill -0 "$RUN" 2>/dev/null || break
+            sleep 5
+          done
+          flatpak kill "$APP" || true
+          cat "$LOG"
+          grep -q 'All tests passed!' "$LOG"

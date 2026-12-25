@@ -10,6 +10,7 @@ import 'package:agelapse/services/frame_colour_service.dart';
 import 'package:agelapse/utils/colour_profile.dart';
 import 'package:agelapse/utils/dir_utils.dart';
 import 'package:agelapse/utils/format_decode_utils.dart';
+import 'package:agelapse/utils/platform_utils.dart';
 import 'package:agelapse/utils/stabilizer_utils/stabilizer_utils.dart';
 import 'package:agelapse/utils/test_mode.dart' as test_config;
 import 'package:agelapse/utils/video_utils.dart';
@@ -33,9 +34,7 @@ void main() {
   // The same colour in both colour spaces, by LittleCMS.
   const inP3 = [200, 150, 120];
   const inSrgb = [209, 147, 115];
-  final frameSpace = Platform.isLinux
-      ? FrameColour.srgb
-      : FrameColour.displayP3;
+  final frameSpace = frameColourFor(ColourProfile.displayP3);
 
   int? projectId;
 
@@ -241,7 +240,11 @@ void main() {
         final frame = await File(path).readAsBytes();
         expect(
           readFrameColour(frame),
-          i == 1 ? (Platform.isLinux ? isNull : FrameColour.srgb) : frameSpace,
+          i != 1
+              ? frameSpace
+              : frameSpace == FrameColour.srgb
+              ? isNull
+              : FrameColour.srgb,
         );
         if (readFrameColour(frame) != null) {
           expectNear(meanSrgb(frame, 0.6), inSrgb, 1);
@@ -281,10 +284,12 @@ void main() {
         }
       }
 
-      // The bundled FFmpegs cannot decode a video, the ones of Linux can.
+      // The bundled FFmpegs cannot decode a video, the ones of Linux can. In
+      // the Flatpak that is the one of the runtime.
       if (Platform.isLinux) {
+        final decoder = isFlatpak ? '/usr/bin/ffmpeg' : 'ffmpeg';
         for (final second in [0, 0.05, 0.15]) {
-          final raw = await Process.run('ffmpeg', [
+          final raw = await Process.run(decoder, [
             '-v', 'error', '-ss', '$second', '-i', video.path, //
             '-frames:v', '1', //
             '-vf', 'scale=in_color_matrix=bt709:in_range=tv,format=rgb24', //

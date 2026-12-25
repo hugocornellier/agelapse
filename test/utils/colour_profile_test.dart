@@ -207,10 +207,10 @@ void main() {
 
   test('frames are Display P3 only where the export can read it', () {
     final p3 = ColourProfile.displayP3;
-    expect(frameColourFor(p3, isLinux: false), FrameColour.displayP3);
-    expect(frameColourFor(p3, isLinux: true), FrameColour.srgb);
+    expect(frameColourFor(p3, systemFfmpeg: false), FrameColour.displayP3);
+    expect(frameColourFor(p3, systemFfmpeg: true), FrameColour.srgb);
     expect(
-      frameColourFor(ColourProfile.srgb, isLinux: false),
+      frameColourFor(ColourProfile.srgb, systemFfmpeg: false),
       FrameColour.srgb,
     );
   });

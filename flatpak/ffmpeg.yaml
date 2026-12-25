@@ -1,0 +1,82 @@
+# AgeLapse's own FFmpeg, shared by both manifests.
+#
+# The one in the Freedesktop runtime cannot draw text (it is built without
+# HarfBuzz, which drawtext needs), and which H.264 and HEVC encoders it has
+# changes from one runtime to the next. This is the same version with the same
+# parts as the FFmpeg bundled on Windows, plus the setparams filter, which the
+# app uses on Linux. Keep it in step with
+# .github/workflows/build-ffmpeg-windows.yml.
+#
+# x264 and x265 are linked in statically, so nothing here gets in the way of
+# the libraries the runtime plays videos with.
+name: ffmpeg
+no-make-install: true
+config-opts:
+  - --enable-gpl
+  - --enable-zlib
+  - --enable-libx264
+  - --enable-libx265
+  - --enable-libvpx
+  - --enable-libfreetype
+  - --enable-libharfbuzz
+  - --disable-everything
+  - --disable-doc
+  - --disable-ffplay
+  - --disable-ffprobe
+  - --disable-network
+  - --disable-autodetect
+  - --enable-encoder=libx264,libx265,libvpx_vp9
+  - --enable-decoder=png,wrapped_avframe
+  - --enable-muxer=mp4,webm
+  - --enable-demuxer=concat,image2,image_png_pipe
+  - --enable-filter=split,format,scale,crop,gblur,overlay,colorchannelmixer
+  - --enable-filter=color,drawtext,sendcmd,setparams
+  - --enable-protocol=file
+  - --enable-indev=lavfi
+  - --extra-libs=-lstdc++ -lm
+post-install:
+  - install -Dm755 ffmpeg /app/bin/ffmpeg
+sources:
+  - type: archive
+    url: https://www.ffmpeg.org/releases/ffmpeg-9.1.tar.xz
+    mirror-urls:
+      - https://sources.buildroot.net/ffmpeg/ffmpeg-9.1.tar.xz
+    sha256: 1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+
+modules:
+  - name: x264
+    config-opts:
+      - --enable-static
+      - --enable-pic
+      - --disable-cli
+    sources:
+      - type: git
+        url: https://code.videolan.org/videolan/x264.git
+        commit: b35605ace3ddf7c1a5d67a2eb553f034aef41d55
+
+  # One library for 8-bit and 10-bit video, put together the way
+  # build/linux/multilib.sh in its sources does.
+  - name: x265
+    buildsystem: simple
+    build-commands:
+      - >-
+        cmake -S source -B 10bit -G Ninja -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+        -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF
+        -DHIGH_BIT_DEPTH=ON -DEXPORT_C_API=OFF
+      - ninja -C 10bit
+      - >-
+        cmake -S source -B 8bit -G Ninja -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX=/app
+        -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF
+        -DLINKED_10BIT=ON
+      - ninja -C 8bit install
+      - >-
+        printf '%s\n' 'CREATE /app/lib/libx265.a' 'ADDLIB 8bit/libx265.a'
+        'ADDLIB 10bit/libx265.a' 'SAVE' 'END' | ar -M
+    sources:
+      - type: archive
+        url: https://bitbucket.org/multicoreware/x265_git/downloads/x265_4.2.tar.gz
+        mirror-urls:
+          - https://download.videolan.org/pub/videolan/x265/x265_4.2.tar.gz
+        sha256: 40b1ea0453e0309f0eba934e0ddf533f8f6295966679e8894e8f1c1c8d5e1210
