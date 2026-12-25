@@ -4,21 +4,19 @@
 
 list(APPEND FLUTTER_PLUGIN_LIST
   camera_desktop
-  cat_detection
   desktop_drop
-  dog_detection
-  face_detection_tflite
   fast_thumbnail
   file_selector_linux
   flutter_avif_linux
+  cat_detection
+  dog_detection
+  face_detection_tflite
   flutter_timezone
   heic_native
   media_kit_libs_linux
-  media_kit_video
   pose_detection
-  screen_retriever_linux
   url_launcher_linux
-  window_manager
+  media_kit_video
 )
 
 list(APPEND FLUTTER_FFI_PLUGIN_LIST

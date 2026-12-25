@@ -4,25 +4,23 @@
 
 list(APPEND FLUTTER_PLUGIN_LIST
   camera_desktop
-  cat_detection
   desktop_drop
-  dog_detection
   downloadsfolder
-  face_detection_tflite
   fast_thumbnail
   file_selector_windows
   flutter_avif_windows
+  cat_detection
+  dog_detection
+  face_detection_tflite
   flutter_timezone
   heic_native
   media_kit_libs_windows_video
-  media_kit_video
   permission_handler_windows
   pose_detection
-  screen_retriever_windows
-  share_plus
   url_launcher_windows
+  share_plus
   video_player_win
-  window_manager
+  media_kit_video
 )
 
 list(APPEND FLUTTER_FFI_PLUGIN_LIST

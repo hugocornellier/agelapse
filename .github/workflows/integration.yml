@@ -16,7 +16,7 @@ jobs:
   unit-tests:
     name: Unit Tests (${{ matrix.flutter-channel }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -24,10 +24,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Unit tests build window_manager's native library, which needs GTK.
+      - name: Install Linux dependencies
+        timeout-minutes: 30
+        uses: ./.github/actions/install-linux-deps
+        with:
+          packages: libgtk-3-dev
+
       - uses: subosito/flutter-action@v2
         with:
           channel: ${{ matrix.flutter-channel }}
-          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.47.5' || '' }}
+          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.50.4' || '' }}
           cache: ${{ matrix.flutter-channel == 'stable' }}
           pub-cache: false
           cache-key: 'flutter-:os:-:channel:-:version:-:arch:-:hash:'
@@ -84,7 +91,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: ${{ matrix.flutter-channel }}
-          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.47.5' || '' }}
+          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.50.4' || '' }}
           cache: ${{ matrix.flutter-channel == 'stable' }}
           pub-cache: false
           cache-key: 'flutter-:os:-:channel:-:version:-:arch:-:hash:'
@@ -154,7 +161,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: ${{ matrix.flutter-channel }}
-          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.47.5' || '' }}
+          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.50.4' || '' }}
           cache: ${{ matrix.flutter-channel == 'stable' }}
           pub-cache: false
           cache-key: 'flutter-:os:-:channel:-:version:-:arch:-:hash:'
@@ -276,7 +283,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: ${{ matrix.flutter-channel }}
-          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.47.5' || '' }}
+          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.50.4' || '' }}
           cache: ${{ matrix.flutter-channel == 'stable' }}
           pub-cache: false
           cache-key: 'flutter-:os:-:channel:-:version:-:arch:-:hash:'
@@ -356,12 +363,12 @@ jobs:
             ninja-build libgtk-3-dev
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
             libmpv-dev libheif-dev libpng-dev libturbojpeg0-dev
-            xvfb
+            xvfb openbox
 
       - uses: subosito/flutter-action@v2
         with:
           channel: ${{ matrix.flutter-channel }}
-          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.47.5' || '' }}
+          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.50.4' || '' }}
           cache: ${{ matrix.flutter-channel == 'stable' }}
           pub-cache: false
           cache-key: 'flutter-:os:-:channel:-:version:-:arch:-:hash:'
@@ -393,6 +400,14 @@ jobs:
       - name: Run integration tests
         run: xvfb-run flutter test "integration_test/desktop_${{ matrix.group }}.dart" -d linux --reporter expanded
 
+      # A bare xvfb screen cannot maximize windows; that takes a window manager.
+      - name: Run window test with a window manager
+        if: matrix.group == 'fast'
+        env:
+          AGELAPSE_TEST_WM: '1'
+        run: |
+          xvfb-run bash -c 'openbox & sleep 2; flutter test integration_test/window_test.dart -d linux --reporter expanded'
+
   integration-windows:
     name: Integration Windows ${{ matrix.group }} (${{ matrix.flutter-channel }})
     runs-on: windows-latest
@@ -408,7 +423,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: ${{ matrix.flutter-channel }}
-          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.47.5' || '' }}
+          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.50.4' || '' }}
           cache: ${{ matrix.flutter-channel == 'stable' }}
           pub-cache: false
           cache-key: 'flutter-:os:-:channel:-:version:-:arch:-:hash:'

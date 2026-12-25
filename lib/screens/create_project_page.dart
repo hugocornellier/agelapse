@@ -106,7 +106,9 @@ class CreateProjectPageState extends State<CreateProjectPage> {
               left: Platform.isMacOS ? 36 : 0,
               right: Platform.isMacOS ? 0 : 120,
             ),
-            child: const DragToMoveArea(child: SizedBox.expand()),
+            // Not const, or tests and hot reload can fail to compile:
+            // https://github.com/dart-lang/sdk/issues/64487
+            child: DragToMoveArea(child: const SizedBox.expand()),
           ),
           Padding(
             padding: EdgeInsets.only(
