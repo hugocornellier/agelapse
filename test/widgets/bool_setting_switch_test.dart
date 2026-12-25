@@ -1,3 +1,4 @@
+import 'package:cupertino_ui/cupertino_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:agelapse/widgets/bool_setting_switch.dart';
 
@@ -11,18 +12,18 @@ void main() {
     test('BoolSettingSwitch stores required parameters', () {
       final widget = BoolSettingSwitch(
         title: 'Enable Feature',
-        initialValue: true,
+        value: true,
         onChanged: (value) {},
       );
 
       expect(widget.title, 'Enable Feature');
-      expect(widget.initialValue, isTrue);
+      expect(widget.value, isTrue);
     });
 
     test('BoolSettingSwitch accepts optional showInfo', () {
       final widget = BoolSettingSwitch(
         title: 'Test',
-        initialValue: false,
+        value: false,
         onChanged: (value) {},
         showInfo: true,
       );
@@ -33,7 +34,7 @@ void main() {
     test('BoolSettingSwitch accepts optional infoContent', () {
       final widget = BoolSettingSwitch(
         title: 'Test',
-        initialValue: false,
+        value: false,
         onChanged: (value) {},
         infoContent: 'This is info content',
       );
@@ -44,22 +45,12 @@ void main() {
     test('BoolSettingSwitch accepts optional showDivider', () {
       final widget = BoolSettingSwitch(
         title: 'Test',
-        initialValue: false,
+        value: false,
         onChanged: (value) {},
         showDivider: false,
       );
 
       expect(widget.showDivider, isFalse);
-    });
-
-    test('BoolSettingSwitch creates state', () {
-      final widget = BoolSettingSwitch(
-        title: 'Test',
-        initialValue: true,
-        onChanged: (value) {},
-      );
-
-      expect(widget.createState(), isA<BoolSettingSwitchState>());
     });
 
     test('onChanged callback is stored correctly', () {
@@ -68,7 +59,7 @@ void main() {
 
       final widget = BoolSettingSwitch(
         title: 'Test',
-        initialValue: false,
+        value: false,
         onChanged: (value) {
           callbackFired = true;
           receivedValue = value;
@@ -82,11 +73,39 @@ void main() {
     });
   });
 
+  testWidgets('shows what the parent holds, and nothing else', (tester) async {
+    var stored = false;
+    final taps = <bool>[];
+    Future<void> show() => tester.pumpWidget(
+      CupertinoApp(
+        home: Center(
+          child: BoolSettingSwitch(
+            title: 'Test',
+            value: stored,
+            onChanged: taps.add,
+          ),
+        ),
+      ),
+    );
+    bool shown() =>
+        tester.widget<CupertinoSwitch>(find.byType(CupertinoSwitch)).value;
+
+    await show();
+    await tester.tap(find.byType(CupertinoSwitch));
+    await tester.pumpAndSettle();
+    expect(taps, [true]);
+    expect(shown(), isFalse);
+
+    stored = true;
+    await show();
+    expect(shown(), isTrue);
+  });
+
   group('BoolSettingSwitch Edge Cases', () {
     test('handles empty title', () {
       final widget = BoolSettingSwitch(
         title: '',
-        initialValue: false,
+        value: false,
         onChanged: (value) {},
       );
 
@@ -97,7 +116,7 @@ void main() {
       final longTitle = 'A' * 100;
       final widget = BoolSettingSwitch(
         title: longTitle,
-        initialValue: false,
+        value: false,
         onChanged: (value) {},
       );
 
@@ -107,7 +126,7 @@ void main() {
     test('handles empty infoContent', () {
       final widget = BoolSettingSwitch(
         title: 'Test',
-        initialValue: false,
+        value: false,
         onChanged: (value) {},
         infoContent: '',
       );

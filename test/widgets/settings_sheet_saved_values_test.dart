@@ -1,0 +1,309 @@
+import 'dart:io';
+
+import 'package:agelapse/services/database_helper.dart';
+import 'package:agelapse/services/theme_provider.dart';
+import 'package:agelapse/theme/theme.dart';
+import 'package:agelapse/utils/dir_utils.dart';
+import 'package:agelapse/utils/platform_utils.dart';
+import 'package:agelapse/utils/test_mode.dart' as test_config;
+import 'package:agelapse/widgets/setting_list_tile.dart';
+import 'package:agelapse/widgets/settings_sheet.dart';
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoSwitch;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+import 'package:provider/provider.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+/// The settings sheet has to show what is saved: when it opens, right after a
+/// tap, and after the sheet has been rebuilt for any other reason.
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late Database db;
+  late int projectId;
+
+  setUpAll(() async {
+    test_config.isTestMode = true;
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfiNoIsolate;
+    final docs = await DirUtils.getAppDocumentsDirPath();
+    // Never anywhere near the user's real data.
+    expect(p.isWithin(Directory.systemTemp.path, docs), isTrue);
+    await DB.instance.createTablesIfNotExist();
+    db = await DB.instance.database;
+  });
+
+  tearDownAll(() async {
+    final docs = await DirUtils.getAppDocumentsDirPath();
+    if (p.isWithin(Directory.systemTemp.path, docs)) {
+      await db.close();
+      await Directory(docs).delete(recursive: true);
+    }
+  });
+
+  setUp(() async {
+    await db.delete('Setting');
+    projectId = await DB.instance.addProject('Cat', 'cat', 1);
+  });
+
+  tearDown(() => debugIsMobileOverride = null);
+
+  /// Lets real file and database work finish, then draws.
+  Future<void> settle(WidgetTester tester) async {
+    for (var i = 0; i < 10; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+  }
+
+  Future<void> save(WidgetTester tester, String title, String value) =>
+      tester.runAsync(() => DB.instance.setSettingByTitle(title, value));
+
+  Future<void> saveForProject(WidgetTester tester, String title, String v) =>
+      tester.runAsync(
+        () => DB.instance.setSettingByTitle(title, v, '$projectId'),
+      );
+
+  /// What is saved now, or null when the setting has no row in that scope.
+  Future<String?> saved(WidgetTester tester, String title, String scope) async {
+    final rows = await tester.runAsync(
+      () => db.query(
+        'Setting',
+        where: 'title = ? AND projectID = ?',
+        whereArgs: [title, scope],
+      ),
+    );
+    return rows!.isEmpty ? null : rows.single['value'] as String?;
+  }
+
+  /// Opens the sheet inside an app that follows the theme like the real one.
+  /// [phone] builds the phone layout, where every section is on one page.
+  Future<void> openSheet(
+    WidgetTester tester, {
+    bool phone = false,
+    String? section,
+  }) async {
+    if (phone) debugIsMobileOverride = true;
+    tester.view.physicalSize = const Size(1400, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ChangeNotifierProvider(
+        create: (_) => ThemeProvider('dark', const MaterialTheme(TextTheme())),
+        child: Consumer<ThemeProvider>(
+          builder: (context, theme, child) => MaterialApp(
+            theme: theme.lightTheme,
+            darkTheme: theme.darkTheme,
+            themeMode: theme.flutterThemeMode,
+            home: child,
+          ),
+          child: Scaffold(
+            body: SettingsSheet(
+              projectId: projectId,
+              stabCallback: () async {},
+              cancelStabCallback: () async {},
+              refreshSettings: () async {},
+              clearRawAndStabPhotos: () {},
+              recompileVideoCallback: () async {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await settle(tester);
+    if (section != null) {
+      await tester.tap(find.text(section).first);
+      await settle(tester);
+    }
+  }
+
+  Finder rowOf(String title) => find
+      .ancestor(of: find.text(title), matching: find.byType(SettingListTile))
+      .first;
+
+  Finder switchOf(String title) =>
+      find.descendant(of: rowOf(title), matching: find.byType(CupertinoSwitch));
+
+  bool shown(WidgetTester tester, String title) =>
+      tester.widget<CupertinoSwitch>(switchOf(title)).value;
+
+  DropdownButton<T> dropdown<T>(WidgetTester tester, String title) =>
+      tester.widget<DropdownButton<T>>(
+        find.descendant(
+          of: rowOf(title),
+          matching: find.byType(DropdownButton<T>),
+        ),
+      );
+
+  Future<void> pick<T>(WidgetTester tester, String title, T value) async {
+    dropdown<T>(tester, title).onChanged!(value);
+    await settle(tester);
+  }
+
+  Future<void> tapSwitch(WidgetTester tester, String title) async {
+    await tester.ensureVisible(switchOf(title));
+    await tester.tap(switchOf(title));
+    await settle(tester);
+  }
+
+  void rebuild(WidgetTester tester) =>
+      tester.element(find.byType(SettingsSheet)).markNeedsBuild();
+
+  Future<void> closeSheet(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox());
+    await settle(tester);
+  }
+
+  group('shows what was saved before', () {
+    testWidgets('watermark opacity', (tester) async {
+      await save(tester, 'watermark_opacity', '0.3');
+      await openSheet(tester, section: 'Watermark');
+      expect(dropdown<String>(tester, 'Opacity').value, '0.3');
+    });
+
+    testWidgets('notifications turned off', (tester) async {
+      await save(tester, 'enable_notifications', 'false');
+      await openSheet(tester, phone: true);
+      expect(shown(tester, 'Enable notifications'), isFalse);
+    });
+
+    testWidgets('save to camera roll turned on', (tester) async {
+      await save(tester, 'save_to_camera_roll', 'true');
+      await openSheet(tester, phone: true);
+      expect(shown(tester, 'Save to camera roll'), isTrue);
+    });
+
+    testWidgets('mirror front camera turned off', (tester) async {
+      await saveForProject(tester, 'camera_mirror', 'false');
+      await openSheet(tester, section: 'Camera');
+      expect(shown(tester, 'Mirror front camera'), isFalse);
+    });
+  });
+
+  /// Title, key, whether one value is shared by all projects, section,
+  /// whether it is only there on phones.
+  const switches = [
+    ('Save to camera roll', 'save_to_camera_roll', true, 'Camera', true),
+    ('Mirror front camera', 'camera_mirror', false, 'Camera', false),
+    ('Enable notifications', 'enable_notifications', true, '', true),
+    (
+      'Auto-compile video',
+      'auto_compile_video',
+      false,
+      'Output & Video',
+      false,
+    ),
+    ('Enable watermark', 'enable_watermark', false, 'Watermark', false),
+    (
+      'Show on stabilized',
+      'gallery_date_labels_enabled',
+      false,
+      'Date Stamp',
+      false,
+    ),
+    (
+      'Show on raw',
+      'gallery_raw_date_labels_enabled',
+      false,
+      'Date Stamp',
+      false,
+    ),
+  ];
+
+  for (final (title, key, shared, section, phoneOnly) in switches) {
+    testWidgets('$title: a tap stays, on screen and saved', (tester) async {
+      final phone = phoneOnly;
+      final scope = shared ? DB.globalSettingFlag : '$projectId';
+      await openSheet(tester, phone: phone, section: phone ? null : section);
+      final before = shown(tester, title);
+
+      await tapSwitch(tester, title);
+      expect(shown(tester, title), !before);
+      expect(await saved(tester, key, scope), '${!before}');
+
+      rebuild(tester);
+      await settle(tester);
+      expect(shown(tester, title), !before, reason: 'after a rebuild');
+
+      // And it can be taken back without leaving the sheet.
+      await tapSwitch(tester, title);
+      expect(shown(tester, title), before);
+      expect(await saved(tester, key, scope), '$before');
+
+      await tapSwitch(tester, title);
+      await closeSheet(tester);
+      await openSheet(tester, phone: phone, section: phone ? null : section);
+      expect(shown(tester, title), !before, reason: 'after opening it again');
+    });
+  }
+
+  testWidgets('Set as default project: a tap stays, on screen and saved', (
+    tester,
+  ) async {
+    await openSheet(tester, section: 'Projects');
+    const title = 'Set as default project';
+    expect(shown(tester, title), isFalse);
+
+    await tapSwitch(tester, title);
+    expect(
+      await saved(tester, 'default_project', DB.globalSettingFlag),
+      '$projectId',
+    );
+    rebuild(tester);
+    await settle(tester);
+    expect(shown(tester, title), isTrue, reason: 'after a rebuild');
+
+    await tapSwitch(tester, title);
+    expect(shown(tester, title), isFalse);
+    expect(
+      await saved(tester, 'default_project', DB.globalSettingFlag),
+      'none',
+    );
+  });
+
+  testWidgets('Add date stamp to exports: Cancel puts the switch back', (
+    tester,
+  ) async {
+    await openSheet(tester, section: 'Date Stamp');
+    const title = 'Add date stamp to exports';
+    expect(shown(tester, title), isFalse);
+
+    await tapSwitch(tester, title);
+    await tester.tap(find.text('Cancel'));
+    await settle(tester);
+    expect(shown(tester, title), isFalse);
+    expect(
+      await saved(tester, 'export_date_stamp_enabled', '$projectId'),
+      isNot('true'),
+    );
+  });
+
+  testWidgets('framerate: still the new one after leaving the section', (
+    tester,
+  ) async {
+    const title = 'Framerate (FPS)';
+    await openSheet(tester, section: 'Output & Video');
+    await pick(tester, title, 30);
+    expect(dropdown<int>(tester, title).value, 30);
+    expect(await saved(tester, 'framerate', '$projectId'), '30');
+
+    await tester.tap(find.text('Projects').first);
+    await settle(tester);
+    await tester.tap(find.text('Output & Video').first);
+    await settle(tester);
+    expect(dropdown<int>(tester, title).value, 30);
+  });
+
+  testWidgets('theme: the list shows the theme that was picked', (
+    tester,
+  ) async {
+    await openSheet(tester, section: 'Appearance');
+    expect(dropdown<String>(tester, 'Theme').value, 'dark');
+    await pick(tester, 'Theme', 'light');
+    expect(dropdown<String>(tester, 'Theme').value, 'light');
+    expect(await saved(tester, 'theme', DB.globalSettingFlag), 'light');
+  });
+}

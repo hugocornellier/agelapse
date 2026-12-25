@@ -97,7 +97,7 @@ class SettingsSheet extends StatefulWidget {
 class SettingsSheetState extends State<SettingsSheet> {
   // Use Completers to allow deferred initialization while still having
   // valid futures for FutureBuilders from the first frame
-  final _settingsCompleter = Completer<Map<String, bool>>();
+  final _settingsCompleter = Completer<void>();
   final _notificationCompleter = Completer<void>();
   final _videoSettingsCompleter = Completer<void>();
   final _watermarkSettingsCompleter = Completer<void>();
@@ -107,7 +107,7 @@ class SettingsSheetState extends State<SettingsSheet> {
   final Future<void> _defaultSettingsFuture = Future<void>.value();
   late final Future<void> _outputStabFuture;
 
-  Future<Map<String, bool>> get _settingsFuture => _settingsCompleter.future;
+  Future<void> get _settingsFuture => _settingsCompleter.future;
   Future<void> get _notificationInitialization => _notificationCompleter.future;
   Future<void> get _videoSettingsFuture => _videoSettingsCompleter.future;
   Future<void> get _watermarkSettingsFuture =>
@@ -120,6 +120,8 @@ class SettingsSheetState extends State<SettingsSheet> {
   int _selectedSectionIndex = 0;
 
   bool _isDefaultProject = false;
+  bool _saveToCameraRoll = false;
+  bool _cameraMirror = false;
 
   // Android shared photo storage (issue #29).
   bool _sharedSupported = false;
@@ -281,8 +283,8 @@ class SettingsSheetState extends State<SettingsSheet> {
   void _init() {
     // Start all initializations and complete their Completers
     _initializeData()
-        .then((result) {
-          _settingsCompleter.complete(result);
+        .then((_) {
+          _settingsCompleter.complete();
           _notificationCompleter.complete();
         })
         .catchError((e) {
@@ -326,10 +328,9 @@ class SettingsSheetState extends State<SettingsSheet> {
     _migrationPending = await s.hasPendingMigration(widget.projectId);
   }
 
-  Future<Map<String, bool>> _initializeData() async {
+  Future<void> _initializeData() async {
     try {
       final results = await Future.wait([
-        SettingsUtil.loadEnableGrid(),
         SettingsUtil.loadSaveToCameraRoll(),
         SettingsUtil.loadNotificationSetting(),
         SettingsUtil.loadDailyNotificationTime(widget.projectId.toString()),
@@ -337,9 +338,11 @@ class SettingsSheetState extends State<SettingsSheet> {
         SettingsUtil.loadCameraMirror(widget.projectId.toString()),
       ]);
 
-      notificationsEnabled = results[2] as bool;
-      dailyNotificationTime = results[3] as String;
-      _gridModeIndex = results[4] as int;
+      _saveToCameraRoll = results[0] as bool;
+      notificationsEnabled = results[1] as bool;
+      dailyNotificationTime = results[2] as String;
+      _gridModeIndex = results[3] as int;
+      _cameraMirror = results[4] as bool;
 
       final reminderTime = ReminderTime.parse(dailyNotificationTime);
       _selectedTime = TimeOfDay(
@@ -348,12 +351,6 @@ class SettingsSheetState extends State<SettingsSheet> {
       );
       // Platform calls; the section renders without the line until it lands.
       unawaited(_refreshReminderStatus());
-
-      return {
-        'enableGrid': results[0] as bool,
-        'saveToCameraRoll': results[1] as bool,
-        'cameraMirror': results[5] as bool,
-      };
     } catch (e) {
       throw Exception('Failed to load settings: $e');
     }
@@ -987,11 +984,6 @@ class SettingsSheetState extends State<SettingsSheet> {
     );
   }
 
-  void _updateSetting(String title, bool value) {
-    DB.instance.setSettingByTitle(title, value.toString().toLowerCase());
-    widget.refreshSettings();
-  }
-
   Future<void> _saveProjectSetting(String key, String value) async {
     await DB.instance.setSettingByTitle(
       key,
@@ -1035,7 +1027,7 @@ class SettingsSheetState extends State<SettingsSheet> {
   /// On toggle: calls setState, persists to DB, and calls refreshSettings.
   Widget _buildSimpleBoolSetting({
     required String title,
-    required bool initialValue,
+    required bool value,
     required void Function(bool) setStateValue,
     required String dbKey,
     bool showDivider = true,
@@ -1044,15 +1036,15 @@ class SettingsSheetState extends State<SettingsSheet> {
   }) {
     return BoolSettingSwitch(
       title: title,
-      initialValue: initialValue,
+      value: value,
       showDivider: showDivider,
       showInfo: showInfo,
       infoContent: infoContent,
-      onChanged: (bool value) async {
-        setState(() => setStateValue(value));
+      onChanged: (bool newValue) async {
+        setState(() => setStateValue(newValue));
         await DB.instance.setSettingByTitle(
           dbKey,
-          value.toString(),
+          newValue.toString(),
           widget.projectId.toString(),
         );
         widget.refreshSettings();
@@ -1944,12 +1936,13 @@ class SettingsSheetState extends State<SettingsSheet> {
       children: [
         BoolSettingSwitch(
           title: 'Set as default project',
-          initialValue: _isDefaultProject,
+          value: _isDefaultProject,
           showInfo: true,
           infoContent:
               "If you set this project as your default, it will be selected automatically on launch.",
-          onChanged: (bool value) {
-            DB.instance.setSettingByTitle(
+          onChanged: (bool value) async {
+            setState(() => _isDefaultProject = value);
+            await DB.instance.setSettingByTitle(
               'default_project',
               value ? widget.projectId.toString() : 'none',
             );
@@ -1968,7 +1961,7 @@ class SettingsSheetState extends State<SettingsSheet> {
       BoolSettingSwitch(
         key: const Key('setting_store_in_pictures'),
         title: 'Store photos in Pictures',
-        initialValue: _sharedPhotos,
+        value: _sharedPhotos,
         // An unfinished move must finish first: starting another one could
         // lose track of the photos it has not moved yet.
         enabled: !_migrationPending,
@@ -2121,7 +2114,7 @@ class SettingsSheetState extends State<SettingsSheet> {
       children: [
         BoolSettingSwitch(
           title: 'Sync source photos from folder',
-          initialValue: _linkedSourceEnabled,
+          value: _linkedSourceEnabled,
           showInfo: true,
           showDivider: _linkedSourceEnabled,
           infoContent:
@@ -2272,7 +2265,7 @@ class SettingsSheetState extends State<SettingsSheet> {
       children: [
         BoolSettingSwitch(
           title: 'Enable notifications',
-          initialValue: notificationsEnabled,
+          value: notificationsEnabled,
           showDivider: true,
           onChanged: (value) async {
             setState(() {
@@ -2501,7 +2494,7 @@ class SettingsSheetState extends State<SettingsSheet> {
         ),
         BoolSettingSwitch(
           title: 'RAW photo support',
-          initialValue: _losslessStorage,
+          value: _losslessStorage,
           showDivider: false,
           showInfo: true,
           infoContent:
@@ -2758,7 +2751,7 @@ class SettingsSheetState extends State<SettingsSheet> {
   Widget _buildAutoCompileVideoSwitch() {
     return BoolSettingSwitch(
       title: 'Auto-compile video',
-      initialValue: _autoCompileVideo,
+      value: _autoCompileVideo,
       showDivider: false,
       showInfo: true,
       infoContent:
@@ -2840,14 +2833,14 @@ class SettingsSheetState extends State<SettingsSheet> {
         // Stabilized thumbnails toggle
         _buildSimpleBoolSetting(
           title: 'Show on stabilized',
-          initialValue: _galleryDateLabelsEnabled,
+          value: _galleryDateLabelsEnabled,
           setStateValue: (v) => _galleryDateLabelsEnabled = v,
           dbKey: 'gallery_date_labels_enabled',
         ),
         // Raw thumbnails toggle
         _buildSimpleBoolSetting(
           title: 'Show on raw',
-          initialValue: _galleryRawDateLabelsEnabled,
+          value: _galleryRawDateLabelsEnabled,
           setStateValue: (v) => _galleryRawDateLabelsEnabled = v,
           dbKey: 'gallery_raw_date_labels_enabled',
         ),
@@ -3025,7 +3018,7 @@ class SettingsSheetState extends State<SettingsSheet> {
         // Export date stamp toggle
         BoolSettingSwitch(
           title: 'Add date stamp to exports',
-          initialValue: _exportDateStampEnabled,
+          value: _exportDateStampEnabled,
           showDivider: true,
           onChanged: (bool value) async {
             await _confirmAndSaveVideoSetting(
@@ -3679,62 +3672,20 @@ class SettingsSheetState extends State<SettingsSheet> {
     ];
   }
 
-  Widget _buildLoading() {
-    return Center(
-      child: SizedBox(
-        width: 20,
-        height: 20,
-        child: CircularProgressIndicator(
-          strokeWidth: 2,
-          color: AppColors.settingsAccent,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildError(String error) {
-    return Center(
-      child: Text(
-        'Error loading settings',
-        style: TextStyle(color: AppColors.danger),
-      ),
-    );
-  }
-
   Widget _buildCameraSettings() {
-    return FutureBuilder<Map<String, bool>>(
-      future: _settingsFuture,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
-          return _buildLoading();
-        } else if (snapshot.hasError) {
-          return _buildError(snapshot.error.toString());
-        } else if (snapshot.hasData) {
-          return _buildCameraSettingsContent(snapshot.data!);
-        }
-        return const Text('Unexpected error');
-      },
-    );
-  }
-
-  Widget _buildCameraSettingsContent(Map<String, bool> settings) {
-    bool saveToCameraRoll = settings['saveToCameraRoll']!;
-    bool cameraMirror = settings['cameraMirror']!;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _buildGridModeDropdown(),
-        if (isMobile) _buildSaveToCameraRollSwitch(saveToCameraRoll),
+        if (isMobile) _buildSaveToCameraRollSwitch(),
         BoolSettingSwitch(
           title: 'Mirror front camera',
-          initialValue: cameraMirror,
+          value: _cameraMirror,
           showInfo: true,
           infoContent:
               'Flips the camera preview and captured photos horizontally.',
           onChanged: (bool value) async {
-            setState(() {
-              cameraMirror = value;
-            });
+            setState(() => _cameraMirror = value);
 
             LogService.instance.log(
               "Setting camera_mirror to ${value.toString()}",
@@ -3781,7 +3732,7 @@ class SettingsSheetState extends State<SettingsSheet> {
     );
   }
 
-  Widget _buildSaveToCameraRollSwitch(bool saveToCameraRoll) {
+  Widget _buildSaveToCameraRollSwitch() {
     if (_sharedPhotos) {
       // F: a shared project's photos are already in the gallery.
       return SettingListTile(
@@ -3800,11 +3751,11 @@ class SettingsSheetState extends State<SettingsSheet> {
     }
     return BoolSettingSwitch(
       title: 'Save to camera roll',
-      initialValue: saveToCameraRoll,
+      value: _saveToCameraRoll,
       showDivider: true,
-      onChanged: (bool value) {
-        setState(() => saveToCameraRoll = value);
-        _updateSetting('save_to_camera_roll', value);
+      onChanged: (bool value) async {
+        setState(() => _saveToCameraRoll = value);
+        await _saveGlobalSetting('save_to_camera_roll', value.toString());
       },
     );
   }
@@ -3859,6 +3810,7 @@ class SettingsSheetState extends State<SettingsSheet> {
       infoContent:
           'Photos shown per second, so this sets the speed of the video. Higher = faster, shorter video.',
       onChanged: (newValue) async {
+        this.framerate = newValue;
         await _saveProjectSetting('framerate', newValue.toString());
         widget.stabCallback();
       },
@@ -4857,7 +4809,7 @@ class SettingsSheetState extends State<SettingsSheet> {
   Widget _buildWatermarkSwitch() {
     return _buildSimpleBoolSetting(
       title: 'Enable watermark',
-      initialValue: enableWatermark,
+      value: enableWatermark,
       setStateValue: (v) => enableWatermark = v,
       dbKey: 'enable_watermark',
     );
