@@ -125,6 +125,35 @@ void main() {
       }
     });
 
+    test('the options of overlay say how well it mixes', () {
+      FfmpegCapabilities from(String? overlay, String? unpremultiply) =>
+          FfmpegCapabilities.from(
+            overlayHelp: overlay,
+            unpremultiplyHelp: unpremultiply,
+          );
+      for (final eol in ['\n', '\r\n']) {
+        String lines(String help) => help.replaceAll('\n', eol);
+        final old = from(lines(_overlay60), lines(_unpremultiply));
+        expect(old.mixesIn10Bit, isFalse);
+        expect(old.unpremultiplies, isFalse);
+        final later = from(lines(_overlay61), lines(_unpremultiply));
+        expect(later.mixesIn10Bit, isTrue);
+        expect(later.unpremultiplies, isFalse);
+        final current = from(lines(_overlay90), lines(_unpremultiply));
+        expect(current.mixesIn10Bit, isTrue);
+        expect(current.unpremultiplies, isTrue);
+      }
+      // Only an option counts, not a word in the text.
+      const text = 'Overlay in yuv444p10 or in an unknown format, inplace.\n';
+      expect(from(text, text).mixesIn10Bit, isFalse);
+      expect(from('$_overlay61$text', text).unpremultiplies, isFalse);
+      expect(from('$_overlay61$text', _unpremultiply).unpremultiplies, isFalse);
+      // A build without the filter says so elsewhere and prints nothing here.
+      expect(from(_overlay90, '').unpremultiplies, isFalse);
+      expect(from(null, null).mixesIn10Bit, isFalse);
+      expect(from(null, null).unpremultiplies, isFalse);
+    });
+
     test('Windows line endings parse the same', () {
       final capabilities = FfmpegCapabilities.from(
         versionOutput: _versionOutput(
@@ -413,4 +442,51 @@ Advanced global options:
 
 Advanced Video options:
 -fps_mode           framerate mode for matching video streams; overrides vsync
+''';
+
+// Parts of `ffmpeg -h filter=overlay` and `-h filter=unpremultiply`.
+const _overlay60 = '''
+Filter overlay
+  Overlay a video source on top of the input.
+overlay AVOptions:
+   format            <int>        ..FV....... set output format (from 0 to 8) (default yuv420)
+     yuv422p10       4            ..FV.......
+     yuv444          5            ..FV.......
+     auto            8            ..FV.......
+   alpha             <int>        ..FV....... alpha format (from 0 to 1) (default straight)
+     straight        0            ..FV.......
+     premultiplied   1            ..FV.......
+''';
+const _overlay61 = '''
+Filter overlay
+  Overlay a video source on top of the input.
+overlay AVOptions:
+   format            <int>        ..FV....... set output format (from 0 to 9) (default yuv420)
+     yuv422p10       4            ..FV.......
+     yuv444          5            ..FV.......
+     yuv444p10       6            ..FV.......
+     auto            9            ..FV.......
+   alpha             <int>        ..FV....... alpha format (from 0 to 1) (default straight)
+     straight        0            ..FV.......
+     premultiplied   1            ..FV.......
+''';
+const _overlay90 = '''
+Filter overlay
+  Overlay a video source on top of the input.
+overlay AVOptions:
+   format            <int>        ..FV....... set output format (from 0 to 9) (default yuv420)
+     yuv444p10       6            ..FV.......
+     auto            9            ..FV.......
+   alpha             <int>        ..FV....... alpha format (from 0 to 2) (default auto)
+     auto            0            ..FV.......
+     unknown         0            ..FV.......
+     straight        2            ..FV.......
+     premultiplied   1            ..FV.......
+''';
+const _unpremultiply = '''
+Filter unpremultiply
+  UnPreMultiply first stream with first plane of second stream.
+(un)premultiply AVOptions:
+   planes            <flags>      ..FV....... set planes (default F)
+   inplace           <boolean>    ..FV....... enable inplace mode (default false)
 ''';

@@ -21,6 +21,7 @@ import 'video_frame_timing_test.dart' as video_frame_timing_tests;
 import 'crash_loop_guard_test.dart' as crash_loop_guard_tests;
 import 'frame_colour_test.dart' as frame_colour_tests;
 import 'mixed_frames_test.dart' as mixed_frames_tests;
+import 'overlay_precision_test.dart' as overlay_precision_tests;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -36,4 +37,5 @@ void main() {
   crash_loop_guard_tests.main();
   frame_colour_tests.main();
   mixed_frames_tests.main();
+  overlay_precision_tests.main();
 }

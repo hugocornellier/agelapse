@@ -67,6 +67,7 @@ void main() {
         VideoFrames frames = const VideoFrames(),
         bool systemFfmpeg = false,
         bool hasLutrgb = true,
+        bool in10Bit = false,
       }) {
         final result = VideoUtils.buildFilterChain(
           colorOverlayFilter: background,
@@ -80,6 +81,7 @@ void main() {
           videoHeight: 1080,
           hasLutrgb: hasLutrgb,
           systemFfmpeg: systemFfmpeg,
+          in10Bit: in10Bit,
         );
         expect(result.mapLabel, '[vout]');
         return result.filterComplex;
@@ -106,19 +108,31 @@ void main() {
         );
       });
 
+      Set<String> filtersIn(String graph) => {
+        for (final step
+            in graph.replaceAll(RegExp("'[^']*'"), '').split(RegExp('[;,]')))
+          RegExp(r'^(?:\[[^\]]*\])*([a-z]+)').firstMatch(step)!.group(1)!,
+      };
+
+      Iterable<String> filtersOf(String recipe) =>
+          RegExp('--enable-filter=([a-z,]+)')
+              .allMatches(File(recipe).readAsStringSync())
+              .expand((m) => m.group(1)!.split(','));
+
       test('only uses filters that the bundled FFmpegs have', () {
         Set<String> used({required bool linux}) => {
           for (final background in [solid, blur])
-            for (final step in chain(
-              frames: p3,
-              background: background,
-              framesInput: background == solid ? 1 : 0,
-              dateStamp: stamp('base'),
-              mark: watermark,
-              markInput: 2,
-              systemFfmpeg: linux,
-            ).replaceAll(RegExp("'[^']*'"), '').split(RegExp('[;,]')))
-              RegExp(r'^(?:\[[^\]]*\])*([a-z]+)').firstMatch(step)!.group(1)!,
+            ...filtersIn(
+              chain(
+                frames: p3,
+                background: background,
+                framesInput: background == solid ? 1 : 0,
+                dateStamp: stamp('base'),
+                mark: watermark,
+                markInput: 2,
+                systemFfmpeg: linux,
+              ),
+            ),
         };
         expect(
           used(linux: false),
@@ -132,9 +146,7 @@ void main() {
           ('flatpak/ffmpeg.yaml', true),
         ]) {
           expect(
-            RegExp(r'--enable-filter=([a-z,]+)')
-                .allMatches(File(recipe).readAsStringSync())
-                .expand((m) => m.group(1)!.split(',')),
+            filtersOf(recipe),
             containsAll(used(linux: linux)),
             reason: recipe,
           );
@@ -335,6 +347,193 @@ void main() {
           '[base]drawtext=text=a[dsOut];'
           '${marked('[dsOut]', 5)};[marked]$finish',
         );
+      });
+
+      group('in 10 bit', () {
+        const deep = VideoFrames(highBitDepth: true);
+        const deepAlpha = VideoFrames(highBitDepth: true, hasAlpha: true);
+        const opaque =
+            'scale=out_color_matrix=bt709:out_range=tv,format=yuv444p10';
+        const clear =
+            'scale=out_color_matrix=bt709:out_range=tv,format=yuva444p10';
+        const finish =
+            'scale=flags=area,format=yuv422p10le,'
+            'scale=out_color_matrix=bt709:out_range=tv:'
+            'in_color_matrix=bt709:in_range=tv:'
+            'in_primaries=bt709:in_transfer=bt709:'
+            'out_primaries=bt709:out_transfer=bt709,format=yuv422p10le[vout]';
+        const solidStep =
+            '[0:v]$opaque,scale=1920:1080:flags=neighbor[colour];'
+            '[photo]$clear[front];'
+            '[colour][front]overlay=shortest=1:format=yuv444p10[base]';
+        final solid = VideoUtils.buildSolidFilter(1920, 1080, in10Bit: true);
+        final blur = VideoUtils.buildBlurFilter(1920, 1080, in10Bit: true);
+        String mark(int input) =>
+            '[$input:v]format=rgba,colorchannelmixer=aa=0.8,$clear[watermark]';
+        const at = 'overlay=10:main_h-overlay_h-10';
+
+        test('lays photos over a plain colour', () {
+          expect(
+            chain(
+              in10Bit: true,
+              background: solid,
+              framesInput: 1,
+              frames: deepAlpha,
+              dateStamp: stamp('base'),
+              mark: watermark,
+              markInput: 2,
+              pixelFormat: 'yuv422p10le',
+            ),
+            '[1:v]scale=1920:1080,format=rgba64[photo];$solidStep;'
+            '[base]drawtext=text=a[dsOut];'
+            '${mark(2)};[dsOut][watermark]$at:format=yuv444p10[marked];'
+            '[marked]$finish',
+          );
+        });
+
+        test('lays photos over their blurred copy', () {
+          expect(
+            blur,
+            allOf(
+              startsWith('[0:v]$clear,split=2[orig][bg];[bg]format=yuv444p10,'),
+              endsWith('[blurred][orig]overlay=0:0:format=yuv444p10[base]'),
+            ),
+          );
+          expect(
+            chain(
+              in10Bit: true,
+              background: blur,
+              frames: deepAlpha,
+              pixelFormat: 'yuv422p10le',
+            ),
+            '[0:v]scale=1920:1080,format=rgba64[photo];'
+            '${blur.replaceFirst('[0:v]', '[photo]')};[base]$finish',
+          );
+        });
+
+        test('puts a watermark on photos', () {
+          expect(
+            chain(
+              in10Bit: true,
+              frames: deep,
+              dateStamp: stamp('0:v'),
+              mark: watermark,
+              markInput: 1,
+              pixelFormat: 'yuv422p10le',
+            ),
+            '[0:v]scale=1920:1080,format=rgb48[photo];'
+            '[photo]drawtext=text=a[dsOut];'
+            '${mark(1)};[dsOut]$opaque[unmarked];'
+            '[unmarked][watermark]$at:format=yuv444p10[marked];'
+            '[marked]$finish',
+          );
+        });
+
+        test('only uses filters that the FFmpegs for it have', () {
+          final opaque = {
+            for (final background in [solid, blur])
+              ...filtersIn(
+                chain(
+                  in10Bit: true,
+                  background: background,
+                  framesInput: background == solid ? 1 : 0,
+                  frames: deepAlpha,
+                  mark: watermark,
+                  markInput: 2,
+                ),
+              ),
+          };
+          for (final recipe in [
+            'tool/ffmpeg_linux/build.sh',
+            'flatpak/ffmpeg.yaml',
+          ]) {
+            expect(filtersOf(recipe), containsAll(opaque), reason: recipe);
+          }
+          final transparent = filtersIn(
+            chain(
+              in10Bit: true,
+              frames: deepAlpha,
+              mark: watermark,
+              markInput: 1,
+            ),
+          );
+          expect(transparent, containsAll(['premultiply', 'unpremultiply']));
+          for (final platform in ['ios', 'macos']) {
+            final recipe = '.github/workflows/build-ffmpeg-$platform.yml';
+            expect(
+              filtersOf(recipe),
+              containsAll({...opaque, ...transparent}),
+              reason: recipe,
+            );
+          }
+        });
+
+        test('puts a watermark on transparent photos', () {
+          expect(
+            chain(
+              in10Bit: true,
+              frames: deepAlpha,
+              mark: watermark,
+              markInput: 1,
+              pixelFormat: 'yuv422p10le',
+            ),
+            '[0:v]scale=1920:1080,format=rgba64[photo];'
+            '${mark(1)};[photo]$clear,premultiply=inplace=1[unmarked];'
+            '[unmarked][watermark]$at:format=yuv444p10:alpha=straight,'
+            'unpremultiply=inplace=1[marked];[marked]$finish',
+          );
+        });
+
+        test('is asked for only where it helps and FFmpeg can do it', () {
+          const phone = FfmpegCapabilities.ios;
+          const before9 = FfmpegCapabilities(mixesIn10Bit: true);
+          bool mixes({
+            FfmpegCapabilities ffmpeg = phone,
+            VideoFrames frames = deep,
+            String pixelFormat = 'yuv420p10le',
+            bool background = false,
+            bool mark = true,
+            (int, int) size = (3840, 2160),
+            bool isPhone = false,
+          }) => VideoUtils.mixesIn10Bit(
+            ffmpeg: ffmpeg,
+            frames: frames,
+            pixelFormat: pixelFormat,
+            hasBackground: background,
+            hasWatermark: mark,
+            videoWidth: size.$1,
+            videoHeight: size.$2,
+            isPhone: isPhone,
+          );
+
+          for (final format in ['yuv420p10le', 'yuv422p10le', 'yuva444p10le']) {
+            expect(mixes(pixelFormat: format), isTrue, reason: format);
+            expect(
+              mixes(pixelFormat: format, background: true, mark: false),
+              isTrue,
+              reason: format,
+            );
+          }
+          expect(mixes(mark: false), isFalse);
+          expect(mixes(pixelFormat: 'yuv420p'), isFalse);
+          expect(mixes(pixelFormat: 'yuva420p'), isFalse);
+          expect(mixes(frames: const VideoFrames(hasAlpha: true)), isFalse);
+          expect(mixes(ffmpeg: const FfmpegCapabilities()), isFalse);
+
+          // The watermark on a transparent video needs two filters more.
+          expect(mixes(frames: deepAlpha), isTrue);
+          expect(mixes(frames: deepAlpha, ffmpeg: before9), isFalse);
+          expect(
+            mixes(frames: deepAlpha, ffmpeg: before9, background: true),
+            isTrue,
+          );
+
+          // The memory of a phone.
+          expect(mixes(isPhone: true), isTrue);
+          expect(mixes(isPhone: true, size: (2160, 3840)), isTrue);
+          expect(mixes(isPhone: true, size: (5760, 4320)), isFalse);
+          expect(mixes(size: (7680, 4320)), isTrue);
+        });
       });
     });
 
@@ -822,13 +1021,20 @@ void main() {
       }
     });
 
+    test('is small and exact in 10 bit', () {
+      expect(
+        VideoUtils.solidColorSource('#1A2B3C', 1920, 1080, 30, in10Bit: true),
+        'color=c=0x1A2B3C:s=64x64:r=30,format=gbrp',
+      );
+    });
+
     test('is the only colour source of both encoding paths', () {
       final code = File('lib/utils/video_utils.dart').readAsStringSync();
       expect('color=c='.allMatches(code), hasLength(1));
       expect(
         RegExp(
-          r'solidColorSource\(\s*videoBg\.solidColorHex!,\s*videoWidth,\s*'
-          r'videoHeight,\s*(\w+),?\s*\)',
+          r'solidColorSource\(\s*videoBg\.solidColorHex!,\s*'
+          r'videoWidth,\s*videoHeight,\s*(\w+),\s*in10Bit: in10Bit,?\s*\)',
         ).allMatches(code).map((m) => m.group(1)),
         ['framerate', 'fps'],
       );
