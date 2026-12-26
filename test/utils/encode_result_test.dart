@@ -7,6 +7,7 @@ import 'package:agelapse/services/crash_loop_guard.dart';
 import 'package:agelapse/services/video_compile_coordinator.dart';
 import 'package:agelapse/services/video_frame_check.dart';
 import 'package:agelapse/utils/video_utils.dart';
+import 'package:path/path.dart' as p;
 
 /// Unit tests for what decides whether a finished encode may replace the
 /// project's video, and whether it is worth encoding again.
@@ -232,7 +233,7 @@ void main() {
     }
 
     setUp(() {
-      published = File('${dir.path}/agelapse.mp4');
+      published = File(p.join(dir.path, 'agelapse.mp4'));
       final guard = CrashLoopGuard.instance;
       addTearDown(() => CrashLoopGuard.instance = guard);
       reset();
