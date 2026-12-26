@@ -350,10 +350,9 @@ void main() {
     await expectRight(frames[2]);
 
     // A video in between has to call the frame something.
-    await FrameColourService.instance.prepareForVideo(
-      dir,
-      isCancelled: () => false,
-    );
+    await FrameColourService.instance.prepareForVideo([
+      for (final f in frames) f.path,
+    ], isCancelled: () => false);
     await repair();
     expect(await state(), '1700000000000');
 

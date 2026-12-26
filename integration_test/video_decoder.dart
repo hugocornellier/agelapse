@@ -39,15 +39,21 @@ String? get _ffmpeg =>
     (Platform.isLinux ? 'ffmpeg' : null);
 
 Future<Uint8List> _decode(String ffmpeg, File video) async {
-  final result = await Process.run(ffmpeg, [
+  Future<ProcessResult> decode(String modeOption) => Process.run(ffmpeg, [
     '-v', 'error', //
     // FFmpeg's own VP9 decoder leaves the transparency out.
     if (video.path.endsWith('.webm')) ...['-c:v', 'libvpx-vp9'],
-    '-i', video.path, '-fps_mode', 'passthrough', //
+    '-i', video.path, modeOption, 'passthrough', //
     '-vf',
     'scale=iw/4:ih/4:flags=area:in_color_matrix=bt709:in_range=tv,format=rgba',
     '-f', 'rawvideo', '-', //
   ], stdoutEncoding: null);
+
+  var result = await decode('-fps_mode');
+  // Before FFmpeg 5.1. After any other error the retry would hide the reason.
+  if ('${result.stderr}'.contains('Unrecognized option')) {
+    result = await decode('-vsync');
+  }
   if (result.exitCode != 0) {
     throw StateError('FFmpeg could not decode the video: ${result.stderr}');
   }

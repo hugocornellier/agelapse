@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:agelapse/services/frame_colour_service.dart';
 import 'package:agelapse/utils/video_utils.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
@@ -137,6 +138,9 @@ void main() {
       watermarkInputIndex: 0,
       pixelFormat: 'yuv420p',
       framesInput: colorInput ? 1 : 0,
+      frames: const VideoFrames(),
+      videoWidth: 96,
+      videoHeight: 64,
     );
     final graph = chain.filterComplex;
     final map = chain.mapLabel;
@@ -152,7 +156,7 @@ void main() {
           '-f', 'lavfi', //
           '-i', VideoUtils.solidColorSource('#336699', 96, 64, fps),
         ],
-        '-r', '$fps', '-f', 'concat', '-safe', '0', //
+        ...VideoUtils.framesInputArgs(fps),
         '-i', await concatList(count, fps),
         ...VideoUtils.filterGraphArgs(graph, graphOption, graphFile),
         '-map', map, '-fps_mode', 'cfr', '-r', '$outFps', //

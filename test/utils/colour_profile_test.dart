@@ -498,6 +498,31 @@ void main() {
       expect(out.readAsBytesSync(), before);
     });
 
+    test('reads the pixels of a frame, tagged or not', () {
+      for (final channels in [3, 4]) {
+        for (final format in [img.Format.uint8, img.Format.uint16]) {
+          final png = img.encodePng(
+            img.Image(
+              width: 4,
+              height: 4,
+              format: format,
+              numChannels: channels,
+            ),
+          );
+          final expected = (
+            hasAlpha: channels == 4,
+            highBitDepth: format == img.Format.uint16,
+          );
+          expect(readFrameFormat(png), expected);
+          final tagged = tagFrame(png, FrameColour.displayP3);
+          expect(readFrameFormat(tagged), expected);
+        }
+      }
+      expect(readFrameFormat(Uint8List(0)), isNull);
+      expect(readFrameFormat(Uint8List(64)), isNull);
+      expect(readFrameFormat(img.encodeJpg(small)), isNull);
+    });
+
     test('carries a profile from a photo to a JPEG and a PNG', () {
       final photo = _load('$_fixtures/sample_cats/day4.jpg');
       for (final encoded in [img.encodeJpg(small), img.encodePng(small)]) {
