@@ -452,12 +452,6 @@ void main() {
           expect(format, switch (codec) {
             VideoCodec.h264 => 'yuv420p',
             VideoCodec.hevc when sixteenBit => 'yuv420p10le',
-            // Apple's software encoder, used where the hardware one is missing
-            // or fails, makes 10 bit videos of 8 bit pictures.
-            VideoCodec.hevc when Platform.isMacOS || Platform.isIOS => anyOf(
-              'yuv420p',
-              'yuv420p10le',
-            ),
             VideoCodec.hevc => 'yuv420p',
             VideoCodec.prores422 || VideoCodec.prores422hq => 'yuv422p10le',
             // Made from 10 bit pictures. ProRes does not store that number, and

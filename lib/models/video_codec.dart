@@ -147,14 +147,23 @@ enum VideoCodec {
   /// Mac without one fails at immediately), then software only. The last one
   /// leaves the choice to VideoToolbox, for a Mac that can do neither.
   ///
-  /// iOS ignores these flags, so there every try is the same command. A new
-  /// session is what recovers from a VideoToolbox failure.
-  List<String> get encodersApple {
+  /// iOS ignores these flags. There, a new session is what recovers from a
+  /// VideoToolbox failure.
+  ///
+  /// [pixFmt] is the pixel format the video is to have.
+  List<String> encodersApple(String pixFmt) {
     switch (this) {
       case VideoCodec.h264:
         return _videoToolboxTries('h264_videotoolbox');
       case VideoCodec.hevc:
-        return _videoToolboxTries('hevc_videotoolbox');
+        // For 10 bit video FFmpeg asks for the Main 10 profile. For 8 bit it
+        // leaves the choice to VideoToolbox, whose software encoder then makes
+        // 10 bit video with wrong colours. A profile that VideoToolbox refuses
+        // is only logged. No level: an explicit one can make it refuse 4K.
+        return _videoToolboxTries(
+          'hevc_videotoolbox',
+          profile: pixFmt == 'yuv420p' ? ' -profile:v main' : '',
+        );
       case VideoCodec.prores422:
         return const ['prores_ks -profile:v standard'];
       case VideoCodec.prores422hq:
@@ -166,9 +175,13 @@ enum VideoCodec {
     }
   }
 
-  static List<String> _videoToolboxTries(String encoder) => [
-    '$encoder -allow_sw 0',
-    '$encoder -require_sw 1',
+  /// The last try comes before a video is refused, so it asks for nothing.
+  static List<String> _videoToolboxTries(
+    String encoder, {
+    String profile = '',
+  }) => [
+    '$encoder -allow_sw 0$profile',
+    '$encoder -require_sw 1$profile',
     '$encoder -allow_sw 1',
   ];
 
@@ -207,9 +220,10 @@ enum VideoCodec {
     }
   }
 
-  /// Encoder strings for the current platform, in the order to try them.
-  List<String> get encoders {
-    if (isApple) return encodersApple;
+  /// Encoder strings for the current platform, in the order to try them, for
+  /// a video in [pixFmt].
+  List<String> encoders(String pixFmt) {
+    if (isApple) return encodersApple(pixFmt);
     if (Platform.isAndroid) return [encoderAndroid];
     return [encoderDesktop];
   }

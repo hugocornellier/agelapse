@@ -2263,11 +2263,11 @@ class VideoUtils {
       }
 
       // Use codec model for all encoding parameters
-      final List<String> encoders = finalCodec.encoders;
       final String codecTag = finalCodec.codecTag;
       final String pixFmt = finalCodec.pixelFormatForSource(
         highBitDepth: frames.highBitDepth,
       );
+      final List<String> encoders = finalCodec.encoders(pixFmt);
 
       // Build combined filter chain
       final filterResult = buildFilterChain(
@@ -3587,6 +3587,7 @@ class VideoUtils {
     final pixFmt = codec.pixelFormatForSource(
       highBitDepth: frames.highBitDepth,
     );
+    final List<String> encoders = codec.encoders(pixFmt);
 
     final filterResult = buildFilterChain(
       colorOverlayFilter: backgroundFilterStr,
@@ -3625,7 +3626,7 @@ class VideoUtils {
     args.addAll(['-map', filterResult.mapLabel]);
 
     LogService.instance.log(
-      "[VIDEO] Using ${codec.displayName} encoder: ${codec.encoders.first}",
+      "[VIDEO] Using ${codec.displayName} encoder: ${encoders.first}",
     );
 
     final int outFps = outputFps(fps);
@@ -3638,10 +3639,9 @@ class VideoUtils {
     // here; see [encodeAndPublish].
     final int encoderIndex = args.length;
 
-    // macOS uses VideoToolbox hardware encoders which auto-negotiate
-    // profile/level correctly. Do NOT set -profile:v / -level here;
-    // explicit Level 5.1 causes VideoToolbox to reject 4K@30fps
-    // (exceeds macroblock throughput limit).
+    // VideoToolbox (macOS) chooses the level, and for H.264 the profile, on
+    // its own. Do NOT set them here: explicit Level 5.1 causes VideoToolbox to
+    // reject 4K@30fps (exceeds macroblock throughput limit).
     if (!isMacOS && codec == VideoCodec.h264) {
       final (profile, level) = _getH264ProfileAndLevel(resolution);
       args.addAll(['-profile:v', profile, '-level', level]);
@@ -3689,7 +3689,7 @@ class VideoUtils {
     try {
       return await encodeAndPublish(
         job: job,
-        encoders: codec.encoders,
+        encoders: encoders,
         output: File(outputPath),
         published: File(publishPath),
         publish: publish,

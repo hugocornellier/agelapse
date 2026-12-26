@@ -18,12 +18,14 @@ import 'package:agelapse/utils/video_utils.dart';
 
 import 'damaged_videos.dart';
 import 'test_utils.dart';
+import 'video_decoder.dart';
 
 /// Regression test for videos VideoToolbox damages without FFmpeg noticing:
 /// compiles a real project, puts a video damaged that way in place of the
 /// encoder's output, and checks that it is published, as every video is, and
-/// then replaced by an undamaged one. Also that photos FFmpeg cannot read
-/// never count as such damage, on any platform.
+/// then replaced by an undamaged one, which looks the same whichever encoder
+/// made it. Also that photos FFmpeg cannot read never count as such damage, on
+/// any platform.
 ///
 /// Run with: `flutter test integration_test/video_encoder_failure_test.dart -d <device>`
 void main() {
@@ -183,6 +185,40 @@ void main() {
         expect(await check(video, frames), isNull);
         expect(await check(video, frames + 1), isNotNull);
       }
+    }, skip: skip);
+  }
+
+  for (final codec in [VideoCodec.h264, VideoCodec.hevc]) {
+    testWidgets('${codec.name}: the software encoder makes the same video', (
+      tester,
+    ) async {
+      await launchApp(tester);
+      final id = await setUpProject(codec);
+      late String encoder;
+      VideoUtils.debugAfterEncode = (name, output) async {
+        encoder = name;
+        // A Mac without a hardware encoder fails this try on its own.
+        if (!name.contains('-allow_sw 0') || !await output.exists()) return;
+        await output.writeAsBytes(lostFrameVideo, flush: true);
+      };
+      expect(await VideoUtils.createTimelapseFromProjectId(id, null), isTrue);
+      await VideoCompileCoordinator.instance.settled;
+      expect(encoder, contains('-require_sw 1'));
+
+      final video = await videoOf(id, codec);
+      expect(await check(video, frames), isNull);
+      final format = await videoPixelFormat(video);
+      final pictures = await decodeVideo(video);
+      if (format == null || pictures == null) {
+        markTestSkipped('No decoder to look at the video with');
+        return;
+      }
+      expect(format, 'yuv420p');
+      // The first photo, in the middle of the picture (a quarter of its size).
+      final middle = (240 * 270 + 135) * 4;
+      expect(pictures.sublist(middle, middle + 3), [
+        for (final value in [60, 200, 120]) closeTo(value, 4),
+      ]);
     }, skip: skip);
   }
 
