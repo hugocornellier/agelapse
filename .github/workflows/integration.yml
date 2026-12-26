@@ -73,6 +73,47 @@ jobs:
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
+  unit-tests-windows:
+    name: Unit Tests Windows (${{ matrix.flutter-channel }})
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        flutter-channel: ${{ fromJSON(github.ref == 'refs/heads/ci/flutter-beta' && '["beta"]' || '["stable"]') }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: ${{ matrix.flutter-channel }}
+          flutter-version: ${{ matrix.flutter-channel == 'stable' && '3.50.4' || '' }}
+          cache: ${{ matrix.flutter-channel == 'stable' }}
+          pub-cache: false
+          cache-key: 'flutter-:os:-:channel:-:version:-:arch:-:hash:'
+
+      - name: Install dependencies
+        run: flutter pub get ${{ matrix.flutter-channel == 'stable' && '--enforce-lockfile' || '' }}
+
+      - name: Prefetch native artifacts
+        uses: ./.github/actions/prefetch-native-artifacts
+        with:
+          target: windows
+
+      # As in the Linux job: only the build's download is ever retried.
+      - name: Prewarm unit test build
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            flutter test test/utils/test_mode_test.dart && exit 0
+            echo "unit test build attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+
+      - name: Run unit tests
+        run: flutter test
+
   integration-macos:
     name: Integration macOS ${{ matrix.group }} (${{ matrix.flutter-channel }})
     runs-on: macos-15
