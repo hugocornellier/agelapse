@@ -1,6 +1,6 @@
 app-id: com.hugocornellier.agelapse
 runtime: org.freedesktop.Platform
-runtime-version: '24.08'
+runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
 command: agelapse
 
@@ -16,7 +16,7 @@ finish-args:
   # Camera/webcam access for photo capture
   - --device=all
 
-  # Network access (for future updates, help links)
+  # Network access (to download the detection models)
   - --share=network
 
   # Filesystem access for importing/exporting photos and videos
@@ -32,14 +32,6 @@ finish-args:
   - --talk-name=org.freedesktop.ScreenSaver
   - --talk-name=org.gnome.SessionManager
 
-# FFmpeg extension for video encoding
-add-extensions:
-  org.freedesktop.Platform.ffmpeg-full:
-    directory: lib/ffmpeg
-    version: '24.08'
-    add-ld-path: .
-    autodelete: false
-
 cleanup:
   - /include
   - /lib/pkgconfig
@@ -48,7 +40,11 @@ cleanup:
   - '*.la'
 
 modules:
-  # === MPV DEPENDENCIES ===
+  # === FFMPEG, FOR EXPORTING VIDEOS ===
+
+  - ffmpeg.yaml
+
+  # === MPV, FOR PLAYING THEM ===
 
   - name: python3-jinja2
     buildsystem: simple
@@ -65,8 +61,8 @@ modules:
       - --disable-static
     sources:
       - type: archive
-        url: https://github.com/libass/libass/releases/download/0.17.1/libass-0.17.1.tar.xz
-        sha256: f0da0bbfba476c16ae3e1cfd862256d30915911f7abaa1b16ce62ee653192784
+        url: https://github.com/libass/libass/releases/download/0.17.5/libass-0.17.5.tar.xz
+        sha256: 2dca25c0e0c837ddf00b52011b3f82cac1e4ddd3ad018227806b0c2288864acc
 
   - name: libplacebo
     buildsystem: meson
@@ -80,8 +76,8 @@ modules:
       - -Dtests=false
     sources:
       - type: archive
-        url: https://code.videolan.org/videolan/libplacebo/-/archive/v6.338.2/libplacebo-v6.338.2.tar.gz
-        sha256: d029adbe55bba8aed7aed2c48b0b66081dddfb9d42683a709342e33aa666c544
+        url: https://code.videolan.org/videolan/libplacebo/-/archive/v7.360.1/libplacebo-v7.360.1.tar.gz
+        sha256: 14c0a99f4b01557ec9826ce6b1d52f6de21be274ba03fd5aab7307f18766dc39
 
   - name: mpv
     buildsystem: meson
@@ -99,22 +95,19 @@ modules:
       - -Dpipewire=disabled
     sources:
       - type: archive
-        url: https://github.com/mpv-player/mpv/archive/refs/tags/v0.39.0.tar.gz
-        sha256: 2ca92437affb62c2b559b4419ea4785c70d023590500e8a52e95ea3ab4554683
+        url: https://github.com/mpv-player/mpv/archive/refs/tags/v0.41.0.tar.gz
+        sha256: ee21092a5ee427353392360929dc64645c54479aefdb5babc5cfbb5fad626209
 
   # === AGELAPSE APP ===
 
   - name: agelapse
     buildsystem: simple
     build-commands:
-      # Create directory for ffmpeg extension mount point
-      - mkdir -p /app/lib/ffmpeg
-
       # Install the Flutter bundle
       - cp -r bundle/* /app/
       - chmod +x /app/agelapse
 
-      # Install wrapper script that sets up environment
+      # Install wrapper script
       - install -Dm755 agelapse.sh /app/bin/agelapse
 
       # Install desktop file
