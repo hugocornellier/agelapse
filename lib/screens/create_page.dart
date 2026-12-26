@@ -106,6 +106,8 @@ class CreatePageState extends State<CreatePage>
 
   // Playback unsupported (codec not decodable on this platform)
   bool _playbackUnsupported = false;
+  // Linux: the preview is played by the system's libmpv, which is not there.
+  bool _libmpvMissing = false;
 
   // Playback diagnostics (see VideoDiagnostics)
   final GlobalKey _videoPlayerKey = GlobalKey();
@@ -553,7 +555,7 @@ class CreatePageState extends State<CreatePage>
 
     // On Linux, use media_kit directly with texture scaling for 8K support
     if (_useMediaKit) {
-      await _setupMediaKitPlayer(info.videoFile);
+      playerReady = await _setupMediaKitPlayer(info.videoFile);
     } else {
       playerReady = await _setupStandardVideoPlayer(
         info.videoFile,
@@ -585,7 +587,19 @@ class CreatePageState extends State<CreatePage>
     }
   }
 
-  Future<void> _setupMediaKitPlayer(File videoFile) async {
+  Future<bool> _setupMediaKitPlayer(File videoFile) async {
+    try {
+      MediaKit.ensureInitialized();
+    } catch (e) {
+      // The only cause: the system has no libmpv (see main.dart).
+      VideoDiagnostics.logPlayerFailed(e);
+      setStateIfMounted(() {
+        loadingComplete = true;
+        _playbackUnsupported = true;
+        _libmpvMissing = true;
+      });
+      return false;
+    }
     // Build into locals so a dispose/teardown during the awaits below can't
     // null the fields out from under us (force-unwrap crash) or leave an
     // orphaned player behind.
@@ -610,7 +624,7 @@ class CreatePageState extends State<CreatePage>
 
     if (!mounted) {
       await player.dispose();
-      return;
+      return false;
     }
 
     // Dispose any previously committed player before replacing it.
@@ -618,6 +632,7 @@ class CreatePageState extends State<CreatePage>
     _mediaKitPlayer = player;
     _mediaKitController = controller;
     _showMediaKitControlsTemporarily();
+    return true;
   }
 
   Future<bool> _setupStandardVideoPlayer(
@@ -1773,8 +1788,11 @@ class CreatePageState extends State<CreatePage>
       ),
       const SizedBox(height: 8),
       Text(
-        '${_effectiveCodec.displayName} videos cannot be previewed on this device. '
-        'Your video was compiled successfully, use Export to save it.',
+        _libmpvMissing
+            ? 'Install libmpv to preview videos here, then restart AgeLapse. '
+                  'Your video was compiled successfully, use Export to save it.'
+            : '${_effectiveCodec.displayName} videos cannot be previewed on this device. '
+                  'Your video was compiled successfully, use Export to save it.',
         style: TextStyle(
           fontSize: AppTypography.md,
           color: AppColors.settingsTextSecondary,

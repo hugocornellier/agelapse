@@ -64,7 +64,13 @@ Future<void> _main() async {
     await DirUtils.clearStabilizationTempFiles();
   }
 
-  VideoPlayerMediaKit.ensureInitialized(linux: true);
+  // Only the video preview on Linux needs libmpv, which comes from the system.
+  // Without it the app still runs, and the video page says what is missing.
+  try {
+    VideoPlayerMediaKit.ensureInitialized(linux: true);
+  } catch (e) {
+    LogService.instance.log('libmpv not found, no video preview: $e');
+  }
 
   if (isDesktop) {
     await DB.instance.createTablesIfNotExist();
