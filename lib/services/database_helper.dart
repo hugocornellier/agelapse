@@ -621,6 +621,9 @@ class DB {
     // Global: move or copy gallery imports into shared projects
     // ('ask', 'move', 'copy').
     'import_move_choice': 'ask',
+    // Whether the frames stabilized before they were marked with their
+    // colour space have been repaired (per project).
+    'frame_colours_repaired': 'false',
     // Desktop updater (global): whether to check, the last newer release
     // found ("none" or JSON), and the version whose banner was dismissed.
     'check_for_updates': 'true',

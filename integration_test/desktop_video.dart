@@ -18,6 +18,7 @@ import 'ffmpeg_binary_test.dart' as ffmpeg_binary_tests;
 import 'e2e_pipeline_test.dart' as e2e_pipeline_tests;
 import 'video_frame_timing_test.dart' as video_frame_timing_tests;
 import 'crash_loop_guard_test.dart' as crash_loop_guard_tests;
+import 'frame_colour_test.dart' as frame_colour_tests;
 import 'date_stamp_large_library_test.dart' as date_stamp_large_library_tests;
 
 void main() {
@@ -32,5 +33,6 @@ void main() {
   e2e_pipeline_tests.main();
   video_frame_timing_tests.main();
   crash_loop_guard_tests.main();
+  frame_colour_tests.main();
   date_stamp_large_library_tests.main();
 }
