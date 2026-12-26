@@ -9,6 +9,7 @@ import 'package:agelapse/models/video_codec.dart';
 import 'package:agelapse/services/cancellation_token.dart';
 import 'package:agelapse/services/database_helper.dart';
 import 'package:agelapse/services/database_import_ffi.dart';
+import 'package:agelapse/services/video_compile_coordinator.dart';
 import 'package:agelapse/services/video_frame_check.dart';
 import 'package:agelapse/utils/dir_utils.dart';
 import 'package:agelapse/utils/test_mode.dart' as test_config;
@@ -125,13 +126,20 @@ void main() {
   }
 
   /// Compiles and says what every try gave.
-  Future<({String text, bool known, bool exact, int encodeMs, int checkMs})>
+  Future<
+    ({
+      String text,
+      bool known,
+      bool exact,
+      int encodeMs,
+      int checkMs,
+      double cpu,
+    })
+  >
   compile(int id, VideoCodec codec) async {
     final tries = <(String, int?, int)>[];
     final clock = Stopwatch()..start();
-    var encodedAt = 0;
     VideoUtils.debugAfterEncode = (encoder, output) async {
-      if (encodedAt == 0) encodedAt = clock.elapsedMilliseconds;
       int? handed;
       await for (final file in output.parent.list()) {
         if (file is File &&
@@ -144,7 +152,12 @@ void main() {
       tries.add((encoder.split(' ').skip(1).join(' '), handed, wrote));
     };
     final published = await VideoUtils.createTimelapseFromProjectId(id, null);
-    final total = clock.elapsedMilliseconds;
+    final encodeMs = clock.elapsedMilliseconds;
+    final cpu = await cpuSeconds();
+    final from = clock.elapsedMilliseconds;
+    await VideoCompileCoordinator.instance.settled;
+    final checkMs = clock.elapsedMilliseconds - from;
+    final used = await cpuSeconds() - cpu;
     VideoUtils.debugAfterEncode = null;
     final wrote = tries.where((t) => t.$3 > 0).toList();
     final handed = wrote.isEmpty ? null : wrote.first.$2;
@@ -166,8 +179,9 @@ void main() {
       // The last command does not count the frames handed over.
       known: !published || handed != null,
       exact: published && wrote.length == 1 && handed == decoded,
-      encodeMs: encodedAt,
-      checkMs: total - encodedAt,
+      encodeMs: encodeMs,
+      checkMs: checkMs,
+      cpu: used,
     );
   }
 
@@ -209,7 +223,10 @@ void main() {
                   continue;
                 }
                 for (final fps in [1, 7, 24, 30, 60]) {
-                  if (clock.elapsed > const Duration(minutes: 45)) continue;
+                  if (clock.elapsed >
+                      Duration(minutes: Platform.isIOS ? 45 : 20)) {
+                    continue;
+                  }
                   await set(id, {
                     'video_codec': codec.name,
                     'background_color': alpha ? '#TRANSPARENT' : '#000000',
@@ -265,13 +282,14 @@ void main() {
     'what the check costs',
     (tester) async {
       await launchApp(tester);
+      final clock = Stopwatch()..start();
       for (final (width, height, photos, fps) in [
         (1080, 1920, 300, 30),
         (1080, 1920, 3000, 30),
         (1080, 1920, 300, 1),
         (2160, 3840, 300, 30),
-        if (Platform.isMacOS) (2160, 3840, 3000, 30),
         if (Platform.isMacOS) (2160, 3840, 300, 1),
+        if (Platform.isMacOS) (2160, 3840, 3000, 30),
       ]) {
         final id = await project(
           width: width,
@@ -281,6 +299,8 @@ void main() {
           textured: true,
         );
         for (final codec in [VideoCodec.h264, VideoCodec.hevc]) {
+          // Software HEVC on a runner is far slower than any user's Mac.
+          if (clock.elapsed > const Duration(minutes: 40)) continue;
           await set(id, {
             'video_codec': codec.name,
             'video_resolution': width == 2160 ? '4K' : '1080p',
@@ -300,8 +320,21 @@ void main() {
             'COST ${width}x$height ${codec.name} photos=$photos fps=$fps '
             'encode=${result.encodeMs} ms check=${result.checkMs} ms '
             '${(100 * result.checkMs / result.encodeMs).toStringAsFixed(1)} % '
+            'cpu=${result.cpu.toStringAsFixed(1)} s '
             'rss before=${before >> 20} peak=${peak >> 20} MB '
             'started=${started.toIso8601String()} ${result.text}',
+          );
+          if (photos > 300) continue;
+          // What a new export waits for when it comes during the check.
+          await VideoUtils.createTimelapseFromProjectId(id, null);
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          final checking = VideoCompileCoordinator.instance.isChecking;
+          final stop = Stopwatch()..start();
+          await VideoCompileCoordinator.instance.cancelAll('test');
+          // ignore: avoid_print
+          print(
+            'STOP ${width}x$height ${codec.name} checking=$checking '
+            '${stop.elapsedMilliseconds} ms',
           );
         }
         await remove(id);
@@ -310,6 +343,30 @@ void main() {
     timeout: const Timeout(Duration(minutes: 90)),
     skip: skip,
   );
+}
+
+/// Processor time used by the app and the system's decoder, on macOS.
+Future<double> cpuSeconds() async {
+  if (!Platform.isMacOS) return 0;
+  final ps = await Process.run('ps', ['-axo', 'cputime=,comm=']);
+  var total = 0.0;
+  for (final line in '${ps.stdout}'.split('\n')) {
+    if (!line.toLowerCase().contains('agelapse') &&
+        !line.contains('VTDecoder')) {
+      continue;
+    }
+    for (final (i, part)
+        in line
+            .trim()
+            .split(RegExp(r'\s+'))
+            .first
+            .split(':')
+            .reversed
+            .indexed) {
+      total += double.parse(part) * const [1, 60, 3600][i];
+    }
+  }
+  return total;
 }
 
 Future<void> set(int id, Map<String, String> settings) async {

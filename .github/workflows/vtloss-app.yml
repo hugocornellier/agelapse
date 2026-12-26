@@ -5,58 +5,10 @@ on:
     branches: ['ci/vtloss-app']
     paths: ['.github/workflows/vtloss-app.yml']
 jobs:
-  linux:
-    name: Format, analyze, unit tests
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v7
-
-      # Unit tests build window_manager's native library, which needs GTK.
-      - name: Install Linux dependencies
-        timeout-minutes: 30
-        uses: ./.github/actions/install-linux-deps
-        with:
-          packages: libgtk-3-dev
-
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: 3.50.4
-          cache: true
-
-      - name: Install dependencies
-        run: flutter pub get --enforce-lockfile
-
-      - name: Verify formatting
-        run: |
-          bash tool/check_format.sh || { dart format . > /dev/null; git diff; exit 1; }
-
-      - name: Analyze
-        if: ${{ !cancelled() }}
-        run: flutter analyze --fatal-infos .
-
-      # The first test run builds OpenCV from a source download. Retrying one
-      # small test covers that download without ever retrying the real suite.
-      - name: Prewarm unit test build
-        if: ${{ !cancelled() }}
-        run: |
-          for attempt in 1 2 3; do
-            flutter test test/utils/test_mode_test.dart && exit 0
-            echo "unit test build attempt $attempt failed, retrying in $((attempt * 30))s..."
-            [ "$attempt" -eq 3 ] && exit 1
-            sleep $((attempt * 30))
-          done
-
-      - name: Run unit tests
-        if: ${{ !cancelled() }}
-        run: flutter test
-
   integration-macos:
     name: Integration macOS
-    needs: linux
     runs-on: macos-15
-    timeout-minutes: 180
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
         with: {ref: ci/vtloss-app}
@@ -108,8 +60,14 @@ jobs:
             sleep $((attempt * 30))
           done
 
-      - name: Tools for checking
-        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg 2>&1 | tail -2
+      - name: What the check costs (first, on a fresh machine)
+        if: ${{ !cancelled() }}
+        run: |
+          R=0
+          flutter test integration_test/vtloss_forms_test.dart --plain-name 'what the check costs' -d macos --reporter expanded > cost.log 2>&1 || R=$?
+          grep -E "^(.*)(COST |STOP )" cost.log | cut -c1-400 || true
+          grep -E "All tests|Some tests|EXCEPTION|TimeoutException" cost.log || tail -40 cost.log
+          exit $R
       - name: New test
         if: ${{ !cancelled() }}
         run: |
@@ -123,26 +81,15 @@ jobs:
           grep -c "Frame check: decoded" video.log || true
           grep -E "Encoder '.*failed|not checked" video.log | sort | uniq -c | head -40
           exit $R
-      - name: Exports under load, with the fix
+      - name: Frames handed over, written and decoded, for every form of the command
         if: ${{ !cancelled() }}
         run: |
-          python3 ci_vtloss/stress.py --ff $PWD/assets/ffmpeg/mac/ffmpeg --work $RUNNER_TEMP/bg --runs 100000 --secs 900 --jobs 3 --tag bg > bg.txt 2>&1 & BG=$!
-          flutter test integration_test/vtloss_stress_test.dart -d macos --reporter expanded > app.log 2>&1 || true
-          grep -E "APPSUM|All tests|Some tests" app.log || tail -40 app.log
-          echo "good checks: $(grep -c "Frame check: decoded 30 of 30" app.log)"
-          grep -E "Encoder '.*failed|not checked" app.log | sed -E 's/[0-9]+ ms//; s/0x[0-9a-f]+//' | sort | uniq -c | sort -rn | head -20
-          pkill -P $BG || true
-          kill $BG || true
-          tail -3 bg.txt
-      - name: Each encoder choice, size and speed, and the cost of each check
-        if: ${{ !cancelled() }}
-        run: bash ci_vtloss/timing.sh $PWD/assets/ffmpeg/mac/ffmpeg $RUNNER_TEMP/timing
-      - name: Stress of each choice
-        if: ${{ !cancelled() }}
-        run: |
-          for c in h264 hevc hevc10; do for sw in "-allow_sw 0" "-require_sw 1"; do
-            python3 ci_vtloss/stress.py --ff $PWD/assets/ffmpeg/mac/ffmpeg --work $RUNNER_TEMP/st --runs 240 --secs 200 --jobs 4 --codec $c --sw "$sw" --tag new | cut -c1-300 | tail -8
-          done; done
+          R=0
+          flutter test integration_test/vtloss_forms_test.dart --plain-name 'every form of the command' -d macos --reporter expanded > forms.log 2>&1 || R=$?
+          grep -E "^(.*)(FORMSUM|FORM WRONG|FORM unknown)" forms.log | cut -c1-400 || true
+          grep -c "FORM ok" forms.log || true
+          grep -E "All tests|Some tests|EXCEPTION|TimeoutException" forms.log || tail -40 forms.log
+          exit $R
       - name: New test fails without the fix
         if: ${{ !cancelled() }}
         run: |
@@ -151,9 +98,8 @@ jobs:
           grep -q "Some tests failed" before.log
   integration-ios:
     name: Integration iOS
-    needs: linux
     runs-on: macos-15
-    timeout-minutes: 180
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v7
         with: {ref: ci/vtloss-app}
@@ -216,6 +162,14 @@ jobs:
             sleep $((attempt * 30))
           done
 
+      - name: What the check costs (first, on a fresh machine)
+        if: ${{ !cancelled() }}
+        run: |
+          R=0
+          flutter test integration_test/vtloss_forms_test.dart --plain-name 'what the check costs' -d "$SIMULATOR_UDID" --reporter expanded > cost.log 2>&1 || R=$?
+          grep -E "^(.*)(COST |STOP )" cost.log | cut -c1-400 || true
+          grep -E "All tests|Some tests|EXCEPTION|TimeoutException" cost.log || tail -40 cost.log
+          exit $R
       - name: New test
         if: ${{ !cancelled() }}
         run: |
@@ -232,13 +186,15 @@ jobs:
           grep -c "Frame check: decoded" video.log || true
           grep -E "Encoder '.*failed|not checked" video.log | sort | uniq -c | head -40
           exit $R
-      - name: Exports in a row
+      - name: Frames handed over, written and decoded, for every form of the command
         if: ${{ !cancelled() }}
         run: |
-          flutter test integration_test/vtloss_stress_test.dart -d "$SIMULATOR_UDID" --reporter expanded > app.log 2>&1 || true
-          grep -E "APPSUM|All tests|Some tests" app.log || tail -40 app.log
-          echo "good checks: $(grep -c "Frame check: decoded 30 of 30" app.log)"
-          grep -E "Encoder '.*failed|not checked" app.log | sed -E 's/[0-9]+ ms//; s/0x[0-9a-f]+//' | sort | uniq -c | sort -rn | head -20
+          R=0
+          flutter test integration_test/vtloss_forms_test.dart --plain-name 'every form of the command' -d "$SIMULATOR_UDID" --reporter expanded > forms.log 2>&1 || R=$?
+          grep -E "^(.*)(FORMSUM|FORM WRONG|FORM unknown)" forms.log | cut -c1-400 || true
+          grep -c "FORM ok" forms.log || true
+          grep -E "All tests|Some tests|EXCEPTION|TimeoutException" forms.log || tail -40 forms.log
+          exit $R
       - name: New test fails without the fix
         if: ${{ !cancelled() }}
         run: |
