@@ -17,6 +17,7 @@ import '../services/thumbnail_service.dart';
 import '../services/user_data_jobs.dart';
 import 'dir_utils.dart';
 import 'linked_source_utils.dart';
+import 'photo_fingerprint.dart';
 import 'capture_timezone.dart';
 import 'utils.dart';
 
@@ -146,7 +147,8 @@ class ProjectUtils {
   ///   before the soft-delete so the sync service will not reimport the file.
   ///   The tombstone is removed again by [restoreImage] if the user restores.
   /// - `direct_import`: the external source file is NOT deleted at soft-delete
-  ///   time. Deletion is deferred to [permanentlyDeleteImage]. If the user
+  ///   time. Deletion is deferred to [permanentlyDeleteImage]. Until then the
+  ///   sync service knows the file by its row in Recently Deleted. If the user
   ///   re-imports the same file via the picker before the retention window
   ///   expires, the importer creates a fresh row (the soft-deleted row stays in
   ///   Recently Deleted until it ages out; fingerprint dedup is intentionally
@@ -380,7 +382,8 @@ class ProjectUtils {
   ///
   /// [interactive] is false for the launch-time purge: a photo in
   /// Pictures/AgeLapse that needs the user's consent to delete is then left
-  /// in the gallery and no longer tracked.
+  /// in the gallery and no longer tracked. The original of a photo imported
+  /// by hand from the linked folder stays there and is not imported again.
   static Future<PermDeleteOutcome> permanentlyDeleteImage(
     File image,
     int projectId, {
@@ -526,6 +529,12 @@ class ProjectUtils {
 
     final sourceLocationType = originalInfo?['sourceLocationType'] as String?;
     final sourceRelativePath = originalInfo?['sourceRelativePath'] as String?;
+    // The original is still in the linked folder, or may be: the sync service
+    // must not import it again now that the row is gone.
+    bool originalMayRemain =
+        sourceLocationType == 'camera_capture' &&
+        sourceRelativePath != null &&
+        sourceRelativePath.trim().isNotEmpty;
 
     if (sourceLocationType == 'direct_import' &&
         sourceRelativePath != null &&
@@ -561,10 +570,43 @@ class ProjectUtils {
             } else {
               try {
                 final File externalFile = File(externalPath);
-                if (await externalFile.exists()) {
+                if (!await externalFile.exists()) {
+                  // Gone with its folder: a drive that is not connected.
+                  originalMayRemain = !await Directory(
+                    linkedConfig.rootPath,
+                  ).exists();
+                } else if (fingerprint != null &&
+                    fingerprint.isNotEmpty &&
+                    await PhotoFingerprint.compute(externalPath) !=
+                        fingerprint) {
+                  // Not the file that was imported, so it is not ours to
+                  // delete. Written after the photo was deleted, it is a new
+                  // photo and the sync service may import it.
+                  final int? deletedAt = originalInfo?['deletedAt'] as int?;
+                  final int changedAt = LinkedSourceUtils.lastChange(
+                    await externalFile.stat(),
+                  );
+                  if (deletedAt != null && changedAt <= deletedAt) {
+                    sensitiveFilesAllGone = false;
+                    originalMayRemain = true;
+                  }
+                  LogService.instance.log(
+                    "Kept linked source file, it changed since its import: "
+                    "$externalPath",
+                  );
+                } else if (!interactive) {
+                  // Nobody asked for the user's own file to be deleted. It
+                  // counts as success: it was never ours to clean up.
+                  originalMayRemain = true;
+                  LogService.instance.log(
+                    "Kept linked source file, its photo ran out in Recently "
+                    "Deleted: $externalPath",
+                  );
+                } else {
                   await externalFile.delete();
                   if (await externalFile.exists()) {
                     sensitiveFilesAllGone = false;
+                    originalMayRemain = true;
                     LogService.instance.log(
                       "Linked source file still on disk after delete: $externalPath",
                     );
@@ -576,6 +618,7 @@ class ProjectUtils {
                 }
               } catch (e) {
                 sensitiveFilesAllGone = false;
+                originalMayRemain = true;
                 LogService.instance.log(
                   "Failed to delete linked source file $externalPath: $e",
                 );
@@ -590,9 +633,9 @@ class ProjectUtils {
       }
     }
 
-    final String? linkedTombstonePath = _linkedSourceTombstonePath(
-      originalInfo,
-    );
+    final String? linkedTombstonePath = originalMayRemain
+        ? sourceRelativePath
+        : _linkedSourceTombstonePath(originalInfo);
     if (linkedTombstonePath != null) {
       try {
         await DB.instance.insertDeletedLinkedSource(
