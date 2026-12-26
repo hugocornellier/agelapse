@@ -11,6 +11,7 @@ import 'package:agelapse/services/frame_colour_service.dart';
 import 'package:agelapse/utils/colour_profile.dart';
 import 'package:agelapse/utils/dir_utils.dart';
 import 'package:agelapse/utils/format_decode_utils.dart';
+import 'package:agelapse/utils/platform_utils.dart';
 import 'package:agelapse/utils/stabilizer_utils/stabilizer_utils.dart';
 import 'package:agelapse/utils/test_mode.dart' as test_config;
 import 'package:agelapse/utils/video_utils.dart';
@@ -41,7 +42,8 @@ void main() {
   const hidden = [20, 90, 220];
   // The same in all colour spaces.
   const greys = [16, 32, 64, 128];
-  final frameSpace = Platform.isLinux
+  // FFmpeg can convert Display P3, except the one of a Linux system.
+  final frameSpace = Platform.isLinux && !isFlatpak
       ? FrameColour.srgb
       : FrameColour.displayP3;
 
@@ -392,7 +394,11 @@ void main() {
         final frame = await File(path).readAsBytes();
         expect(
           readFrameColour(frame),
-          i == 1 ? (Platform.isLinux ? isNull : FrameColour.srgb) : frameSpace,
+          i != 1
+              ? frameSpace
+              : frameSpace == FrameColour.srgb
+              ? isNull
+              : FrameColour.srgb,
         );
         if (readFrameColour(frame) != null) {
           expectNear(meanSrgb(frame, 0.3, 0.3, 0.7, 0.7), inSrgb, 1);
