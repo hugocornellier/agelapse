@@ -42,7 +42,7 @@ class _CheckForUpdatesSettingState extends State<CheckForUpdatesSetting> {
         return BoolSettingSwitch(
           key: const ValueKey('check-for-updates-switch'),
           title: 'Check for updates',
-          initialValue: value,
+          value: value,
           showInfo: true,
           infoContent: CheckForUpdatesSetting.description,
           onChanged: (on) {

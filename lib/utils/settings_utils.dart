@@ -51,42 +51,33 @@ class SettingsUtil {
     return result;
   }
 
-  static Future<bool> loadEnableGrid() async =>
-      _loadBoolSetting('enable_grid', null, false);
-
   static Future<String> loadCameraFlash(String projectId) async =>
       _loadStringSetting('camera_flash', projectId, "auto");
 
   static Future<bool> loadSaveToCameraRoll() =>
-      _loadBoolSetting('save_to_camera_roll', null, false);
+      _loadBoolSetting('save_to_camera_roll', DB.globalSettingFlag, false);
 
   static Future<bool> loadWatermarkSetting(String projectId) async =>
       _loadBoolSetting('enable_watermark', projectId, false);
 
   static Future<bool> loadNotificationSetting() async =>
-      _loadBoolSetting('enable_notifications', null, true);
+      _loadBoolSetting('enable_notifications', DB.globalSettingFlag, true);
 
-  static Future<String> loadWatermarkPosition() async {
-    try {
-      return Utils.capitalizeFirstLetter(
-        await DB.instance.getSettingValueByTitle('watermark_position'),
-      );
-    } catch (e) {
-      return fallbackWatermarkPosition;
-    }
-  }
+  static Future<String> loadWatermarkPosition() => _loadSetting(
+    'watermark_position',
+    DB.globalSettingFlag,
+    fallbackWatermarkPosition,
+    Utils.capitalizeFirstLetter,
+  );
 
-  static Future<String> loadWatermarkOpacity() async =>
-      _loadStringSetting('watermark_opacity', null, fallbackWatermarkOpacity);
+  static Future<String> loadWatermarkOpacity() async => _loadStringSetting(
+    'watermark_opacity',
+    DB.globalSettingFlag,
+    fallbackWatermarkOpacity,
+  );
 
-  static Future<int> loadFramerate(String projectId) async {
-    try {
-      var data = await DB.instance.getSettingByTitle('framerate', projectId);
-      return int.tryParse(data?['value']) ?? fallbackFramerate;
-    } catch (e) {
-      return fallbackFramerate;
-    }
-  }
+  static Future<int> loadFramerate(String projectId) =>
+      _loadIntSetting('framerate', projectId, fallbackFramerate);
 
   static Future<String> loadAspectRatio(String projectId) async {
     return await DB.instance.getSettingValueByTitle('aspect_ratio', projectId);
@@ -200,19 +191,14 @@ class SettingsUtil {
   static Future<void> setHasSeenGuideModeTutToTrue(String projectIdStr) async =>
       _setBoolToTrue('has_seen_guide_mode_tut', projectIdStr);
 
-  static Future<int> loadGridAxisCount(String projectId) async {
-    try {
-      final String s = await DB.instance.getSettingValueByTitle(
+  static Future<int> loadGridAxisCount(String projectId) =>
+      _loadIntSettingClamped(
         'gridAxisCount',
         projectId,
+        4,
+        1,
+        isDesktop ? 12 : 6,
       );
-      final int parsed = int.tryParse(s) ?? 4;
-      final int maxSteps = isDesktop ? 12 : 6;
-      return parsed.clamp(1, maxSteps);
-    } catch (_) {
-      return 4;
-    }
-  }
 
   /// Load gallery grid mode: 'auto' or 'manual'
   static Future<String> loadGalleryGridMode(String projectId) async =>
@@ -259,25 +245,17 @@ class SettingsUtil {
 
   /// Load background color setting (per-project).
   /// Returns hex string like '#FF0000' for red, or '#TRANSPARENT' for transparent.
-  static Future<String> loadBackgroundColor(String projectId) async {
-    try {
-      final value = await DB.instance.getSettingValueByTitle(
-        'background_color',
-        projectId,
-      );
-      // Check for transparent value
-      if (isTransparent(value)) {
-        return transparentBackgroundValue;
-      }
-      // Validate hex format
-      if (value.startsWith('#') && (value.length == 7 || value.length == 9)) {
-        return value.toUpperCase();
-      }
-      return fallbackBackgroundColor;
-    } catch (e) {
-      return fallbackBackgroundColor;
-    }
-  }
+  static Future<String> loadBackgroundColor(String projectId) => _loadSetting(
+    'background_color',
+    projectId,
+    fallbackBackgroundColor,
+    (value) {
+      if (isTransparent(value)) return transparentBackgroundValue;
+      final isHex =
+          value.startsWith('#') && (value.length == 7 || value.length == 9);
+      return isHex ? value.toUpperCase() : null;
+    },
+  );
 
   /// Save background color setting (per-project).
   /// Expects hex string like '#FF0000' for red.
@@ -297,20 +275,12 @@ class SettingsUtil {
   /// Load lossless storage setting (per-project).
   /// When enabled, stabilized frames preserve source bit depth (up to 16-bit).
   /// 'auto' resolves to true on desktop, false on mobile.
-  static Future<bool> loadLosslessStorage(String projectId) async {
-    try {
-      final value = await DB.instance.getSettingValueByTitle(
-        'lossless_storage',
-        projectId,
-      );
-      if (value == 'auto') {
-        return isDesktop;
-      }
-      return value.toLowerCase() == 'true';
-    } catch (e) {
-      return isDesktop;
-    }
-  }
+  static Future<bool> loadLosslessStorage(String projectId) => _loadSetting(
+    'lossless_storage',
+    projectId,
+    isDesktop,
+    (value) => value == 'auto' ? isDesktop : value.toLowerCase() == 'true',
+  );
 
   /// Save lossless storage setting (per-project).
   static Future<void> setLosslessStorage(String projectId, bool enabled) async {
@@ -329,23 +299,12 @@ class SettingsUtil {
   /// Load video codec setting (per-project).
   /// If the stored codec is not available on this platform, returns h264
   /// without overwriting the DB (preserves the setting for other platforms).
-  static Future<VideoCodec> loadVideoCodec(String projectId) async {
-    try {
-      final value = await DB.instance.getSettingValueByTitle(
-        'video_codec',
-        projectId,
-      );
-      final codec = VideoCodec.fromString(value);
-      if (!VideoCodec.availableCodecs(
-        isTransparentVideo: false,
-      ).contains(codec)) {
-        return VideoCodec.h264;
-      }
-      return codec;
-    } catch (e) {
-      return VideoCodec.h264;
-    }
-  }
+  static Future<VideoCodec> loadVideoCodec(String projectId) =>
+      _loadSetting('video_codec', projectId, VideoCodec.h264, (value) {
+        final codec = VideoCodec.fromString(value);
+        final available = VideoCodec.availableCodecs(isTransparentVideo: false);
+        return available.contains(codec) ? codec : null;
+      });
 
   /// Save video codec setting (per-project).
   static Future<void> saveVideoCodec(String projectId, VideoCodec codec) async {
@@ -365,17 +324,13 @@ class SettingsUtil {
 
   /// Load video background setting (per-project).
   /// Only relevant when stabilized PNGs have alpha channel.
-  static Future<VideoBackground> loadVideoBackground(String projectId) async {
-    try {
-      final value = await DB.instance.getSettingValueByTitle(
+  static Future<VideoBackground> loadVideoBackground(String projectId) =>
+      _loadSetting(
         'video_background',
         projectId,
+        const VideoBackground.transparent(),
+        VideoBackground.fromString,
       );
-      return VideoBackground.fromString(value);
-    } catch (e) {
-      return const VideoBackground.transparent();
-    }
-  }
 
   /// Save video background setting (per-project).
   static Future<void> saveVideoBackground(
@@ -538,6 +493,10 @@ class SettingsUtil {
 
       return defaultValue;
     } catch (e) {
+      LogService.instance.log(
+        '[Settings] Could not load $settingKey ($projectId), '
+        'using $defaultValue: $e',
+      );
       return defaultValue;
     }
   }
@@ -609,43 +568,53 @@ class SettingsUtil {
 
   // ==================== Private Helpers ====================
 
-  static Future<bool> _loadBoolSetting(
+  /// Reads one setting and converts it with [parse]. Every loader that has a
+  /// fallback goes through here.
+  ///
+  /// [projectId] is the project's id, or [DB.globalSettingFlag] for a setting
+  /// all projects share. A setting that was never saved comes back from the
+  /// database with its own default ([DB.defaultValues]). [fallback] is only for
+  /// a value that cannot be read, which is logged, or that [parse] rejects by
+  /// returning null.
+  static Future<T> _loadSetting<T extends Object>(
     String key,
-    String? projectId,
-    bool defaultValue,
+    String projectId,
+    T fallback,
+    T? Function(String value) parse,
   ) async {
     try {
-      final s = await DB.instance.getSettingValueByTitle(key, projectId);
-      return bool.tryParse(s) ?? defaultValue;
-    } catch (_) {
-      return defaultValue;
+      final value = await DB.instance.getSettingValueByTitle(key, projectId);
+      return parse(value) ?? fallback;
+    } catch (e) {
+      LogService.instance.log(
+        '[Settings] Could not load $key ($projectId), using $fallback: $e',
+      );
+      return fallback;
     }
   }
+
+  static Future<bool> _loadBoolSetting(
+    String key,
+    String projectId,
+    bool fallback,
+  ) => _loadSetting(key, projectId, fallback, bool.tryParse);
 
   static Future<String> _loadStringSetting(
     String key,
-    String? projectId,
-    String defaultValue,
-  ) async {
-    try {
-      return await DB.instance.getSettingValueByTitle(key, projectId);
-    } catch (_) {
-      return defaultValue;
-    }
-  }
+    String projectId,
+    String fallback,
+  ) => _loadSetting(key, projectId, fallback, (value) => value);
 
   static Future<String> _loadNonEmptyStringSetting(
     String key,
-    String? projectId,
-    String defaultValue,
-  ) async {
-    try {
-      final s = await DB.instance.getSettingValueByTitle(key, projectId);
-      return s.isNotEmpty ? s : defaultValue;
-    } catch (_) {
-      return defaultValue;
-    }
-  }
+    String projectId,
+    String fallback,
+  ) => _loadSetting(
+    key,
+    projectId,
+    fallback,
+    (value) => value.isEmpty ? null : value,
+  );
 
   static Future<void> _setBoolToTrue(String key, String projectIdStr) async {
     await DB.instance.setSettingByTitle(key, 'true', projectIdStr);
@@ -653,44 +622,28 @@ class SettingsUtil {
 
   static Future<int> _loadIntSetting(
     String key,
-    String? projectId,
-    int defaultValue,
-  ) async {
-    try {
-      final s = await DB.instance.getSettingValueByTitle(key, projectId);
-      return int.tryParse(s) ?? defaultValue;
-    } catch (_) {
-      return defaultValue;
-    }
-  }
+    String projectId,
+    int fallback,
+  ) => _loadSetting(key, projectId, fallback, int.tryParse);
 
   static Future<double> _loadDoubleSetting(
     String key,
-    String? projectId,
-    double defaultValue,
-  ) async {
-    try {
-      final s = await DB.instance.getSettingValueByTitle(key, projectId);
-      return double.tryParse(s) ?? defaultValue;
-    } catch (_) {
-      return defaultValue;
-    }
-  }
+    String projectId,
+    double fallback,
+  ) => _loadSetting(key, projectId, fallback, double.tryParse);
 
   static Future<int> _loadIntSettingClamped(
     String key,
     String projectId,
-    int defaultValue,
+    int fallback,
     int min,
     int max,
-  ) async {
-    try {
-      final s = await DB.instance.getSettingValueByTitle(key, projectId);
-      return (int.tryParse(s) ?? defaultValue).clamp(min, max);
-    } catch (_) {
-      return defaultValue;
-    }
-  }
+  ) => _loadSetting(
+    key,
+    projectId,
+    fallback,
+    (value) => (int.tryParse(value) ?? fallback).clamp(min, max),
+  );
 
   static Future<String> _loadOffsetAxis(
     String projectId,

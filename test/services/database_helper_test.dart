@@ -10,7 +10,6 @@ void main() {
       expect(DB.defaultValues, isNotEmpty);
       expect(DB.defaultValues['theme'], 'dark');
       expect(DB.defaultValues['framerate'], '14');
-      expect(DB.defaultValues['enable_grid'], 'true');
       expect(DB.defaultValues['save_to_camera_roll'], 'false');
       expect(DB.defaultValues['camera_mirror'], 'true');
       expect(DB.defaultValues['default_project'], 'none');
@@ -214,10 +213,6 @@ void main() {
       expect(DB.defaultValues['camera_mirror'], 'true');
     });
 
-    test('grid is enabled by default', () {
-      expect(DB.defaultValues['enable_grid'], 'true');
-    });
-
     test('grid axis count is reasonable', () {
       final gridAxisCount = int.parse(DB.defaultValues['gridAxisCount']!);
       expect(gridAxisCount, greaterThanOrEqualTo(2));
@@ -250,7 +245,6 @@ void main() {
   group('DB Boolean Settings', () {
     test('all boolean settings use string true/false', () {
       final boolSettings = [
-        'enable_grid',
         'save_to_camera_roll',
         'camera_mirror',
         'enable_notifications',
