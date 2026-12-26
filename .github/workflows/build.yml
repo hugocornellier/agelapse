@@ -206,6 +206,10 @@ jobs:
             sleep $((attempt * 30))
           done
 
+      - name: Check that iOS release can ask for photo access
+        if: matrix.flutter-channel == 'stable'
+        run: bash tool/check_ios_photo_permission.sh build/ios/iphoneos/Runner.app
+
   build-macos:
     name: Build macOS (${{ matrix.flutter-channel }})
     runs-on: macos-15
