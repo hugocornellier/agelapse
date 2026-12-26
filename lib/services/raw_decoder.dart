@@ -122,7 +122,8 @@ class RawDecoder {
   /// Resolve FFmpeg binary path for desktop platforms.
   static Future<String> _resolveFfmpegPath() async {
     if (Platform.isMacOS || Platform.isLinux) {
-      // Check common locations
+      // Check common locations. In the Flatpak this is the runtime's ffmpeg:
+      // the app's own only reads PNG frames.
       for (final p in [
         '/usr/local/bin/ffmpeg',
         '/opt/homebrew/bin/ffmpeg',
@@ -130,9 +131,6 @@ class RawDecoder {
       ]) {
         if (await File(p).exists()) return p;
       }
-      // Flatpak location
-      const flatpakPath = '/app/lib/ffmpeg/bin/ffmpeg';
-      if (await File(flatpakPath).exists()) return flatpakPath;
     }
     return 'ffmpeg'; // Fall back to PATH
   }
