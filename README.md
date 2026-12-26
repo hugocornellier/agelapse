@@ -47,6 +47,10 @@ AgeLapse takes a raw photo, detects a set of landmarks on the person (eyes for f
 - Updated detection engine for faces, poses, cats and dogs, and a new desktop camera version.
 - Photos that are already stabilized are left as they are. New photos use the updated models.
 
+#### Bug Fixes
+- "Save to camera roll" works again on iPhone and Android. If you turned it on earlier, new photos are now copied to your gallery. You can turn it off in Settings > Camera.
+- Settings switches that jumped back after a tap, and settings that did not show the saved value (notifications, watermark opacity, framerate).
+
 ### v2.8.0 (December 2026)
 
 #### New Features
