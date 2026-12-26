@@ -240,6 +240,7 @@ class SettingsSheetState extends State<SettingsSheet> {
     // Listen for changes to custom resolution fields
     _customWidthController.addListener(_onCustomResolutionFieldChanged);
     _customHeightController.addListener(_onCustomResolutionFieldChanged);
+    CameraRoll.turnedOffCount.addListener(_onCameraRollTurnedOff);
     _blurZoomFocusNode.addListener(_onBlurZoomFocusChanged);
     _blurStrengthFocusNode.addListener(_onBlurStrengthFocusChanged);
     // Defer initialization until after the first frame to allow
@@ -249,6 +250,10 @@ class SettingsSheetState extends State<SettingsSheet> {
       _init();
     });
   }
+
+  /// A photo that was just taken was refused.
+  void _onCameraRollTurnedOff() =>
+      setStateIfMounted(() => _saveToCameraRoll = false);
 
   void _onCustomResolutionFieldChanged() {
     if (!_isCustomResolution) return;
@@ -264,6 +269,7 @@ class SettingsSheetState extends State<SettingsSheet> {
   void dispose() {
     _customWidthController.removeListener(_onCustomResolutionFieldChanged);
     _customHeightController.removeListener(_onCustomResolutionFieldChanged);
+    CameraRoll.turnedOffCount.removeListener(_onCameraRollTurnedOff);
     _customWidthController.dispose();
     _customHeightController.dispose();
     _galleryCustomFormatController.dispose();
@@ -3778,6 +3784,7 @@ class SettingsSheetState extends State<SettingsSheet> {
         }
         return;
       }
+      setStateIfMounted(() => _saveToCameraRoll = true);
     }
     await _saveGlobalSetting(CameraRoll.settingKey, value.toString());
   }

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:agelapse/services/database_helper.dart';
 import 'package:agelapse/services/theme_provider.dart';
 import 'package:agelapse/theme/theme.dart';
+import 'package:agelapse/utils/camera_roll.dart';
 import 'package:agelapse/utils/dir_utils.dart';
 import 'package:agelapse/utils/navigator_key.dart';
 import 'package:agelapse/utils/test_mode.dart' as test_config;
@@ -312,6 +313,55 @@ void main() {
       expect(shown(tester, title), isFalse);
       expect(await stored(tester), 'false');
       expect(notice, findsOneWidget);
+    });
+
+    testWidgets('a photo is refused while the sheet is open: off', (
+      tester,
+    ) async {
+      fakePhone
+        ..androidVersion = 28
+        ..answer = denied;
+      await save(tester, key, 'true');
+      await openSheet(tester, phone: true);
+      expect(shown(tester, title), isTrue);
+      await tester.runAsync(() async {
+        unawaited(CameraRoll.copyNewPhoto('photo.jpg'));
+        await pumpEventQueue();
+      });
+      await settle(tester);
+      expect(await stored(tester), 'false');
+      expect(notice, findsOneWidget);
+      expect(shown(tester, title), isFalse);
+    });
+
+    testWidgets('a photo is refused, then a waiting tap is allowed: on', (
+      tester,
+    ) async {
+      final first = Completer<void>(), second = Completer<void>();
+      fakePhone
+        ..androidVersion = 28
+        ..answer = denied
+        ..open = first;
+      await save(tester, key, 'true');
+      await openSheet(tester, phone: true);
+      await tester.runAsync(() async {
+        unawaited(CameraRoll.copyNewPhoto('photo.jpg'));
+        await pumpEventQueue();
+      });
+      // Off and on again; that tap has to wait for the photo's question.
+      await tapSwitch(tester, title);
+      await tapSwitch(tester, title);
+      expect(fakePhone.asked, [storage]);
+
+      fakePhone.open = second;
+      first.complete();
+      await settle(tester);
+      expect(fakePhone.asked, [storage, storage]);
+      fakePhone.answer = granted;
+      second.complete();
+      await settle(tester);
+      expect(await stored(tester), 'true');
+      expect(shown(tester, title), isTrue);
     });
 
     testWidgets('an error: on, the next photo asks again', (tester) async {

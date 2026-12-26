@@ -42,6 +42,10 @@ class CameraRoll {
   static const String _notAllowed =
       'AgeLapse is not allowed to add photos to your camera roll';
 
+  /// Goes up each time a refused photo turned the setting off, so that a
+  /// settings sheet that is open can follow.
+  static final ValueNotifier<int> turnedOffCount = ValueNotifier(0);
+
   /// The phone can show one permission question at a time, and a second request
   /// fails while one is open. So one caller at a time.
   static final AsyncMutex _asking = AsyncMutex();
@@ -111,6 +115,7 @@ class CameraRoll {
             navigatorKey.currentContext != null) {
           await DB.instance.setSettingByTitle(settingKey, 'false');
           turnedOff = true;
+          turnedOffCount.value++;
         }
         return access;
       });
