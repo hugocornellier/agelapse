@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:agelapse/services/database_helper.dart';
 import 'package:agelapse/services/face_stabilizer.dart';
 import 'package:agelapse/services/frame_colour_service.dart';
+import 'package:agelapse/services/isolate_pool.dart';
 import 'package:agelapse/services/stabilization_service.dart';
 import 'package:agelapse/services/stabilization_state.dart';
 import 'package:agelapse/services/video_compile_coordinator.dart';
@@ -13,6 +16,7 @@ import 'package:agelapse/utils/stabilizer_utils/stabilizer_utils.dart';
 import 'package:agelapse/utils/test_mode.dart' as test_config;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
+import 'package:opencv_dart/opencv_dart.dart' as cv;
 import 'package:path/path.dart' as p;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -137,6 +141,98 @@ void main() {
     expect(progress, isEmpty);
   });
 
+  test(
+    'repairs all that belongs to a photo, and asks for a new video',
+    () async {
+      await addPhotos(2);
+      final landscape = File(
+        p.join(p.dirname(framesDir), 'landscape', '1000.png'),
+      );
+      final rawThumbnail = File(
+        p.join(await DirUtils.getThumbnailDirPath(projectId), '1000.jpg'),
+      );
+      for (final (file, bytes) in [
+        (landscape, oldFrame),
+        (rawThumbnail, oldThumbnail),
+      ]) {
+        await file.parent.create(recursive: true);
+        await file.writeAsBytes(bytes);
+      }
+      // One in Recently Deleted can come back.
+      expect(await DB.instance.softDeletePhoto(2000, projectId), 1);
+      await DB.instance.setNewVideoNotNeeded(projectId);
+
+      expect(
+        await service.repairProject(projectId, isCancelled: () => false),
+        isTrue,
+      );
+      expect(await isRepaired(1000), isTrue);
+      expect(await isRepaired(2000), isTrue);
+      expect(await readFileFrameColour(landscape.path), frameSpace);
+      for (final file in [rawThumbnail, thumbnail(1000), thumbnail(2000)]) {
+        expect((await readFileColourProfile(file.path)).isDisplayP3, isTrue);
+      }
+      expect(await DB.instance.getNewVideoNeeded(projectId), isNot(0));
+    },
+  );
+
+  test('one at a time, and the next goes on when one is cancelled', () async {
+    await addPhotos(8);
+    final callers = <int>{};
+    final results = await Future.wait([
+      for (var i = 0; i < 4; i++)
+        service.repairProject(
+          projectId,
+          isCancelled: () => i == 0 && callers.isNotEmpty,
+          onProgress: (_, _) => callers.add(i),
+        ),
+    ]);
+    expect(results, everyElement(isTrue));
+    // The others find that it is done.
+    expect(callers, hasLength(2));
+    for (var i = 1; i <= 8; i++) {
+      expect(await isRepaired(i * 1000), isTrue);
+    }
+    expect(await setting(), 'true');
+  });
+
+  // Their colours were right, but the border of a 16 bit frame was near black.
+  test('repairs only the 16 bit frames of sRGB photos', () async {
+    await DB.instance.setSettingByTitle(
+      'background_color',
+      '#1E3A8A',
+      '$projectId',
+    );
+    await addPhotos(2, bytes: plainPhoto);
+    const width = 30, height = 20;
+    final mat = cv.Mat.zeros(height, width, cv.MatType.CV_16UC3);
+    final pixels = Uint16List.sublistView(mat.data);
+    for (var i = 0; i < width * height; i++) {
+      pixels.setAll(
+        i * 3,
+        i % width < 10 ? [138, 58, 30] : [30000, 20000, 10000],
+      );
+    }
+    await frame(1000).writeAsBytes(cv.imencode('.png', mat).$2);
+    mat.dispose();
+
+    expect(
+      await service.repairProject(projectId, isCancelled: () => false),
+      isTrue,
+    );
+    final after = cv.imdecode(
+      await frame(1000).readAsBytes(),
+      cv.IMREAD_UNCHANGED,
+    );
+    final colours = Uint16List.sublistView(after.data);
+    expect(colours.sublist(0, 3), [138 * 257, 58 * 257, 30 * 257]);
+    expect(colours.sublist(20 * 3, 21 * 3), [30000, 20000, 10000]);
+    after.dispose();
+    expect(await frame(2000).readAsBytes(), oldFrame);
+    expect(await thumbnail(2000).readAsBytes(), oldThumbnail);
+    expect(await setting(), 'true');
+  });
+
   test('says nothing when no frame needs it', () async {
     await addPhotos(2, bytes: plainPhoto);
     expect(
@@ -187,6 +283,31 @@ void main() {
     await frame(2000).writeAsBytes(oldFrame);
     expect(await repair(), isTrue);
     expect(await isRepaired(2000), isTrue);
+    expect(await setting(), 'true');
+  });
+
+  // Cancelling the stabilization of one project does it for all.
+  test('tries a frame again when the pool was stopped', () async {
+    await addPhotos(8);
+    final pool = IsolatePool.instance;
+    var isStopped = false;
+    final timer = Timer.periodic(Duration.zero, (timer) {
+      if (pool.busyWorkers == 0) return;
+      timer.cancel();
+      isStopped = true;
+      pool.killAll();
+    });
+    addTearDown(timer.cancel);
+    Future<bool> repair() =>
+        service.repairProject(projectId, isCancelled: () => false);
+    expect(await repair(), isTrue);
+    expect(isStopped, isTrue);
+    expect(await setting(), isNot('true'));
+
+    expect(await repair(), isTrue);
+    for (var i = 1; i <= 8; i++) {
+      expect(await isRepaired(i * 1000), isTrue);
+    }
     expect(await setting(), 'true');
   });
 
@@ -267,9 +388,12 @@ void main() {
     await addPhotos(1);
     final path = frame(1000).path;
     final jpg = p.setExtension(path, '.jpg');
-    File(jpg).writeAsBytesSync(oldThumbnail);
+    final jpgWithoutPool = p.join(framesDir, '2000.jpg');
+    for (final path in [jpg, jpgWithoutPool]) {
+      File(path).writeAsBytesSync(oldThumbnail);
+    }
     final bytes = img.encodePng(img.Image(width: 80, height: 60));
-    for (final (file, write) in <(String, Future<Object?> Function())>[
+    for (final (file, write) in <(String, Future<void> Function())>[
       (path, () => FaceStabilizer.saveBytesToPngFileInIsolate(bytes, path)),
       (
         thumbnail(1000).path,
@@ -279,6 +403,20 @@ void main() {
         ).createStabThumbnail(path, imageBytes: bytes),
       ),
       (jpg, () => StabUtils.writeImagesBytesToJpgFile(bytes, jpg)),
+      // What does it when the pool cannot.
+      (
+        jpgWithoutPool,
+        () async {
+          final port = ReceivePort();
+          await StabUtils.performFileOperationInBackground({
+            'sendPort': port.sendPort,
+            'filePath': jpgWithoutPool,
+            'operation': 'writeJpg',
+            'bytes': bytes,
+          });
+          expect(await port.first, 'File written successfully');
+        },
+      ),
     ]) {
       final before = File(file).readAsBytesSync();
       final reader = File(file).openSync();
@@ -289,7 +427,7 @@ void main() {
     }
     expect(
       Directory(framesDir).listSync().map((e) => p.basename(e.path)),
-      unorderedEquals(['1000.png', '1000.jpg', 'thumbnails']),
+      unorderedEquals(['1000.png', '1000.jpg', '2000.jpg', 'thumbnails']),
     );
   }, skip: Platform.isWindows ? 'It has to write into an open file' : false);
 
@@ -401,6 +539,25 @@ void main() {
     expect(shown.last, isNull);
     expect(stabilization.state, StabilizationState.idle);
     expect(await setting(), 'true');
+  });
+
+  test('a stabilization with nothing after the colours ends', () async {
+    await addPhotos(1);
+    await frame(1000).writeAsBytes([1, 2, 3]);
+    await DB.instance.setNewVideoNotNeeded(projectId);
+    final stabilization = StabilizationService.instance;
+    final states = <StabilizationState>[];
+    final listener = stabilization.progressStream.listen(
+      (progress) => states.add(progress.state),
+    );
+    expect(await stabilization.startStabilization(projectId), isTrue);
+    await pumpEventQueue();
+    await listener.cancel();
+    expect(states.toSet().toList(), [
+      StabilizationState.preparing,
+      StabilizationState.idle,
+    ]);
+    expect(stabilization.state, StabilizationState.idle);
   });
 
   test('a compile passes the progress on', () async {

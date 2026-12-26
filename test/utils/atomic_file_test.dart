@@ -170,27 +170,33 @@ void main() {
     expect(names(), {'1700.jpg'});
   });
 
-  test('writes again what was removed because the clock was set', () async {
-    var asked = 0;
-    final done = await replaceFile(
-      file.path,
-      after,
-      isObsolete: () async {
-        if (asked++ == 0) {
-          await deleteUnfinishedFrames(
-            dir.path,
-            DateTime.now().add(const Duration(days: 1)).microsecondsSinceEpoch,
-          );
-          expect(names(), {'1700.jpg'});
-        }
-        return false;
-      },
-    );
-    expect(done, isTrue);
-    expect(asked, 2);
-    expect(file.readAsBytesSync(), after);
-    expect(names(), {'1700.jpg'});
-  });
+  for (final mayOverwrite in [false, true]) {
+    test('writes again what was removed because the clock was set '
+        '($mayOverwrite)', () async {
+      var asked = 0;
+      final done = await replaceFile(
+        file.path,
+        after,
+        mayOverwrite: mayOverwrite,
+        isObsolete: () async {
+          if (asked++ == 0) {
+            await deleteUnfinishedFrames(
+              dir.path,
+              DateTime.now()
+                  .add(const Duration(days: 1))
+                  .microsecondsSinceEpoch,
+            );
+            expect(names(), {'1700.jpg'});
+          }
+          return false;
+        },
+      );
+      expect(done, isTrue);
+      expect(asked, 2);
+      expect(file.readAsBytesSync(), after);
+      expect(names(), {'1700.jpg'});
+    });
+  }
 
   test('does not make a folder that is gone', () async {
     await expectLater(
