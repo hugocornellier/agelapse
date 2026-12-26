@@ -17,7 +17,10 @@ void main() {
   test(
     'saveStabilizedImage does not composite transparent PNGs onto black',
     () {
-      final src = File('lib/services/face_stabilizer.dart').readAsStringSync();
+      // A Windows checkout ends lines with \r\n.
+      final src = File(
+        'lib/services/face_stabilizer.dart',
+      ).readAsStringSync().replaceAll('\r\n', '\n');
 
       final saveStart = src.indexOf(
         'Future<(bool, Uint8List?)> saveStabilizedImage(',
