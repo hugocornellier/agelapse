@@ -55,14 +55,14 @@ void main() {
   List<int> photoColour(int i) => [(i + 1) * 12, 255 - (i + 1) * 12, 128];
 
   /// A project with [photos] stabilized frames, one per day, each a
-  /// different solid colour. With [solidBackground] the left half of every
-  /// frame is transparent and the video background is a solid colour.
+  /// different solid colour. With a [background] the left half of every
+  /// frame is transparent and that is the video background.
   Future<int> setUpProject(
     WidgetTester tester, {
     required int fps,
     int photos = photoCount,
     bool dateStamp = false,
-    bool solidBackground = false,
+    String? background,
   }) async {
     await launchApp(tester);
     final id = await DB.instance.addProject(
@@ -92,13 +92,13 @@ void main() {
         pid,
       );
     }
-    if (solidBackground) {
+    if (background != null) {
       await DB.instance.setSettingByTitle(
         'background_color',
         '#TRANSPARENT',
         pid,
       );
-      await DB.instance.setSettingByTitle('video_background', '#102030', pid);
+      await DB.instance.setSettingByTitle('video_background', background, pid);
     }
 
     final dir = Directory(
@@ -111,12 +111,12 @@ void main() {
       final image = img.Image(
         width: 1920,
         height: 1080,
-        numChannels: solidBackground ? 4 : 3,
+        numChannels: background != null ? 4 : 3,
       );
       final [r, g, b] = photoColour(i);
       img.fillRect(
         image,
-        x1: solidBackground ? 960 : 0,
+        x1: background != null ? 960 : 0,
         y1: 0,
         x2: 1919,
         y2: 1079,
@@ -161,22 +161,27 @@ void main() {
       (await compileVideo(id)).$1;
 
   /// Decodes [video] and checks that its frames show the photos in order,
-  /// [framesPerPhoto] frames each, beside the solid background. Only where
-  /// ffmpeg can decode a video: the bundled ones cannot.
+  /// [framesPerPhoto] frames each, beside the solid [background] if there is
+  /// one. Only where ffmpeg can decode a video: the bundled ones cannot.
   Future<void> expectPhotos(
     File video, {
     required int photos,
     required int framesPerPhoto,
+    List<int>? background,
   }) async {
     if (!Platform.isLinux) return;
     const width = 32, height = 18;
-    final decoded = await Process.run('ffmpeg', [
-      '-v', 'error', '-i', video.path, '-fps_mode', 'passthrough', //
-      '-vf',
-      'scale=$width:$height:flags=area:in_color_matrix=bt709:in_range=tv,'
-          'format=rgb24',
-      '-f', 'rawvideo', '-', //
-    ], stdoutEncoding: null);
+    Future<ProcessResult> decode(String frameRateOption) =>
+        Process.run('ffmpeg', [
+          '-v', 'error', '-i', video.path, frameRateOption, 'passthrough', //
+          '-vf',
+          'scale=$width:$height:flags=area:in_color_matrix=bt709:in_range=tv,'
+              'format=rgb24',
+          '-f', 'rawvideo', '-', //
+        ], stdoutEncoding: null);
+    var decoded = await decode('-fps_mode');
+    // FFmpeg before 5.1 does not have that option yet.
+    if (decoded.exitCode != 0) decoded = await decode('-vsync');
     final pixels = decoded.stdout as List<int>;
     const frameSize = width * height * 3;
     expect(pixels.length % frameSize, 0, reason: '${decoded.stderr}');
@@ -191,12 +196,13 @@ void main() {
     for (var f = 0; f < pixels.length ~/ frameSize; f++) {
       final [r, g, _] = at(f, 24);
       shown.add(((r + 255 - g) / 24).round() - 1);
-      final background = at(f, 8);
+      if (background == null) continue;
+      final beside = at(f, 8);
       for (var c = 0; c < 3; c++) {
         expect(
-          background[c],
-          closeTo([16, 32, 48][c], 8),
-          reason: 'background of frame $f: $background',
+          beside[c],
+          closeTo(background[c], 8),
+          reason: 'background of frame $f: $beside',
         );
       }
     }
@@ -311,7 +317,47 @@ void main() {
         fps: c.fps,
         photos: c.photos,
         dateStamp: c.stamp,
-        solidBackground: true,
+        background: '#102030',
+      );
+      final (timing, video) = await compileVideo(id);
+      expectTiming(
+        timing,
+        fps: c.fps,
+        outFps: c.outFps,
+        framesPerPhoto: c.framesPerPhoto,
+        photos: c.photos,
+      );
+      await expectPhotos(
+        video,
+        photos: c.photos,
+        framesPerPhoto: c.framesPerPhoto,
+        background: [16, 32, 48],
+      );
+    }, timeout: const Timeout(Duration(minutes: 5)));
+  }
+
+  // FFmpeg before 6.0, which Linux systems can have, cut the first photo by a
+  // frame below 10 photos/s when the photos were the command's only input: a
+  // single photo had 1 frame, and the second of two photos had 2.
+  const singleInputCases =
+      <({int photos, int fps, int outFps, int framesPerPhoto, String look})>[
+        (photos: 1, fps: 1, outFps: 10, framesPerPhoto: 10, look: 'plain'),
+        (photos: 2, fps: 2, outFps: 10, framesPerPhoto: 5, look: 'plain'),
+        (photos: 3, fps: 3, outFps: 12, framesPerPhoto: 4, look: 'plain'),
+        (photos: 5, fps: 7, outFps: 14, framesPerPhoto: 2, look: 'plain'),
+        (photos: 2, fps: 1, outFps: 10, framesPerPhoto: 10, look: 'date stamp'),
+        (photos: 2, fps: 1, outFps: 10, framesPerPhoto: 10, look: 'blur'),
+      ];
+
+  for (final c in singleInputCases) {
+    testWidgets('${c.look}, ${c.photos} photo(s) at ${c.fps} photos/s: '
+        '${c.framesPerPhoto} frame(s) for every photo', (tester) async {
+      final id = await setUpProject(
+        tester,
+        fps: c.fps,
+        photos: c.photos,
+        dateStamp: c.look == 'date stamp',
+        background: c.look == 'blur' ? 'BLURRED' : null,
       );
       final (timing, video) = await compileVideo(id);
       expectTiming(
