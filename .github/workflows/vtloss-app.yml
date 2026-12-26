@@ -123,6 +123,9 @@ jobs:
       - name: Install dependencies
         run: flutter pub get --enforce-lockfile
 
+      - name: The HEIC photo one of the video tests needs
+        run: sed -i '' 's|# - assets/test_fixtures/sample-heic.HEIC|- assets/test_fixtures/sample-heic.HEIC|' pubspec.yaml
+
       - name: Prefetch media_kit native archives
         uses: ./.github/actions/prefetch-media-kit
         with:

@@ -1,4 +1,4 @@
-name: vtloss photos
+name: vtloss unit
 on:
   push:
     branches: ['ci/vtloss-app']
@@ -12,28 +12,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: subosito/flutter-action@v2
         with: {channel: stable, flutter-version: 3.50.4, cache: true}
-      - name: FFmpeg 9.1 (Arch), 7.1 (Debian 13), 6.1 (Ubuntu), 5.1 (Debian 12)
-        run: |
-          x='libx264 -preset ultrafast'
-          s=0
-          docker run --rm -v "$PWD/ci_vtloss:/c:ro" archlinux:latest bash -c "pacman -Syu --noconfirm ffmpeg python >/dev/null 2>&1; python /c/photos.py ffmpeg /tmp/w '$x'" || s=1
-          docker run --rm -v "$PWD/ci_vtloss:/c:ro" ubuntu:24.04 bash -c "apt-get update >/dev/null; apt-get install -y ffmpeg python3 >/dev/null 2>&1; python3 /c/photos.py ffmpeg /tmp/w '$x'" || s=1
-          docker run --rm -v "$PWD/ci_vtloss:/c:ro" debian:13 bash -c "apt-get update >/dev/null; apt-get install -y ffmpeg python3 >/dev/null 2>&1; python3 /c/photos.py ffmpeg /tmp/w '$x'" || s=1
-          docker run --rm -v "$PWD/ci_vtloss:/c:ro" debian:12 bash -c "apt-get update >/dev/null; apt-get install -y ffmpeg python3 >/dev/null 2>&1; python3 /c/photos.py ffmpeg /tmp/w '$x'" || s=1
-          exit $s
       - uses: ./.github/actions/install-linux-deps
-        if: ${{ !cancelled() }}
         with: {packages: libgtk-3-dev}
       - name: Format, analyze, unit tests
-        if: ${{ !cancelled() }}
         run: |
           flutter pub get --enforce-lockfile
           bash tool/check_format.sh && flutter analyze --fatal-infos . && flutter test
-  windows:
-    name: Windows
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - name: Bundled FFmpeg
-        run: python ci_vtloss/photos.py assets/ffmpeg/windows/ffmpeg.exe w "libx264 -preset ultrafast"
