@@ -18,12 +18,11 @@ import '../../widgets/detected_faces_chip.dart';
 import '../../widgets/detected_faces_dialog.dart';
 import '../../utils/dir_utils.dart';
 import '../../utils/utils.dart';
-import '../../utils/camera_utils.dart';
+import '../../utils/camera_roll.dart';
 import '../../utils/settings_utils.dart';
 import '../../utils/date_stamp_utils.dart';
 import '../../utils/capture_timezone.dart';
 import '../../utils/gallery_photo_operations.dart';
-import '../../utils/gallery_permission_handler.dart';
 import '../../utils/platform_utils.dart';
 import '../../utils/test_mode.dart' as test_config;
 import '../../widgets/format_aware_image.dart';
@@ -1358,12 +1357,13 @@ class _ImagePreviewNavigatorState extends State<ImagePreviewNavigator> {
       }
 
       final XFile image = XFile(imagePathToSave);
-      await _saveImageToDownloadsOrGallery(image);
+      final saved = await _saveImageToDownloadsOrGallery(image);
       if (mounted) {
         setState(() {
           _gallerySaveIsLoading = false;
-          _gallerySaveSuccessful = true;
+          _gallerySaveSuccessful = saved;
         });
+        if (!saved) return;
         await Future.delayed(const Duration(seconds: 2));
         if (mounted) setState(() => _gallerySaveSuccessful = false);
       }
@@ -1384,7 +1384,8 @@ class _ImagePreviewNavigatorState extends State<ImagePreviewNavigator> {
     }
   }
 
-  Future<void> _saveImageToDownloadsOrGallery(XFile image) async {
+  /// False when the photo was not saved. The user has been told then.
+  Future<bool> _saveImageToDownloadsOrGallery(XFile image) async {
     if (isDesktop) {
       final bytes = await image.readAsBytes();
       if (test_config.isTestMode) {
@@ -1395,7 +1396,7 @@ class _ImagePreviewNavigatorState extends State<ImagePreviewNavigator> {
           path.basename(image.path),
         );
         await File(targetPath).writeAsBytes(bytes, flush: true);
-        return;
+        return true;
       }
       final downloadsPath = await _preferredUserDownloads();
       await _ensureDirExists(downloadsPath);
@@ -1435,14 +1436,11 @@ class _ImagePreviewNavigatorState extends State<ImagePreviewNavigator> {
         }
       }
     } else {
-      await _checkAndRequestPermissions();
-      await CameraUtils.saveToGallery(image);
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Saved to Photos')));
-      }
+      final result = await CameraRoll.save(image.path);
+      if (mounted) CameraRoll.showResult(context, result);
+      return result == CameraRollResult.saved;
     }
+    return true;
   }
 
   Future<String> _preferredUserDownloads() async {
@@ -1495,10 +1493,6 @@ class _ImagePreviewNavigatorState extends State<ImagePreviewNavigator> {
       i++;
     }
     return candidate;
-  }
-
-  Future<void> _checkAndRequestPermissions() async {
-    await GalleryPermissionHandler.requestGalleryPermissions();
   }
 
   Future<void> _showOptionsMenu() async {

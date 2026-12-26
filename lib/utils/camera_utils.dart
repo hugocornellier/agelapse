@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -5,7 +6,6 @@ import 'package:camera/camera.dart';
 import 'package:fast_thumbnail/fast_thumbnail.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as path;
-import 'package:saver_gallery/saver_gallery.dart';
 import 'package:vibration/vibration.dart';
 
 import '../services/async_mutex.dart';
@@ -14,6 +14,7 @@ import '../services/isolate_manager.dart';
 import '../services/log_service.dart';
 import '../services/shared_photo_storage.dart';
 import '../services/thumbnail_service.dart';
+import 'camera_roll.dart';
 import 'colour_profile.dart';
 import 'dir_utils.dart';
 import 'format_decode_utils.dart';
@@ -21,7 +22,6 @@ import 'image_processing_isolate.dart';
 import 'linked_source_utils.dart';
 import 'photo_fingerprint.dart';
 import 'platform_utils.dart';
-import 'settings_utils.dart';
 import 'windows_file_time.dart';
 
 class CameraUtils {
@@ -83,29 +83,6 @@ class CameraUtils {
     return imagePath;
   }
 
-  static Future<void> saveToGallery(XFile image) async {
-    await saveImageToGallery(image.path);
-  }
-
-  static Future<void> saveImageToGallery(String filePath) async {
-    try {
-      final SaveResult result = await SaverGallery.saveFile(
-        fileName: path.basename(filePath),
-        filePath: filePath,
-        skipIfExists: false,
-        albumPath: "AgeLapse Exports",
-      );
-
-      if (result.isSuccess) {
-        LogService.instance.log('Image saved to gallery: $result');
-      } else {
-        LogService.instance.log('Failed to save image to gallery');
-      }
-    } catch (e) {
-      LogService.instance.log('Error saving image to gallery: $e');
-    }
-  }
-
   /// Triggers haptic feedback after successful photo capture.
   /// Only triggers on mobile platforms (iOS/Android).
   /// Uses a short, strong vibration pattern for clear feedback.
@@ -125,6 +102,8 @@ class CameraUtils {
     }
   }
 
+  /// [cameraRollDialogAfter]: a dialog about the camera roll copy waits for
+  /// this, so that it does not end up under a page that opens after the photo.
   static Future<bool> savePhoto(
     XFile? image,
     int projectId,
@@ -139,6 +118,7 @@ class CameraUtils {
     String? sourceFilename,
     String? sourceRelativePath,
     String? sourceLocationType,
+    Future<void>? cameraRollDialogAfter,
   }) async {
     // --- Pre-process outside the mutex ---
     // CPU-intensive operations (rotation, mirroring, format decode, OpenCV
@@ -381,10 +361,14 @@ class CameraUtils {
 
           // A shared project's photos are already in the gallery. Computers
           // have none, but up to 2.4.0 they could turn the setting on.
-          if (isMobile &&
-              !sharedProject &&
-              await SettingsUtil.loadSaveToCameraRoll()) {
-            CameraUtils.saveImageToGallery(rawPhotoPath);
+          // Not waited for: it may have to ask the user first.
+          if (isMobile && !sharedProject) {
+            unawaited(
+              CameraRoll.copyNewPhoto(
+                rawPhotoPath,
+                dialogAfter: cameraRollDialogAfter,
+              ),
+            );
           }
 
           try {

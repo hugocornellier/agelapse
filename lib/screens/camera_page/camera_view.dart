@@ -449,6 +449,9 @@ class _CameraViewState extends State<CameraView>
       _pictureTakingCompleter = null;
 
       // Everything below is fire-and-forget; don't block the UI
+      // The first-photo page, if it opens. A dialog waits until it is closed.
+      Future<void>? firstPhotoPage;
+      final pagesDone = Completer<void>();
       try {
         // Desktop: camera_desktop mirrors at the native source; pixels in the
         // XFile are already mirrored, so no post-processing needed.
@@ -463,6 +466,7 @@ class _CameraViewState extends State<CameraView>
           applyMirroring: needsPostProcessMirror,
           deviceOrientation: _orientation,
           refreshSettings: widget.refreshSettings,
+          cameraRollDialogAfter: pagesDone.future,
         );
 
         if (!saved) {
@@ -483,7 +487,7 @@ class _CameraViewState extends State<CameraView>
             widget.projectId.toString(),
           );
           if (!mounted) return;
-          Navigator.of(context, rootNavigator: true).push(
+          firstPhotoPage = Navigator.of(context, rootNavigator: true).push(
             PageRouteBuilder(
               pageBuilder: (_, _, _) => TookFirstPhotoPage(
                 projectId: widget.projectId,
@@ -498,6 +502,8 @@ class _CameraViewState extends State<CameraView>
       } catch (e) {
         // Log but don't crash; save is fire-and-forget
         LogService.instance.log('Error in capture pipeline: $e');
+      } finally {
+        pagesDone.complete(firstPhotoPage);
       }
     } catch (e) {
       _pictureTakingCompleter?.complete();

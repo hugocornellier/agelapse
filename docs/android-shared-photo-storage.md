@@ -629,8 +629,8 @@ flag. Back or tapping outside cancels the import.
 
 ## F. Save to camera roll
 
-For a shared project the capture never calls `saveImageToGallery` (it would be
-a second copy in the gallery). The switch in settings is disabled with
+For a shared project the capture never calls `CameraRoll.copyNewPhoto` (it would
+be a second copy in the gallery). The switch in settings is disabled with
 "Not needed: this project's photos are already in Pictures/AgeLapse". The
 global setting itself is unchanged, so other projects keep it.
 
