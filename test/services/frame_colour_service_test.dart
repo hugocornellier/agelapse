@@ -311,6 +311,45 @@ void main() {
     expect(await setting(), 'true');
   });
 
+  // A video needs every frame to say what it is, so one is called sRGB then.
+  test('repairs a photo whose file comes back after a video', () async {
+    await addPhotos(3);
+    final raw = File(
+      await DirUtils.getRawPhotoPathFromTimestampAndProjectId(
+        '2000',
+        projectId,
+        fileExtension: '.jpg',
+      ),
+    );
+    final bytes = await raw.readAsBytes();
+    await raw.delete();
+    Future<bool> repair() =>
+        service.repairProject(projectId, isCancelled: () => false);
+    expect(await repair(), isTrue);
+    expect(await isRepaired(1000), isTrue);
+    expect(await readFileFrameColour(frame(2000).path), isNull);
+    expect(await setting(), '2000');
+
+    final isP3 = frameSpace == FrameColour.displayP3;
+    expect(
+      await service.prepareForVideo(framesDir, isCancelled: () => false),
+      isP3,
+    );
+    expect(
+      await readFileFrameColour(frame(2000).path),
+      isP3 ? FrameColour.srgb : isNull,
+    );
+
+    await raw.writeAsBytes(bytes);
+    expect(await repair(), isTrue);
+    expect(await isRepaired(2000), isTrue);
+    expect(
+      (await readFileColourProfile(thumbnail(2000).path)).isDisplayP3,
+      isTrue,
+    );
+    expect(await setting(), 'true');
+  });
+
   test('finds a photo whose date was changed meanwhile', () async {
     await addPhotos(3);
     final raw = await DirUtils.getRawPhotoPathFromTimestampAndProjectId(
