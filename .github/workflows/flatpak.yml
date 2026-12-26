@@ -3,9 +3,9 @@ name: Flatpak
 # The Flatpak has an FFmpeg of its own, flatpak/ffmpeg.yaml, with only what the
 # app uses. So whenever that or the export code changes, this builds the
 # Flatpak from its manifest, with integration_test/flatpak.dart as its app, and
-# runs it in the sandbox: every codec, background, date stamp and watermark has
-# to give the right video, in the colours of the photos. The Desktop Release
-# workflow checks the finished package.
+# runs it in the sandbox: every codec, bit depth, background, date stamp and
+# watermark has to give the right video, in the colours of the photos. The
+# Desktop Release workflow checks the finished package.
 on:
   pull_request:
     branches: [main]
@@ -110,8 +110,17 @@ jobs:
       - name: Export videos in the sandbox
         run: |
           LOG="$RUNNER_TEMP/export.log"
+          # x265 opens a libx265.so of the system for a bit depth it lacks. The
+          # runtime has one today, which would hide that. These have nothing in
+          # them and come first.
+          EMPTY="$RUNNER_TEMP/empty"
+          mkdir -p "$EMPTY"
+          for NAME in libx265 libx265_main10 libx265_main12; do
+            gcc -shared -x c /dev/null -o "$EMPTY/$NAME.so"
+          done
           # The tests read a photo from the checkout.
           dbus-run-session -- xvfb-run -a flatpak run \
+            --filesystem="$EMPTY:ro" --env=LD_LIBRARY_PATH="$EMPTY" \
             --filesystem="$PWD:ro" --cwd="$PWD" "$APP" >"$LOG" 2>&1 &
           RUN=$!
           # The app stays open after its tests.

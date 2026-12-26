@@ -143,11 +143,13 @@ void main() {
   }
 
   /// Exports the project and returns the frames of the video as RGBA pixels.
+  /// The video has 10 bits per colour if [tenBit], else 8.
   Future<List<Uint8List>> export(
     int id,
     VideoCodec codec, {
     bool stamp = false,
     bool watermark = false,
+    bool tenBit = false,
   }) async {
     await DB.instance.setSettingByTitle(
       'export_date_stamp_enabled',
@@ -170,10 +172,19 @@ void main() {
       codec: codec,
     );
     // The app's own FFmpeg may only be able to write videos.
-    final decoder = await File('/usr/bin/ffmpeg').exists()
-        ? '/usr/bin/ffmpeg'
-        : 'ffmpeg';
-    final decoded = await Process.run(decoder, [
+    final bin = await File('/usr/bin/ffmpeg').exists() ? '/usr/bin/' : '';
+    // An encoder that lacks the format the app asks for gets another one,
+    // without an error.
+    final probed = await Process.run('${bin}ffprobe', [
+      '-v', 'error', '-show_entries', 'stream=pix_fmt', //
+      '-of', 'csv=p=0', video, //
+    ]);
+    expect(
+      (probed.stdout as String).trim(),
+      tenBit ? 'yuv420p10le' : 'yuv420p',
+      reason: 'pixel format. ${probed.stderr}',
+    );
+    final decoded = await Process.run('${bin}ffmpeg', [
       '-v', 'error', //
       // FFmpeg's own VP9 decoder leaves out the transparency.
       if (codec == VideoCodec.vp9) ...['-c:v', 'libvpx-vp9'],
@@ -316,18 +327,28 @@ void main() {
     }
   }
 
-  for (final codec
-      in Platform.isLinux
-          ? VideoCodec.availableCodecs(isTransparentVideo: false)
-          : const <VideoCodec>[]) {
+  for (final (codec, background) in [
+    if (Platform.isLinux) ...[
+      for (final codec in VideoCodec.availableCodecs(isTransparentVideo: false))
+        (codec, backgrounds['no background']!),
+      for (final codec in VideoCodec.availableCodecs(isTransparentVideo: true))
+        (codec, backgrounds['a transparent background']!),
+    ],
+  ]) {
     testWidgets('${codec.displayName}, 16-bit frames', (tester) async {
       await launchApp(tester);
       final id = await setUpProject(
-        {'video_codec': codec.name},
-        margin: false,
+        {'video_codec': codec.name, ...background},
+        margin: background.isNotEmpty,
         sixteenBit: true,
       );
-      final frames = await export(id, codec, stamp: true, watermark: true);
+      final frames = await export(
+        id,
+        codec,
+        stamp: true,
+        watermark: true,
+        tenBit: codec == VideoCodec.hevc,
+      );
       for (var i = 0; i < frames.length; i++) {
         expectColour(
           at(frames[i], width ~/ 2, height ~/ 2),
@@ -341,8 +362,8 @@ void main() {
     testWidgets('${codec.displayName}, Display P3 frames', (tester) async {
       await launchApp(tester);
       final id = await setUpProject(
-        {'video_codec': codec.name},
-        margin: false,
+        {'video_codec': codec.name, ...background},
+        margin: background.isNotEmpty,
         space: FrameColour.displayP3,
         colour: [200, 150, 120],
       );

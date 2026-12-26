@@ -668,14 +668,18 @@ jobs:
              test -f /app/share/applications/com.hugocornellier.agelapse.desktop
              /app/bin/ffmpeg -hide_banner -version'
 
-          # A date stamp drawn and encoded by the app's FFmpeg, and read by the
-          # runtime, which plays the videos.
-          for ENCODER in libx264:mp4 libx265:mp4 libvpx-vp9:webm; do
+          # A date stamp drawn and encoded by the app's FFmpeg, in 8 bits and for
+          # HEVC also 10, and read by the runtime, which plays the videos.
+          for VIDEO in 'libx264 yuv420p mp4' 'libx265 yuv420p mp4' \
+            'libx265 yuv420p10le mp4' 'libvpx-vp9 yuv420p webm'; do
+            read -r ENCODER PIXELS TYPE <<<"$VIDEO"
             flatpak run --command=sh com.hugocornellier.agelapse -euxc \
               "/app/bin/ffmpeg -v error -y -f lavfi -i color=s=640x360:r=10:d=1 \
                  -filter_complex '[0:v]drawtext=text=2026-01-01:fontcolor=white:fontfile=/app/data/flutter_assets/assets/fonts/Inter/Inter-Medium.ttf[v]' \
-                 -map '[v]' -c:v ${ENCODER%:*} /tmp/stamp.${ENCODER#*:}
-               /usr/bin/ffmpeg -v error -xerror -i /tmp/stamp.${ENCODER#*:} -f null -"
+                 -map '[v]' -c:v $ENCODER -pix_fmt $PIXELS /tmp/stamp.$TYPE
+               /usr/bin/ffmpeg -v error -xerror -i /tmp/stamp.$TYPE -f null -
+               /usr/bin/ffprobe -v error -show_entries stream=pix_fmt -of csv=p=0 \
+                 /tmp/stamp.$TYPE | grep -x $PIXELS"
           done
 
           set +e

@@ -54,8 +54,11 @@ modules:
         url: https://code.videolan.org/videolan/x264.git
         commit: b35605ace3ddf7c1a5d67a2eb553f034aef41d55
 
-  # One library for 8-bit and 10-bit video, put together the way
-  # build/linux/multilib.sh in its sources does.
+  # One library for 8, 10 and 12-bit video, put together the way
+  # build/linux/multilib.sh in its sources does. The app makes no 12-bit video,
+  # but FFmpeg asks x265 for it, and for a depth it lacks x265 opens the
+  # libx265.so of the runtime. It ignores LINKED_10BIT and LINKED_12BIT unless
+  # EXTRA_LIB is set.
   - name: x265
     buildsystem: simple
     build-commands:
@@ -66,14 +69,21 @@ modules:
         -DHIGH_BIT_DEPTH=ON -DEXPORT_C_API=OFF
       - ninja -C 10bit
       - >-
+        cmake -S source -B 12bit -G Ninja -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+        -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF
+        -DHIGH_BIT_DEPTH=ON -DEXPORT_C_API=OFF -DMAIN12=ON
+      - ninja -C 12bit
+      - >-
         cmake -S source -B 8bit -G Ninja -DCMAKE_BUILD_TYPE=Release
         -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX=/app
         -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF
-        -DLINKED_10BIT=ON
+        -DLINKED_10BIT=ON -DLINKED_12BIT=ON
+        '-DEXTRA_LIB=../10bit/libx265.a;../12bit/libx265.a'
       - ninja -C 8bit install
       - >-
         printf '%s\n' 'CREATE /app/lib/libx265.a' 'ADDLIB 8bit/libx265.a'
-        'ADDLIB 10bit/libx265.a' 'SAVE' 'END' | ar -M
+        'ADDLIB 10bit/libx265.a' 'ADDLIB 12bit/libx265.a' 'SAVE' 'END' | ar -M
     sources:
       - type: archive
         url: https://bitbucket.org/multicoreware/x265_git/downloads/x265_4.2.tar.gz
