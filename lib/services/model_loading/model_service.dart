@@ -693,9 +693,8 @@ class ModelService {
     return t.contains('no space left') ||
         t.contains('disk full') ||
         t.contains('not enough space') ||
-        t.contains('errno = 28') ||
-        t.contains('errno = 112') ||
-        t.contains('errno = 39') ||
+        // Not 391 to 398: those are about cloud folders.
+        t.contains(RegExp(r'errno = (?:28|39|112)\b')) ||
         t.contains('error_disk_full');
   }
 

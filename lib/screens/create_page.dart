@@ -14,6 +14,7 @@ import 'package:path/path.dart' as path;
 import '../models/video_codec.dart';
 import '../services/crash_loop_guard.dart';
 import '../services/database_helper.dart';
+import '../services/stabilization_service.dart';
 import '../services/video_compile_coordinator.dart';
 import '../services/video_diagnostics.dart';
 import '../styles/styles.dart';
@@ -32,6 +33,9 @@ class CreatePage extends StatefulWidget {
   final bool videoCreationActiveInMain;
   final int unstabilizedPhotoCount;
   final int photoIndex;
+
+  /// "12 of 340" while the colours of an older project are corrected.
+  final String? colourProgress;
   final int currentFrame;
   final Future<void> Function() cancelStabCallback;
   final void Function(int index) goToPage;
@@ -51,6 +55,7 @@ class CreatePage extends StatefulWidget {
     required this.stabilizingRunningInMain,
     required this.unstabilizedPhotoCount,
     required this.photoIndex,
+    this.colourProgress,
     required this.videoCreationActiveInMain,
     required this.currentFrame,
     required this.cancelStabCallback,
@@ -115,6 +120,7 @@ class CreatePageState extends State<CreatePage>
   bool _autoCompilePaused = false;
   bool _manualCompileInProgress = false;
   int _manualFrame = 0;
+  ({int done, int total})? _manualColours;
   String _manualEta = '';
   bool _videoExists = false;
   DateTime? _lastVideoDate;
@@ -305,6 +311,7 @@ class CreatePageState extends State<CreatePage>
       loadingComplete = false;
       loadingText = "Preparing to compile...";
       _manualFrame = 0;
+      _manualColours = null;
       _manualEta = '';
     });
 
@@ -312,29 +319,45 @@ class CreatePageState extends State<CreatePage>
     final int totalFrames = photoCount ?? 0;
     VideoUtils.resetVideoStopwatch(totalFrames);
 
+    final service = StabilizationService.instance;
+    var isAwake = false;
     // Serialized with every other compile; it clears the "new video needed"
     // flag itself when it publishes.
-    final outcome = await VideoUtils.compileVideo(widget.projectId, (frame) {
-      final double percentUnrounded = totalFrames > 0
-          ? (frame / totalFrames * 100)
-          : 0;
-      final String percent = percentUnrounded.toStringAsFixed(1);
-      final String? eta = VideoUtils.calculateVideoEta(frame);
-      final String etaDisplay = eta ?? "Calculating ETA";
-      if (mounted) {
-        setState(() {
-          loadingText = "Compiling video...\n$percent% complete\n$etaDisplay";
-          _manualFrame = frame;
-          _manualEta = etaDisplay;
-        });
-      }
-    }, reason: 'manual compile');
+    final outcome = await VideoUtils.compileVideo(
+      widget.projectId,
+      (frame) {
+        final double percentUnrounded = totalFrames > 0
+            ? (frame / totalFrames * 100)
+            : 0;
+        final String percent = percentUnrounded.toStringAsFixed(1);
+        final String? eta = VideoUtils.calculateVideoEta(frame);
+        final String etaDisplay = eta ?? "Calculating ETA";
+        if (mounted) {
+          setState(() {
+            loadingText = "Compiling video...\n$percent% complete\n$etaDisplay";
+            _manualFrame = frame;
+            _manualColours = null;
+            _manualEta = etaDisplay;
+          });
+        }
+      },
+      onColourProgress: (done, total) {
+        // This can take minutes, and a phone that locks stops it.
+        if (!isAwake) unawaited(service.setWakelock(true));
+        isAwake = true;
+        if (!mounted) return;
+        setState(() => _manualColours = (done: done, total: total));
+      },
+      reason: 'manual compile',
+    );
 
     VideoUtils.stopVideoStopwatch();
+    if (isAwake && !service.isActive) unawaited(service.setWakelock(false));
 
     if (!mounted) return;
     setState(() {
       _manualCompileInProgress = false;
+      _manualColours = null;
     });
 
     switch (outcome) {
@@ -354,6 +377,14 @@ class CreatePageState extends State<CreatePage>
           loadingComplete = true;
           loadingText = "Failed to compile video";
         });
+      case CompileOutcome.diskFull:
+        setState(() {
+          loadingComplete = true;
+          loadingText = "";
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No storage space on device.')),
+        );
     }
   }
 
@@ -894,8 +925,16 @@ class CreatePageState extends State<CreatePage>
     }
 
     final bool isStabilizing = widget.stabilizingRunningInMain;
+    final manualColours = _manualColours;
+    final String? colourProgress = isStabilizing
+        ? widget.colourProgress
+        : manualColours == null
+        ? null
+        : '${manualColours.done} of ${manualColours.total}';
     final double percent = isStabilizing
         ? widget.progressPercent
+        : manualColours != null
+        ? manualColours.done * 100 / manualColours.total
         : _manualCompileInProgress
         ? (photoCount != null && photoCount! > 0
               ? (_manualFrame * 100.0 / photoCount!)
@@ -946,7 +985,11 @@ class CreatePageState extends State<CreatePage>
       const SizedBox(height: 24),
       // Status text
       Text(
-        isStabilizing ? 'Stabilizing' : 'Compiling Video',
+        colourProgress != null
+            ? 'Correcting Colors'
+            : isStabilizing
+            ? 'Stabilizing'
+            : 'Compiling Video',
         style: TextStyle(
           fontSize: AppTypography.xxl,
           fontWeight: FontWeight.w600,
@@ -956,7 +999,9 @@ class CreatePageState extends State<CreatePage>
       ),
       const SizedBox(height: 8),
       Text(
-        _manualCompileInProgress && _manualEta.isNotEmpty
+        colourProgress != null
+            ? '$colourProgress photos'
+            : _manualCompileInProgress && _manualEta.isNotEmpty
             ? _manualEta
             : 'Your video will be available here when complete',
         style: TextStyle(

@@ -1686,7 +1686,7 @@ class ManualStabilizationPageState extends State<ManualStabilizationPage>
         );
 
         // Do not pre-delete stabilizedPhotoPath / stabThumbPath here.
-        // saveBytesToPngFileInIsolate writes atomically (temp + rename), so
+        // saveBytesToPngFile writes atomically (temp + rename), so
         // the existing stabilized PNG is preserved if saveStabilizedImage
         // returns (false, null). Pre-deleting would leave the user with no
         // file when save fails (e.g. out-of-space or infinite transform

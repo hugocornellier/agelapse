@@ -68,6 +68,28 @@ void main() {
         expect(progress.projectId, isNull);
       });
 
+      test('correctingColours() says how far it is', () {
+        final progress = StabilizationProgress.correctingColours(
+          done: 12,
+          total: 48,
+          projectId: 5,
+        );
+        expect(progress.state, StabilizationState.preparing);
+        expect(progress.progressPercent, 25);
+        expect(progress.projectId, 5);
+        expect(progress.colourProgress, '12 of 48');
+
+        expect(StabilizationProgress.preparing().colourProgress, isNull);
+        expect(
+          StabilizationProgress.stabilizing(
+            currentPhoto: 1,
+            totalPhotos: 2,
+            progressPercent: 0,
+          ).colourProgress,
+          isNull,
+        );
+      });
+
       test('stabilizing() creates stabilizing state with all parameters', () {
         final progress = StabilizationProgress.stabilizing(
           currentPhoto: 3,

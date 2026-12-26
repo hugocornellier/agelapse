@@ -198,7 +198,7 @@ void main() {
           pngCompression: 1,
         );
         if (png != null) {
-          await FaceStabilizer.saveBytesToPngFileInIsolate(
+          await FaceStabilizer.saveBytesToPngFile(
             png,
             p.join(tmp.path, 'pipe_$i.png'),
           );

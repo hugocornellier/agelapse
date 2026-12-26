@@ -34,6 +34,7 @@ class CustomAppBar extends StatefulWidget {
   final SettingsCache? settingsCache;
   final String minutesRemaining;
   final int stabilizingBatchSize;
+  final String? colourProgress;
   final bool userRanOutOfSpace;
   final Stream<StabUpdateEvent>? stabUpdateStream;
 
@@ -56,6 +57,7 @@ class CustomAppBar extends StatefulWidget {
     required this.settingsCache,
     required this.minutesRemaining,
     this.stabilizingBatchSize = 0,
+    this.colourProgress,
     required this.userRanOutOfSpace,
     this.stabUpdateStream,
   });
@@ -341,6 +343,7 @@ class CustomAppBarState extends State<CustomAppBar> {
                 selectedIndex: widget.selectedIndex,
                 minutesRemaining: widget.minutesRemaining,
                 stabilizingBatchSize: widget.stabilizingBatchSize,
+                colourProgress: widget.colourProgress,
                 userRanOutOfSpace: widget.userRanOutOfSpace,
               ),
               if (!useDesktopTitleBar) _buildLegacyHeader(context),

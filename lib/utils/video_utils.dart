@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import '../models/video_background.dart';
 import '../models/video_codec.dart';
 import '../services/ffmpeg_process_manager.dart';
+import '../services/frame_colour_service.dart';
 import '../services/log_service.dart';
 import '../services/video_compile_coordinator.dart';
 import 'package:ffmpeg_kit_flutter_new/log.dart' as kitlog;
@@ -150,16 +151,15 @@ class _EncodeMonitor {
 /// Result of building an FFmpeg filter chain for video compilation.
 class FilterChainResult {
   /// Raw filter_complex expression (without `-filter_complex` flag or quotes).
-  final String? filterComplex;
+  final String filterComplex;
 
-  /// Stream label for `-map`, e.g. `[base]` or `[vout]`.
-  /// Null when FFmpeg should auto-select the last output.
-  final String? mapLabel;
+  /// Stream label for `-map`, e.g. `[vout]`.
+  final String mapLabel;
 
-  const FilterChainResult({this.filterComplex, this.mapLabel});
-
-  bool get hasFilter => filterComplex != null && filterComplex!.isNotEmpty;
-  bool get hasMap => mapLabel != null && mapLabel!.isNotEmpty;
+  const FilterChainResult({
+    required this.filterComplex,
+    required this.mapLabel,
+  });
 }
 
 /// How a desktop encode hands its filter graph to the ffmpeg executable.
@@ -731,6 +731,10 @@ class VideoUtils {
   /// Splits input, scales up the background copy by [blurZoom]x (pushing
   /// transparent black edges off-screen), crops back to original size, blurs,
   /// then overlays the original frame (with alpha) on top.
+  ///
+  /// FFmpeg gives both copies one format. Were it free to choose, as it is
+  /// after another filter, the `rgb24` of the background would take the
+  /// transparency from the photo too. `gbrap` is what `overlay` works in.
   @visibleForTesting
   static String buildBlurFilter(
     int videoHeight, {
@@ -738,9 +742,9 @@ class VideoUtils {
     double blurStrength = 1.0,
   }) {
     final sigma = blurSigma(videoHeight, strength: blurStrength);
-    return '[0:v]split=2[orig][bg];'
+    return '[0:v]format=gbrap,split=2[orig][bg];'
         '[bg]format=rgb24,scale=iw*$blurZoom:ih*$blurZoom,crop=iw/$blurZoom:ih/$blurZoom,gblur=sigma=$sigma[blurred];'
-        '[blurred][orig]overlay=0:0[base]';
+        '[blurred][orig]overlay=0:0:format=gbrp[base]';
   }
 
   // Throttling for progress updates (max 10 updates/sec = 100ms interval)
@@ -777,25 +781,34 @@ class VideoUtils {
     _lastProgressUpdate = DateTime.fromMillisecondsSinceEpoch(0);
   }
 
-  /// Extracts the output stream label from a filter string ending with `[label]`.
-  /// Returns `'[label]'` or null if no label is found.
-  static String? _extractOutputLabel(String filterString) {
-    final match = RegExp(r'\[(\w+)\]$').firstMatch(filterString);
-    return match != null ? '[${match.group(1)}]' : null;
-  }
+  /// Turns Display P3 frames into the colours of the video. sRGB frames in the
+  /// same project pass through unchanged: FFmpeg reads the colour space of each
+  /// frame from its `cICP` chunk.
+  static const String _fromDisplayP3 =
+      'scale=out_primaries=bt709:out_transfer=iec61966-2-1';
 
-  /// Rewires [baseFilter] by substituting `[0:v]` with `[inputLabel]` and
-  /// `[1:v]` with `[$wmIndex:v]`, as required when a color overlay shifts all
-  /// input indices by 1.
-  static String _composeWatermarkFilter(
-    String baseFilter,
-    String inputLabel,
-    int wmIndex,
-  ) => baseFilter
-      .replaceFirst('[0:v]', inputLabel)
-      .replaceFirst('[1:v]', '[$wmIndex:v]');
+  /// The pixels keep the sRGB curve of the photos all the way into the video,
+  /// but the video says BT.709, as nearly every video does. YouTube converts
+  /// one that says sRGB, which makes it darker.
+  static const List<String> _videoColourArgs = [
+    '-color_primaries',
+    'bt709',
+    '-color_trc',
+    'bt709',
+    '-colorspace',
+    'bt709',
+  ];
 
   /// Builds the FFmpeg filter_complex string from overlay components.
+  ///
+  /// The frames are input [framesInput]. Overlays work on RGB, and the last
+  /// step converts to [pixelFormat] with the BT.709 matrix the video is tagged
+  /// with. Older versions of FFmpeg use BT.601 when they are not told.
+  ///
+  /// [systemFfmpeg] is whether the graph is for the FFmpeg installed on the
+  /// system, as on Linux. That one has every filter, but may be too old for
+  /// `out_primaries`. The bundled builds are recent, but only have the filters
+  /// listed in `.github/workflows/build-ffmpeg-*.yml`.
   ///
   /// Pure function; all async work (loading settings, generating PNGs) must
   /// be done by the caller before invoking this.
@@ -805,80 +818,51 @@ class VideoUtils {
     required DateStampOverlayInfo? dateStampOverlay,
     required String? watermarkFilterPart,
     required int watermarkInputIndex,
-    required bool needsColorOverlay,
     required String pixelFormat,
+    int framesInput = 0,
+    bool hasDisplayP3Frames = false,
+    bool? systemFfmpeg,
   }) {
-    final bool hasColor =
-        colorOverlayFilter != null && colorOverlayFilter.isNotEmpty;
-    final bool hasDateStamp = dateStampOverlay != null;
-    final bool hasWatermark =
-        watermarkFilterPart != null && watermarkFilterPart.isNotEmpty;
+    final String frames = '[$framesInput:v]';
+    final List<String> steps = [];
+    String label = frames;
 
-    String? filterComplex;
-    String? mapLabel;
-
-    if (hasColor && hasDateStamp && hasWatermark) {
-      // Color overlay + date stamps + watermark
-      final wmFilter = _composeWatermarkFilter(
-        watermarkFilterPart,
-        '[${dateStampOverlay.outputMapLabel}]',
-        watermarkInputIndex,
-      );
-      filterComplex =
-          '$colorOverlayFilter;${dateStampOverlay.filterComplex};$wmFilter';
-      mapLabel = _extractOutputLabel(wmFilter);
-    } else if (hasColor && hasDateStamp) {
-      // Color overlay + date stamps
-      filterComplex = '$colorOverlayFilter;${dateStampOverlay.filterComplex}';
-      mapLabel = '[${dateStampOverlay.outputMapLabel}]';
-    } else if (hasColor && hasWatermark) {
-      // Color overlay + watermark
-      final wmFilter = _composeWatermarkFilter(
-        watermarkFilterPart,
-        '[base]',
-        watermarkInputIndex,
-      );
-      filterComplex = '$colorOverlayFilter;$wmFilter';
-      mapLabel = _extractOutputLabel(wmFilter);
-    } else if (hasColor) {
-      // Color overlay only
-      filterComplex = colorOverlayFilter;
-      mapLabel = '[base]';
-    } else if (hasDateStamp && hasWatermark) {
-      // Date stamps + watermark
-      final wmFilter = _composeWatermarkFilter(
-        watermarkFilterPart,
-        '[${dateStampOverlay.outputMapLabel}]',
-        watermarkInputIndex,
-      );
-      filterComplex = '${dateStampOverlay.filterComplex};$wmFilter';
-      mapLabel = _extractOutputLabel(wmFilter);
-    } else if (hasDateStamp) {
-      // Date stamps only
-      filterComplex = dateStampOverlay.filterComplex;
-      mapLabel = '[${dateStampOverlay.outputMapLabel}]';
-    } else if (hasWatermark) {
-      // Watermark only
-      filterComplex = watermarkFilterPart;
-      mapLabel = null;
-    } else {
-      // No filters
-      return const FilterChainResult();
+    if (hasDisplayP3Frames) {
+      label = '[photo]';
+      steps.add('$frames$_fromDisplayP3$label');
     }
-
-    // Post-processing: when compositing onto solid background, append
-    // format conversion so hardware encoders receive the correct pixel format.
-    if (needsColorOverlay && mapLabel != null && mapLabel.isNotEmpty) {
-      final labelMatch = RegExp(r'\[(\w+)\]').firstMatch(mapLabel);
-      if (labelMatch != null) {
-        final currentLabel = labelMatch.group(1)!;
-        filterComplex =
-            '$filterComplex;[$currentLabel]format=$pixelFormat[vout]';
-        mapLabel = '[vout]';
-      }
+    if (colorOverlayFilter != null && colorOverlayFilter.isNotEmpty) {
+      steps.add(colorOverlayFilter.replaceFirst(frames, label));
+      label = '[base]';
     }
-
-    return FilterChainResult(filterComplex: filterComplex, mapLabel: mapLabel);
+    if (dateStampOverlay != null) {
+      steps.add(dateStampOverlay.filterComplex.replaceFirst(frames, label));
+      label = '[${dateStampOverlay.outputMapLabel}]';
+    }
+    if (watermarkFilterPart != null && watermarkFilterPart.isNotEmpty) {
+      final marked = watermarkFilterPart
+          .replaceFirst('[0:v]', label)
+          .replaceFirst('[1:v]', '[$watermarkInputIndex:v]');
+      label = '[marked]';
+      steps.add('$marked:format=gbrp$label');
+    }
+    // The encoder options alone don't tag the video: frames that carry no
+    // colour space, like a solid background, override them. Naming the same
+    // colour space for both sides changes what they say, not the pixels.
+    const toVideo = 'scale=out_color_matrix=bt709:out_range=tv';
+    steps.add(
+      systemFfmpeg ?? Platform.isLinux
+          ? '$label$toVideo,format=$pixelFormat,'
+                'setparams=color_primaries=bt709:color_trc=bt709'
+                '[vout]'
+          : '$label$toVideo:in_primaries=bt709:in_transfer=bt709:'
+                'out_primaries=bt709:out_transfer=bt709,'
+                'format=$pixelFormat[vout]',
+    );
+    return FilterChainResult(
+      filterComplex: steps.join(';'),
+      mapLabel: '[vout]',
+    );
   }
 
   /// Calculates the ETA for video compilation based on frames processed.
@@ -924,7 +908,7 @@ class VideoUtils {
     required int videoWidth,
     required int videoHeight,
     required int fps,
-    String videoInputLabel = '0',
+    String videoInputLabel = '0:v',
     int inputIndexOffset = 0,
     Future<bool> Function()? sendcmdAvailable,
   }) async {
@@ -1627,6 +1611,11 @@ class VideoUtils {
         return CompileOutcome.failed;
       }
 
+      final bool? hasDisplayP3Frames = await FrameColourService.instance
+          .prepareForVideo(dir.path, isCancelled: () => job.isCancelled);
+      if (job.isCancelled) return CompileOutcome.cancelled;
+      if (hasDisplayP3Frames == null) return CompileOutcome.diskFull;
+
       final bool framerateIsDefault = await SettingsUtil.loadFramerateIsDefault(
         projectId.toString(),
       );
@@ -1690,7 +1679,7 @@ class VideoUtils {
                 videoWidth: videoWidth,
                 videoHeight: videoHeight,
                 fps: framerate,
-                videoInputLabel: needsBackgroundComposite ? 'base' : '0',
+                videoInputLabel: needsBackgroundComposite ? 'base' : '0:v',
                 inputIndexOffset: idxOffset,
                 sendcmdAvailable: sendcmd
                     ? () => _ffmpegHasSendcmd(ffmpegExe)
@@ -1741,6 +1730,7 @@ class VideoUtils {
               watermarkFilePath: wm.filePath,
               watermarkInputIndex: wmInputIndex,
               knownHighBitDepth: frameInfo.highBitDepth,
+              hasDisplayP3Frames: hasDisplayP3Frames,
             );
             LogService.instance.log(
               "[VIDEO] _encodeDesktop exited with ${result.exitCode}",
@@ -1831,7 +1821,7 @@ class VideoUtils {
         videoWidth: videoWidth,
         videoHeight: videoHeight,
         fps: framerate,
-        videoInputLabel: needsBackgroundComposite ? 'base' : '0',
+        videoInputLabel: needsBackgroundComposite ? 'base' : '0:v',
         inputIndexOffset: needsColorOverlay ? 1 : 0,
       );
       LogService.instance.log(
@@ -1864,13 +1854,10 @@ class VideoUtils {
       }
 
       // Build color overlay filter prefix (transparent PNGs on solid video bg)
-      // format= converts rgba overlay output to the codec's pixel format so
-      // hardware encoders (e.g. h264_videotoolbox) don't receive unsupported frames.
       String backgroundFilter = "";
       if (needsColorOverlay && videoBg.solidColorHex != null) {
         // [0:v] = color source, [1:v] = concat frames → overlay → [base]
-        backgroundFilter =
-            "[0:v][1:v]overlay=shortest=1,format=${effectiveCodec.pixelFormat}[base]";
+        backgroundFilter = "[0:v][1:v]overlay=shortest=1:format=gbrp[base]";
       } else if (needsBlurOverlay) {
         final blurZoom = await SettingsUtil.loadBlurZoom(projectId.toString());
         final blurStrength = await SettingsUtil.loadBlurStrength(
@@ -1882,38 +1869,6 @@ class VideoUtils {
           blurStrength: blurStrength,
         );
       }
-
-      // Build combined filter chain
-      final filterResult = buildFilterChain(
-        colorOverlayFilter: backgroundFilter.isNotEmpty
-            ? backgroundFilter
-            : null,
-        dateStampOverlay: dateStampOverlay,
-        watermarkFilterPart: watermarkFilterPart,
-        watermarkInputIndex: watermarkInputIndex,
-        needsColorOverlay: needsBackgroundComposite,
-        pixelFormat: effectiveCodec.pixelFormat,
-      );
-
-      String filterArgs = filterResult.hasFilter
-          ? '-filter_complex "${filterResult.filterComplex}"'
-          : "";
-      String mapArg = filterResult.hasMap
-          ? '-map "${filterResult.mapLabel}"'
-          : "";
-      LogService.instance.log(
-        "[VIDEO] Filter chain: hasFilter=${filterResult.hasFilter}, "
-        "mapLabel=${filterResult.mapLabel}, "
-        "filterLength=${filterResult.filterComplex?.length ?? 0}",
-      );
-
-      final String listPath = await _buildConcatListFromDir(
-        framesDir,
-        framerate,
-        projectId: projectId,
-        orientation: projectOrientation,
-      );
-      LogService.instance.log("[VIDEO] Concat list: $listPath");
 
       final resolution = await SettingsUtil.loadVideoResolution(
         projectId.toString(),
@@ -1945,6 +1900,32 @@ class VideoUtils {
       final String pixFmt = finalCodec.pixelFormatForSource(
         highBitDepth: highBitDepth,
       );
+
+      // Build combined filter chain
+      final filterResult = buildFilterChain(
+        colorOverlayFilter: backgroundFilter.isNotEmpty
+            ? backgroundFilter
+            : null,
+        dateStampOverlay: dateStampOverlay,
+        watermarkFilterPart: watermarkFilterPart,
+        watermarkInputIndex: watermarkInputIndex,
+        pixelFormat: pixFmt,
+        framesInput: idxOffset,
+        hasDisplayP3Frames: hasDisplayP3Frames,
+      );
+      LogService.instance.log(
+        "[VIDEO] Filter chain: displayP3=$hasDisplayP3Frames, "
+        "filterLength=${filterResult.filterComplex.length}",
+      );
+
+      final String listPath = await _buildConcatListFromDir(
+        framesDir,
+        framerate,
+        projectId: projectId,
+        orientation: projectOrientation,
+      );
+      LogService.instance.log("[VIDEO] Concat list: $listPath");
+
       final String rateControl;
 
       if (finalCodec == VideoCodec.vp9) {
@@ -1967,20 +1948,10 @@ class VideoUtils {
           ? '-movflags +faststart'
           : '';
 
-      // For transparent videos with alpha output, ensure alpha channel is
-      // preserved through the filter pipeline.
-      // For all videos: always include a format filter when no filter_complex
-      // is present; FFmpeg 6's concat demuxer can hit "Error reinitializing
-      // filters" without one when frame metadata varies between segments.
-      // It goes through -filter_complex rather than -vf: on FFmpeg 6.1 the
-      // simple-graph path gives the first photo one frame too few below 10
+      // The graph goes through -filter_complex rather than -vf: on FFmpeg 6.1
+      // the simple-graph path gives the first photo one frame too few below 10
       // photos/s (199 frames for 20 photos at 1 fps), the complex-graph path
       // gives it the full count.
-      if (filterArgs.isEmpty) {
-        filterArgs = '-filter_complex "[0:v]format=$pixFmt[v]"';
-        mapArg = '-map "[v]"';
-      }
-
       // Build the color source input (before concat) when needed
       final int outFps = outputFps(framerate);
       final String colorSourceInput =
@@ -2002,17 +1973,18 @@ class VideoUtils {
           "$dateStampInputs"
           "$watermarkInput "
           "-fps_mode cfr -r $outFps "
-          "$filterArgs $mapArg "
+          '-filter_complex "${filterResult.filterComplex}" '
+          '-map "${filterResult.mapLabel}" '
           "-c:v $vCodec $rateControl "
           "${videoHasAlpha ? '' : '-g 240 '}$movFlags $codecTag "
-          "-color_primaries bt709 -color_trc bt709 -colorspace bt709 "
+          "${_videoColourArgs.join(' ')} "
           "-pix_fmt $pixFmt "
           "\"$privateOutputPath\"";
 
       LogService.instance.log('[VIDEO] DEBUG full command=$ffmpegCommand');
       LogService.instance.log(
         "[VIDEO] Command stats: ${ffmpegCommand.length} chars, "
-        "filter_complex=${filterResult.filterComplex?.length ?? 0} chars",
+        "filter_complex=${filterResult.filterComplex.length} chars",
       );
 
       try {
@@ -2291,6 +2263,7 @@ class VideoUtils {
   static Future<CompileOutcome> compileVideo(
     int projectId,
     Function(int currentFrame)? setCurrentFrame, {
+    void Function(int done, int total)? onColourProgress,
     required String reason,
   }) {
     LogService.instance.log(
@@ -2301,6 +2274,7 @@ class VideoUtils {
       onProgress: setCurrentFrame == null
           ? null
           : (frame) => setCurrentFrame(frame),
+      onColourProgress: onColourProgress,
       reason: reason,
     );
   }
@@ -2312,6 +2286,16 @@ class VideoUtils {
   ) async {
     final int projectId = job.projectId;
     try {
+      // Before the flag is read: repaired frames ask for a new video, and this
+      // compile is the one that makes it.
+      final hasSpace = await FrameColourService.instance.repairProject(
+        projectId,
+        isCancelled: () => job.isCancelled,
+        onProgress: job.onColourProgress,
+      );
+      if (job.isCancelled) return CompileOutcome.cancelled;
+      if (!hasSpace) return CompileOutcome.diskFull;
+
       // First, so a rebuild request made while inputs load isn't cleared.
       final int newVideoNeededAtStart =
           await DB.instance.getNewVideoNeeded(projectId) ?? 0;
@@ -2840,6 +2824,7 @@ class VideoUtils {
     String? watermarkFilePath,
     int watermarkInputIndex = 0,
     bool? knownHighBitDepth,
+    bool hasDisplayP3Frames = false,
   }) async {
     LogService.instance.log(
       "[VIDEO] _encodeDesktop started (${isMacOS ? 'macOS' : 'Windows/Linux'})",
@@ -2927,8 +2912,7 @@ class VideoUtils {
     // Build filter_complex via shared filter chain builder
     final String? backgroundFilterStr;
     if (needsColorOverlay) {
-      backgroundFilterStr =
-          '[0:v][1:v]overlay=shortest=1,format=${codec.pixelFormat}[base]';
+      backgroundFilterStr = '[0:v][1:v]overlay=shortest=1:format=gbrp[base]';
     } else if (needsBlurOverlay && videoHeight != null) {
       final blurZoom = await SettingsUtil.loadBlurZoom(projectId.toString());
       final blurStrength = await SettingsUtil.loadBlurStrength(
@@ -2942,36 +2926,6 @@ class VideoUtils {
     } else {
       backgroundFilterStr = null;
     }
-    final filterResult = buildFilterChain(
-      colorOverlayFilter: backgroundFilterStr,
-      dateStampOverlay: dateStampOverlay,
-      watermarkFilterPart: watermarkFilterPart,
-      watermarkInputIndex: watermarkInputIndex,
-      needsColorOverlay: needsColorOverlay || needsBlurOverlay,
-      pixelFormat: codec.pixelFormat,
-    );
-    // The graph goes to ffmpeg in a file: with a date stamp it can be far
-    // longer than the OS allows on a command line. Deleted with the concat
-    // list once the encode ends.
-    String? graphFile;
-    if (filterResult.hasFilter) {
-      final graph = filterResult.filterComplex!;
-      final option = await _filterGraphOptionFor(ffmpegExe);
-      if (option != FilterGraphOption.inline) {
-        graphFile = await writeFilterGraphFile(
-          graph,
-          Directory.systemTemp.path,
-        );
-      }
-      args.addAll(filterGraphArgs(graph, option, graphFile));
-      LogService.instance.log(
-        "[VIDEO] Filter graph: ${graph.length} chars, "
-        "${graphFile != null ? 'passed in $graphFile' : 'passed inline'}",
-      );
-    }
-    if (filterResult.hasMap) {
-      args.addAll(['-map', filterResult.mapLabel!]);
-    }
 
     // Detect high-bit-depth source frames for 10-bit output
     final bool highBitDepth =
@@ -2980,14 +2934,33 @@ class VideoUtils {
     // Video encoding settings based on codec model
     final pixFmt = codec.pixelFormatForSource(highBitDepth: highBitDepth);
 
-    // Without any overlay, still run the frames through a format filter, and
-    // through -filter_complex rather than -vf: on FFmpeg 6.1 (the Linux
-    // distro builds) the simple-graph path gives the first photo one frame
-    // too few below 10 photos/s. Same format as the output, so nothing is
-    // converted twice.
-    if (!filterResult.hasFilter) {
-      args.addAll(['-filter_complex', '[0:v]format=$pixFmt[v]', '-map', '[v]']);
+    final filterResult = buildFilterChain(
+      colorOverlayFilter: backgroundFilterStr,
+      dateStampOverlay: dateStampOverlay,
+      watermarkFilterPart: watermarkFilterPart,
+      watermarkInputIndex: watermarkInputIndex,
+      pixelFormat: pixFmt,
+      framesInput: needsColorOverlay ? 1 : 0,
+      hasDisplayP3Frames: hasDisplayP3Frames,
+    );
+    // The graph goes to ffmpeg in a file: with a date stamp it can be far
+    // longer than the OS allows on a command line. Deleted with the concat
+    // list once the encode ends.
+    // Always a complex graph, never -vf: on FFmpeg 6.1 (the Linux distro
+    // builds) the simple-graph path gives the first photo one frame too few
+    // below 10 photos/s.
+    String? graphFile;
+    final graph = filterResult.filterComplex;
+    final option = await _filterGraphOptionFor(ffmpegExe);
+    if (option != FilterGraphOption.inline) {
+      graphFile = await writeFilterGraphFile(graph, Directory.systemTemp.path);
     }
+    args.addAll(filterGraphArgs(graph, option, graphFile));
+    LogService.instance.log(
+      "[VIDEO] Filter graph: ${graph.length} chars, "
+      "${graphFile != null ? 'passed in $graphFile' : 'passed inline'}",
+    );
+    args.addAll(['-map', filterResult.mapLabel]);
 
     LogService.instance.log(
       "[VIDEO] Using ${codec.displayName} encoder: ${codec.encoder}",
@@ -2997,14 +2970,7 @@ class VideoUtils {
     args.addAll(['-fps_mode', 'cfr', '-r', '$outFps', '-pix_fmt', pixFmt]);
 
     // Color space metadata for correct rendering in all players
-    args.addAll([
-      '-color_primaries',
-      'bt709',
-      '-color_trc',
-      'bt709',
-      '-colorspace',
-      'bt709',
-    ]);
+    args.addAll(_videoColourArgs);
 
     // Encoder: uses .encoder which returns encoderApple on macOS
     // (e.g. h264_videotoolbox, hevc_videotoolbox, prores_ks) or
