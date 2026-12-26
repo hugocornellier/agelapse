@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 
 import 'package:path/path.dart' as path;
 
@@ -252,6 +253,13 @@ class LinkedSourceUtils {
   /// is what the folder sync looks for.
   static String relativePathForDatabase(String relativePath) =>
       Platform.isWindows ? relativePath.replaceAll('\\', '/') : relativePath;
+
+  /// When a file was last written, or put where it is: a copy can keep the
+  /// older date of the file it was made from.
+  static int lastChange(FileStat stat) => max(
+    stat.modified.millisecondsSinceEpoch,
+    stat.changed.millisecondsSinceEpoch,
+  );
 
   static String buildSequentialFilename(String filename, int suffix) {
     final base = path.basenameWithoutExtension(filename);

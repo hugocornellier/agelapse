@@ -257,6 +257,13 @@ class ProjectFolderSyncService {
           continue;
         }
 
+        // Only photos the sync imported itself are recorded as deleted while
+        // they are in Recently Deleted. The others are known by their row.
+        if (await _isInTrash(projectId, relativePath, filePath)) {
+          skipped++;
+          continue;
+        }
+
         if (!await isFileStable(File(filePath))) {
           _pendingUnstableFiles.add(filePath);
           skipped++;
@@ -344,6 +351,21 @@ class ProjectFolderSyncService {
         _emitState(SyncState.idle);
       }
     }
+  }
+
+  Future<bool> _isInTrash(
+    int projectId,
+    String relativePath,
+    String filePath,
+  ) async {
+    final stat = await FileStat.stat(filePath);
+    if (stat.type == FileSystemEntityType.notFound) return false;
+    return DB.instance.isLinkedSourceInTrash(
+      projectId,
+      relativePath,
+      fileLength: stat.size,
+      fileChangedAt: LinkedSourceUtils.lastChange(stat),
+    );
   }
 
   Future<void> _cleanupOrphanedLinkedRecords(int projectId) async {

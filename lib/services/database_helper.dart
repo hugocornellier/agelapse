@@ -1491,6 +1491,28 @@ class DB {
     (r) => r,
   );
 
+  /// Whether the file at [relativePath] in the linked folder is a photo the
+  /// user moved to Recently Deleted. A file of another size that was written
+  /// there since ([fileChangedAt]) is a new photo.
+  Future<bool> isLinkedSourceInTrash(
+    int projectId,
+    String relativePath, {
+    required int fileLength,
+    required int fileChangedAt,
+  }) async {
+    final db = await database;
+    final rows = await db.query(
+      photoTable,
+      columns: ['id'],
+      where:
+          'projectID = ? AND sourceRelativePath = ? '
+          'AND deletedAt IS NOT NULL AND (imageLength = ? OR deletedAt >= ?)',
+      whereArgs: [projectId, relativePath, fileLength, fileChangedAt],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
+  }
+
   Future<List<Map<String, dynamic>>> getPhotosBySourceLocationType(
     int projectId,
     String sourceLocationType,
