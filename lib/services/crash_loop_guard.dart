@@ -107,6 +107,9 @@ class CrashLoopGuard {
 
   /// Projects whose video is being checked, with the deaths before that.
   final Map<int, int> _checking = {};
+
+  /// Those of them whose video was made because the last check asked for it.
+  final Set<int> _checkingAnswer = {};
   bool _appInFront = true;
   String? _currentVersion;
   Future<void>? _started;
@@ -271,18 +274,33 @@ class CrashLoopGuard {
       return;
     }
     _checking[projectId] = notes.checksUnfinished;
+    if (notes.videoAskedFor) _checkingAnswer.add(projectId);
+    notes.videoAskedFor = false;
     _noteChecks();
     await _persist();
     try {
       await check();
     } finally {
       _checking.remove(projectId);
+      _checkingAnswer.remove(projectId);
       final notes = _notesFor(projectId);
       notes.checksUnfinished = 0;
       notes.checkAppVersion = null;
       _dropIfEmpty(projectId);
       await _persist();
     }
+  }
+
+  /// Whether a check of [projectId]'s video that was cut short may have the
+  /// next launch make the video again. Not if this video was made for that
+  /// reason: where every encode has the same fault, and the user never stays
+  /// until the check is done, each launch would compile.
+  Future<bool> mayAskForVideo(int projectId) async {
+    if (!_active) return true;
+    if (_checkingAnswer.contains(projectId)) return false;
+    _notesFor(projectId).videoAskedFor = true;
+    await _persist();
+    return true;
   }
 
   /// Whether the user has the app in front of them. While they do not, the
@@ -437,6 +455,9 @@ class _ProjectNotes {
   /// The app version that started those checks.
   String? checkAppVersion;
 
+  /// Whether the last check was cut short and asked for a new video.
+  bool videoAskedFor = false;
+
   /// Photos being stabilized right now, with how many runs have each.
   final Map<String, int> photosInFlight = {};
 
@@ -448,6 +469,7 @@ class _ProjectNotes {
       compileAppVersion == null &&
       checksUnfinished == 0 &&
       checkAppVersion == null &&
+      !videoAskedFor &&
       photosInFlight.isEmpty &&
       photoDeaths.isEmpty;
 
@@ -456,6 +478,7 @@ class _ProjectNotes {
     if (compileAppVersion != null) 'compileAppVersion': compileAppVersion,
     if (checksUnfinished > 0) 'checksUnfinished': checksUnfinished,
     if (checkAppVersion != null) 'checkAppVersion': checkAppVersion,
+    if (videoAskedFor) 'videoAskedFor': true,
     if (photosInFlight.isNotEmpty)
       'photosInFlight': photosInFlight.keys.toList(),
     if (photoDeaths.isNotEmpty) 'photoDeaths': photoDeaths,
@@ -474,6 +497,7 @@ class _ProjectNotes {
     if (checks is int && checks > 0) notes.checksUnfinished = checks;
     final checkVersion = json['checkAppVersion'];
     if (checkVersion is String) notes.checkAppVersion = checkVersion;
+    notes.videoAskedFor = json['videoAskedFor'] == true;
     final inFlight = json['photosInFlight'];
     if (inFlight is List) {
       for (final timestamp in inFlight) {

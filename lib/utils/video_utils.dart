@@ -2389,7 +2389,6 @@ class VideoUtils {
         final String? problem = await again.result.problemWith(output);
         if (problem != null) {
           LogService.instance.log("[VIDEO] That one failed ($problem)");
-          await _deleteQuietly(output.path);
           if (again.result.exitCode == _diskFull ||
               again.result.failedOnInput) {
             break;
@@ -2423,7 +2422,9 @@ class VideoUtils {
       // First, so that there is room for the note.
       await _deleteQuietly(output.path);
       // The user left the app, or asked for something else: next time.
-      if (inPlace?.fault != null && job.isCancelled) {
+      if (inPlace?.fault != null &&
+          job.isCancelled &&
+          await CrashLoopGuard.instance.mayAskForVideo(job.projectId)) {
         await askForNewVideo(job.projectId);
       }
     }

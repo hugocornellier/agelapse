@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:agelapse/services/crash_loop_guard.dart';
 import 'package:agelapse/services/video_compile_coordinator.dart';
 import 'package:agelapse/services/video_frame_check.dart';
 import 'package:agelapse/utils/video_utils.dart';
@@ -185,9 +186,21 @@ void main() {
     late List<String> replaced;
     late int newVideoAsked;
     late bool newVideoNeeded;
+    late _MemoryStore notes;
+    late List<Object> unexpected;
 
-    void reset() {
-      job = CompileJob(1, 1, 'test');
+    /// A new launch of the app, which finds [found].
+    void reset([_MemoryStore? found]) {
+      notes = found ?? _MemoryStore();
+      unexpected = [];
+      CrashLoopGuard.instance = CrashLoopGuard.forTesting(
+        store: notes,
+        markPhotoFailed: (_, _) async {},
+        appVersion: () async => '2.9.0',
+        active: true,
+        guardCompiles: true,
+      );
+      job = CompileJob(5, 1, 'test');
       tried = [];
       checked = [];
       steps = [];
@@ -200,6 +213,8 @@ void main() {
 
     setUp(() {
       published = File('${dir.path}/agelapse.mp4');
+      final guard = CrashLoopGuard.instance;
+      addTearDown(() => CrashLoopGuard.instance = guard);
       reset();
       final original = VideoUtils.askForNewVideo;
       VideoUtils.askForNewVideo = (projectId) async {
@@ -257,6 +272,15 @@ void main() {
     // Reports a whole video but leaves none.
     final noFile = attempt();
 
+    /// For what runs after the publish, where whatever is thrown is caught.
+    void expectThere(Object? actual, Object? matcher, {String? reason}) {
+      try {
+        expect(actual, matcher, reason: reason);
+      } catch (e) {
+        unexpected.add(e);
+      }
+    }
+
     int waitedForTries(List<String> steps) => steps
         .takeWhile((s) => s != 'publish')
         .where((s) => s.startsWith('encode'))
@@ -272,70 +296,84 @@ void main() {
       Future<void> Function()? duringCheck,
       Future<CompileOutcome> Function()? publish,
       Future<bool> Function()? replace,
+      _MemoryStore? found,
     }) async {
-      reset();
+      reset(found);
       if (await output.exists()) await output.delete();
       if (await published.exists()) await published.delete();
-      final (:outcome, :problem) = await VideoUtils.encodeAndPublish(
-        job: job,
-        encoders: encoders,
-        output: output,
-        published: published,
-        encode: (encoder, handedLog) async {
-          tried.add(encoder);
-          steps.add('encode ${tried.length}');
-          expect(output.existsSync(), isFalse, reason: "another try's file");
-          expect(job.isPublished, steps.contains('publish'));
-          if (encoder == encoders.last && !await published.exists()) {
-            expect(
-              handedLog,
-              isNull,
-              reason: 'a command that can refuse must be as plain as before',
+      final (:outcome, :problem) = await CrashLoopGuard.instance.runCompile(
+        1,
+        () => VideoUtils.encodeAndPublish(
+          job: job,
+          encoders: encoders,
+          output: output,
+          published: published,
+          encode: (encoder, handedLog) async {
+            tried.add(encoder);
+            steps.add('encode ${tried.length}');
+            expectThere(
+              output.existsSync(),
+              isFalse,
+              reason: "another try's file",
             );
-          } else {
-            expect(handedLog, isNotNull);
-          }
-          duringEncode?.call();
-          final attempt = attempts[tried.length - 1];
-          if (!identical(attempt, noFile)) {
-            await output.writeAsString('${tried.length}');
-          }
-          if (attempt == null) throw StateError('no session');
-          if (handedLog != null) {
-            expect(handedLogs.add(handedLog), isTrue, reason: 'name reused');
-            if (attempt.handed case final handed?) {
-              await File(handedLog).writeAsString('0 0 1/30\n' * handed);
+            expectThere(job.isPublished, steps.contains('publish'));
+            if (encoder == encoders.last && !await published.exists()) {
+              expectThere(
+                handedLog,
+                isNull,
+                reason: 'a command that can refuse must be as plain as before',
+              );
+            } else {
+              expectThere(handedLog, isNotNull);
             }
-          }
-          return attempt.result;
-        },
-        publish: () async {
-          steps.add('publish');
-          if (publish != null) return publish();
-          await output.rename(published.path);
-          return CompileOutcome.published;
-        },
-        replace: () async {
-          steps.add('replace');
-          if (replace != null) return replace();
-          await output.rename(published.path);
-          return true;
-        },
-        checkFrames: (file, frames, _, _) async {
-          steps.add('check');
-          expect(job.isPublished, isTrue, reason: 'the user would wait');
-          checked.add(frames);
-          expect(
-            file.path,
-            checked.length == 1 && tried.length == 1
-                ? published.path
-                : anyOf(output.path, published.path),
-          );
-          await duringCheck?.call();
-          return attempts[tried.length - 1]!.check;
-        },
-        onRetry: () => retries++,
+            duringEncode?.call();
+            final attempt = attempts[tried.length - 1];
+            if (!identical(attempt, noFile)) {
+              await output.writeAsString('${tried.length}');
+            }
+            if (attempt == null) throw StateError('no session');
+            if (handedLog != null) {
+              expectThere(
+                handedLogs.add(handedLog),
+                isTrue,
+                reason: 'name reused',
+              );
+              if (attempt.handed case final handed?) {
+                await File(handedLog).writeAsString('0 0 1/30\n' * handed);
+              }
+            }
+            return attempt.result;
+          },
+          publish: () async {
+            steps.add('publish');
+            if (publish != null) return publish();
+            await output.rename(published.path);
+            return CompileOutcome.published;
+          },
+          replace: () async {
+            steps.add('replace');
+            if (replace != null) return replace();
+            await output.rename(published.path);
+            return true;
+          },
+          checkFrames: (file, frames, _, _) async {
+            steps.add('check');
+            expectThere(job.isPublished, isTrue, reason: 'the user would wait');
+            expectThere(notes.contents, isNot(contains('compilesUnfinished')));
+            checked.add(frames);
+            expectThere(
+              file.path,
+              checked.length == 1 && tried.length == 1
+                  ? published.path
+                  : anyOf(output.path, published.path),
+            );
+            await duringCheck?.call();
+            return attempts[tried.length - 1]!.check;
+          },
+          onRetry: () => retries++,
+        ),
       );
+      expect(unexpected, isEmpty);
       // Tries after the publish are nobody's progress.
       expect(retries, waitedForTries(steps) - 1);
       expect(job.isPublished, outcome == CompileOutcome.published);
@@ -549,14 +587,30 @@ void main() {
         await run([attempt(written: 26)], encoders: ['libx264']),
         'encoded 26 of 30 frames',
       );
+      expect(await run([lostOne], encoders: ['libx264', 'libx265']), 1);
+      expect(steps, ['encode 1', 'publish']);
+    });
+
+    test('the last encoder is not checked: nothing is left to try', () async {
+      expect(await run([lostOne], encoders: [either]), 1);
+      expect(steps, ['encode 1', 'publish']);
+      expect(await run([noEncoder, noEncoder, lostOne]), 3);
+      expect(steps, ['encode 1', 'encode 2', 'encode 3', 'publish']);
+    });
+
+    test('a video without frames is not decoded', () async {
+      final empty = attempt(written: 0, pictures: null, expected: 29);
+      expect(await run([empty, good]), 2);
+      expect(steps, ['encode 1', 'publish', 'encode 2', 'check', 'replace']);
     });
 
     test('a video that could not be published is not checked', () async {
       for (final outcome in [CompileOutcome.failed, CompileOutcome.cancelled]) {
         reset();
+        var touched = false;
         final answer = await VideoUtils.encodeAndPublish(
           job: job,
-          encoders: [hardware],
+          encoders: [hardware, software],
           output: output,
           published: published,
           encode: (_, _) async {
@@ -564,9 +618,13 @@ void main() {
             return good.result;
           },
           publish: () async => outcome,
-          replace: () async => fail('nothing to replace'),
-          checkFrames: (_, _, _, _) async => fail('nothing to check'),
+          replace: () async => touched = true,
+          checkFrames: (_, _, _, _) async {
+            touched = true;
+            return good.check;
+          },
         );
+        expect(touched, isFalse);
         expect(answer, (outcome: outcome, problem: null));
         expect(job.isPublished, isFalse);
       }
@@ -575,6 +633,7 @@ void main() {
     test('a video that cannot be replaced stays', () async {
       expect(await run([lostOne, good], replace: () async => false), 1);
       expect(tried, [hardware, software]);
+      expect(replaced, isEmpty);
       expect(
         await run([
           lostOne,
@@ -645,6 +704,21 @@ void main() {
         2,
       );
       expect(newVideoAsked, 1);
+    });
+
+    test('a video made because of such a cancel asks for no other', () async {
+      final found = _MemoryStore();
+      void leave() {
+        if (tried.length == 2) job.token.cancel();
+      }
+
+      for (final asked in [1, 0, 1]) {
+        expect(
+          await run([lostOne, good], duringEncode: leave, found: found),
+          1,
+        );
+        expect(newVideoAsked, asked);
+      }
     });
 
     test('without a cancel no new video is asked for', () async {
@@ -729,4 +803,15 @@ void main() {
       expect(await output.exists(), isFalse);
     });
   });
+}
+
+/// Notes that live as long as the test.
+class _MemoryStore implements CrashGuardStore {
+  String? contents;
+
+  @override
+  Future<String?> read() async => contents;
+
+  @override
+  Future<void> write(String contents) async => this.contents = contents;
 }

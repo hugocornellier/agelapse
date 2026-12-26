@@ -435,6 +435,55 @@ void main() {
       );
       expect(storage.projects, isEmpty);
     });
+
+    test(
+      'a video asked for by one check is not asked for by the next',
+      () async {
+        final storage = _Storage();
+        // Every launch leaves during the check of a damaged video.
+        Future<bool> asks({int projectId = 1}) async {
+          final guard = _launch(storage);
+          late bool asked;
+          await guard.runVideoCheck(projectId, () async {
+            asked = await guard.mayAskForVideo(projectId);
+          });
+          return asked;
+        }
+
+        expect(await asks(), isTrue);
+        expect(await asks(projectId: 2), isTrue);
+        // The compile this launch did was the one asked for.
+        expect(await asks(), isFalse);
+        // So only something else, such as a new photo, can bring another.
+        expect(await asks(), isTrue);
+        expect(await checks(_launch(storage)), isTrue);
+        expect(await asks(), isTrue, reason: 'a check since then finished');
+      },
+    );
+
+    test('nor within one launch, and it is noted before it is asked', () async {
+      final storage = _Storage();
+      final guard = _launch(storage);
+      final asked = <bool>[];
+      final noted = <Object?>[];
+      for (var i = 0; i < 4; i++) {
+        await guard.runVideoCheck(1, () async {
+          asked.add(await guard.mayAskForVideo(1));
+          noted.add(storage.projects['1']['videoAskedFor']);
+        });
+      }
+      expect(asked, [true, false, true, false]);
+      expect(noted, [true, null, true, null]);
+    });
+
+    test('nor does it ask after the app died during the next', () async {
+      var storage = _Storage();
+      final guard = _launch(storage);
+      await guard.runVideoCheck(1, () => guard.mayAskForVideo(1));
+      expect(storage.projects['1'], {'videoAskedFor': true});
+      storage = await checkCrash(storage);
+      expect(storage.projects['1'], isNot(contains('videoAskedFor')));
+    });
   });
 
   group('robustness', () {
@@ -513,6 +562,7 @@ void main() {
 
       await guard.runCompile(1, () async => 1);
       await guard.runPhoto(1, 'a', () async => 1, settled: (_) => true);
+      await guard.runVideoCheck(1, () => guard.mayAskForVideo(1));
 
       expect(storage.writes, 0);
       expect(await guard.isAutoCompilePaused(1), isFalse);
