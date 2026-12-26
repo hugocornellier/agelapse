@@ -26,7 +26,7 @@ jobs:
             mingw-w64-x86_64-nasm
             mingw-w64-x86_64-pkg-config
             mingw-w64-x86_64-cmake
-            mingw-w64-x86_64-x264
+            mingw-w64-x86_64-libx264
             mingw-w64-x86_64-x265
             mingw-w64-x86_64-libvpx
             mingw-w64-x86_64-zlib
@@ -120,6 +120,7 @@ jobs:
             --enable-filter=color \
             --enable-filter=drawtext \
             --enable-filter=sendcmd \
+            --enable-filter=lutrgb \
             --enable-libfreetype \
             --enable-libharfbuzz \
             --enable-protocol=file \

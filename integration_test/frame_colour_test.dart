@@ -492,7 +492,151 @@ void main() {
       }
     }, timeout: const Timeout(Duration(minutes: 5)));
   }
+
+  // Flat patches of colours that are hard to convert: pure ones, dark ones and
+  // ones that sRGB does not have. With the scaler of FFmpeg alone the pure blue
+  // comes out as (0, 58, 243).
+  const p3Photo = (FrameColour.displayP3, img.Format.uint8);
+  const p3Raw = (FrameColour.displayP3, img.Format.uint16);
+  const srgbPhoto = (FrameColour.srgb, img.Format.uint8);
+  const both = [p3Photo, srgbPhoto, p3Raw, srgbPhoto];
+  final charts = {
+    'Display P3': [p3Photo, p3Raw],
+    'sRGB': [srgbPhoto, srgbPhoto],
+    'both': both,
+    // The conversion goes by the number of the photo in the video.
+    if (!Platform.isAndroid && !Platform.isIOS) _deleted: both,
+  };
+  for (final MapEntry(key: name, value: all) in charts.entries) {
+    final photos = name == _deleted ? all.sublist(1) : all;
+    testWidgets(
+      'every colour of a chart is right in the video, photos in $name',
+      (tester) async {
+        await launchApp(tester);
+        final id = projectId = await DB.instance.addProject(
+          'Colour chart',
+          'face',
+          DateTime.now().millisecondsSinceEpoch,
+        );
+        for (final MapEntry(:key, :value) in {
+          'project_orientation': orientation,
+          'video_codec': VideoCodec.h264.name,
+          'framerate': '3',
+          'framerate_is_default': 'false',
+        }.entries) {
+          await DB.instance.setSettingByTitle(key, value, '$id');
+        }
+        final frames = p.join(
+          await DirUtils.getStabilizedDirPath(id),
+          orientation,
+        );
+        await Directory(frames).create(recursive: true);
+        for (final (i, (colour, format)) in all.indexed) {
+          final chart = img.Image(width: 1920, height: 1080, format: format);
+          final unit = chart.maxChannelValue ~/ 255;
+          for (final pixel in chart) {
+            final [r, g, b] = _chart[pixel.y ~/ 120 * 16 + pixel.x ~/ 120];
+            pixel.setRgb(r * unit, g * unit, b * unit);
+          }
+          final png = tagFrame(img.encodePng(chart, level: 1), colour);
+          final ts = '${1700000000000 + i * 86400000}';
+          await File(p.join(frames, '$ts.png')).writeAsBytes(png);
+          await DB.instance.addPhoto(
+            ts,
+            id,
+            '.png',
+            png.length,
+            '$ts.png',
+            orientation,
+          );
+          await DB.instance.setPhotoStabilized(
+            ts,
+            id,
+            orientation,
+            '16:9',
+            '1080p',
+            0.065,
+            0.421875,
+          );
+        }
+        if (name == _deleted) {
+          final first = File(p.join(frames, '1700000000000.png'));
+          VideoUtils.debugBeforeDesktopEncode = (_, _) async {
+            if (await first.exists()) await first.delete();
+          };
+          addTearDown(() => VideoUtils.debugBeforeDesktopEncode = null);
+        }
+        expect(await VideoUtils.createTimelapseFromProjectId(id, null), isTrue);
+
+        final pixels = await decodeVideo(
+          File(
+            await DirUtils.getVideoOutputPath(
+              id,
+              orientation,
+              codec: VideoCodec.h264,
+            ),
+          ),
+        );
+        if (pixels == null) {
+          markTestSkipped('No decoder: the pictures were not checked');
+          return;
+        }
+        const width = 1920 ~/ 4, height = 1080 ~/ 4, size = width * height * 4;
+        expect(pixels.length % size, 0);
+        // What 8 bit limited range YUV, the encoder and reading the video back
+        // may change. In the runs on Apple systems that was up to 5 in an iPhone
+        // simulator and 7 on a Mac. A wrong conversion is more than 50 off.
+        final limit = _h264Limit(4, onApple: 8);
+        final count = pixels.length ~/ size;
+        expect(count % photos.length, 0);
+        final wrong = <String>[];
+        for (var f = 0; f < count; f++) {
+          final (colour, format) = photos[f * photos.length ~/ count];
+          for (final (i, [r, g, b]) in _chart.indexed) {
+            final bgr = Uint8List.fromList([b, g, r]);
+            convertPixels(
+              bgr,
+              channels: 3,
+              is16Bit: false,
+              from: ColourProfile.ofFrame(colour),
+              to: FrameColour.srgb,
+            );
+            final expected = bgr.reversed.toList();
+            final at =
+                f * size + ((i ~/ 16 * 30 + 15) * width + i % 16 * 30 + 15) * 4;
+            final actual = pixels.sublist(at, at + 3);
+            for (var c = 0; c < 3; c++) {
+              if ((actual[c] - expected[c]).abs() > limit) {
+                wrong.add(
+                  'frame $f, ${colour.name} ${format.name} ${[r, g, b]}: '
+                  'got $actual, expected $expected',
+                );
+                break;
+              }
+            }
+          }
+        }
+        expect(wrong, isEmpty, reason: wrong.join('\n'));
+      },
+      timeout: const Timeout(Duration(minutes: 5)),
+    );
+  }
 }
+
+const _deleted = 'both, the first one deleted just before the encode';
+
+/// The colours of a chart of 16 by 9 patches.
+final _chart = [
+  for (var i = 0; i < 16; i++) [0, 0, i * 17],
+  for (var i = 0; i < 16; i++) [i * 17, 0, i * 17],
+  for (var i = 0; i < 16; i++) [i * 17, 0, 0],
+  for (var i = 0; i < 16; i++) [0, i * 17, 0],
+  for (var i = 0; i < 16; i++) [i * 17, i * 17, i * 17],
+  for (var i = 0; i < 16; i++) [i * 2, i * 2, i * 2],
+  for (var i = 0; i < 16; i++) [i * 2, i, 0],
+  for (var i = 0; i < 16; i++) [0, i, i * 2],
+  for (var i = 0; i < 16; i++) [255 - i * 10, 160 - i * 9, 40 + i * 14],
+];
 
 /// How far a colour in an H.264 video may be off.
 ///
