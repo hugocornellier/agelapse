@@ -283,6 +283,7 @@ jobs:
           dpkg-deb -R "$DEB_FILE" deb-root
           DEB_LIB=$(dirname "$(find deb-root -name 'libflutter_linux_gtk.so' -print -quit)")
           normalize "$DEB_LIB"
+          tool/add_deb_glibc_dependency.sh deb-root
           # dpkg-deb records the ownership it finds on disk, and the unpacked
           # tree belongs to the runner user. Restore root:root so the rebuilt
           # package installs with the same ownership fastforge produced.

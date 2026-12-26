@@ -917,8 +917,14 @@ class MainNavigationState extends State<MainNavigation>
     final shown = message.length > 200
         ? '${message.substring(0, 200)}...'
         : message;
+    // With an ffmpeg that is missing or limited, the message says what to do.
+    final ffmpegProblem = VideoCompileCoordinator.instance.failureMessage(
+      widget.projectId,
+    );
+    final needsLogs = ffmpegProblem == null || !message.endsWith(ffmpegProblem);
     _showErrorSnackbar(
-      '$shown. Please send us your logs (Info > Export Logs).',
+      '$shown.'
+      '${needsLogs ? ' Please send us your logs (Info > Export Logs).' : ''}',
     );
   }
 
