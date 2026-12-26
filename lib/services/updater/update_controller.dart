@@ -100,7 +100,7 @@ class UpdateController extends ChangeNotifier {
        _isAppBusy = isAppBusy ?? appBusy,
        _otherCopyRunning = otherCopyRunning ?? copies.otherCopyRunning,
        _openUrl = openUrl ?? _launch,
-       _quit = quit ?? _quitApp,
+       _quit = quit ?? quitApp,
        _freeBytes = freeBytes ?? freeBytesAt,
        _workDir = workDir ?? _defaultWorkDir,
        _log = log ?? LogService.instance.log,
@@ -517,11 +517,13 @@ class UpdateController extends ChangeNotifier {
   static bool _platformIsDesktop() =>
       Platform.isWindows || Platform.isLinux || Platform.isMacOS;
 
-  static Future<void> _quitApp() async {
+  @visibleForTesting
+  static Future<void> quitApp([void Function(int code) end = exit]) async {
+    await VideoCompileCoordinator.instance.stopCheckForExit();
     try {
       await LogService.instance.flush();
     } catch (_) {}
-    exit(0);
+    end(0);
   }
 
   static String _short(Object e) {

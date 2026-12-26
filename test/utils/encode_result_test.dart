@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:agelapse/services/cancellation_token.dart';
 import 'package:agelapse/services/video_compile_coordinator.dart';
 import 'package:agelapse/services/video_frame_check.dart';
 import 'package:agelapse/utils/video_utils.dart';
@@ -183,6 +182,9 @@ void main() {
     late List<String> steps;
     late Set<String> handedLogs;
     late int retries;
+    late List<String> replaced;
+    late int newVideoAsked;
+    late bool newVideoNeeded;
 
     void reset() {
       job = CompileJob(1, 1, 'test');
@@ -191,11 +193,33 @@ void main() {
       steps = [];
       handedLogs = {};
       retries = 0;
+      replaced = [];
+      newVideoAsked = 0;
+      newVideoNeeded = false;
     }
 
     setUp(() {
       published = File('${dir.path}/agelapse.mp4');
       reset();
+      final original = VideoUtils.askForNewVideo;
+      VideoUtils.askForNewVideo = (projectId) async {
+        expect(projectId, 1);
+        newVideoAsked++;
+      };
+      addTearDown(() => VideoUtils.askForNewVideo = original);
+      final originalNeeded = VideoUtils.newVideoNeeded;
+      VideoUtils.newVideoNeeded = (projectId) async {
+        expect(projectId, 1);
+        return newVideoNeeded;
+      };
+      addTearDown(() => VideoUtils.newVideoNeeded = originalNeeded);
+      final events = VideoCompileCoordinator.instance.replacements.listen((
+        projectId,
+      ) {
+        expect(projectId, 1);
+        replaced.add(published.readAsStringSync());
+      });
+      addTearDown(events.cancel);
     });
 
     /// One try: FFmpeg gets [handed] frames to encode (null: it did not say)
@@ -230,6 +254,13 @@ void main() {
     final halfDecodable = attempt(pictures: 15, problem: damaged);
     final noEncoder = attempt(exitCode: 187, handed: 1, written: 0);
     final diskFull = attempt(exitCode: 228);
+    // Reports a whole video but leaves none.
+    final noFile = attempt();
+
+    int waitedForTries(List<String> steps) => steps
+        .takeWhile((s) => s != 'publish')
+        .where((s) => s.startsWith('encode'))
+        .length;
 
     /// Encodes with [attempts] in turn; null throws. Every try writes its own
     /// number to the file. Returns the number of the video in place at the
@@ -253,6 +284,8 @@ void main() {
         encode: (encoder, handedLog) async {
           tried.add(encoder);
           steps.add('encode ${tried.length}');
+          expect(output.existsSync(), isFalse, reason: "another try's file");
+          expect(job.isPublished, steps.contains('publish'));
           if (encoder == encoders.last && !await published.exists()) {
             expect(
               handedLog,
@@ -263,8 +296,10 @@ void main() {
             expect(handedLog, isNotNull);
           }
           duringEncode?.call();
-          await output.writeAsString('${tried.length}');
           final attempt = attempts[tried.length - 1];
+          if (!identical(attempt, noFile)) {
+            await output.writeAsString('${tried.length}');
+          }
           if (attempt == null) throw StateError('no session');
           if (handedLog != null) {
             expect(handedLogs.add(handedLog), isTrue, reason: 'name reused');
@@ -288,6 +323,7 @@ void main() {
         },
         checkFrames: (file, frames, _, _) async {
           steps.add('check');
+          expect(job.isPublished, isTrue, reason: 'the user would wait');
           checked.add(frames);
           expect(
             file.path,
@@ -300,7 +336,10 @@ void main() {
         },
         onRetry: () => retries++,
       );
-      expect(retries, tried.length - 1);
+      // Tries after the publish are nobody's progress.
+      expect(retries, waitedForTries(steps) - 1);
+      expect(job.isPublished, outcome == CompileOutcome.published);
+      await Future<void>.delayed(Duration.zero);
       expect(steps.where((s) => s == 'publish').length, lessThan(2));
       expect(problem != null, outcome == CompileOutcome.failed);
       if (outcome != CompileOutcome.published) return problem ?? outcome;
@@ -309,7 +348,9 @@ void main() {
         isEmpty,
         reason: 'nothing may be left behind',
       );
-      return int.parse(await published.readAsString());
+      final inPlace = await published.readAsString();
+      expect(replaced.lastOrNull ?? '${waitedForTries(steps)}', inPlace);
+      return int.parse(inPlace);
     }
 
     test('a good video is published, then checked once', () async {
@@ -334,9 +375,17 @@ void main() {
       }
     });
 
-    test('lost frames are proved without decoding', () async {
-      expect(await run([lostOne, good]), 2);
-      expect(steps, ['encode 1', 'publish', 'encode 2', 'check', 'replace']);
+    test('frames the encoder lost are proved by the counts', () async {
+      for (final bad in [
+        lostOne,
+        // Decodable as far as it goes, or not decodable on this device.
+        attempt(written: 29, pictures: 29),
+        attempt(written: 29, pictures: null),
+        attempt(written: 0, pictures: null, expected: 29),
+      ]) {
+        expect(await run([bad, good]), 2);
+        expect(steps.last, 'replace');
+      }
     });
 
     test('photos FFmpeg cannot read are not the encoder', () async {
@@ -414,34 +463,51 @@ void main() {
       }
     });
 
-    test('only a whole video replaces a damaged one', () async {
-      expect(await run([lostTwo, lostOne, halfDecodable]), 1);
+    test('a video that shows more replaces the one in place', () async {
+      expect(await run([undecodable, lostOne, good]), 3);
+      expect(replaced, ['2', '3']);
+      expect(await run([undecodable, lostOne, lostTwo]), 2);
+      expect(await run([undecodable, halfDecodable, lostTwo]), 3);
+      expect(await run([lostTwo, lostOne, halfDecodable]), 2);
       expect(await run([lostTwo, lostOne, good]), 3);
       expect(tried, [hardware, software, either]);
+      expect(newVideoAsked, 0);
     });
 
-    test('the same damage twice ends it', () async {
-      for (final bad in [lostOne, halfDecodable]) {
-        expect(await run([bad, bad]), 1);
-        expect(tried, [hardware, software]);
+    test('one that shows as much or less does not', () async {
+      expect(await run([lostOne, lostTwo, undecodable]), 1);
+      expect(steps, isNot(contains('replace')));
+      expect(await run([lostOne, lostOne, lostOne]), 1);
+      expect(steps, isNot(contains('replace')));
+    });
+
+    test('the same damage twice does not end it', () async {
+      for (final bad in [undecodable, halfDecodable, lostOne]) {
+        expect(await run([bad, bad, good]), 3);
+        expect(replaced, ['3']);
       }
-      expect(await run([lostOne, lostTwo, lostOne]), 1);
+      expect(await run([undecodable, undecodable, lostOne]), 3);
     });
 
-    test(
-      'a second video that cannot be decoded here needs its count',
-      () async {
-        expect(await run([lostOne, attempt(pictures: null)]), 2);
-        expect(await run([halfDecodable, attempt(pictures: null)]), 2);
-      },
-    );
+    test('a second video that cannot be decoded here', () async {
+      final unknown = attempt(pictures: null);
+      // Anything is better than a video known to show nothing.
+      expect(await run([undecodable, unknown]), 2);
+      // What is known to play is not given up for what may not.
+      expect(await run([lostOne, unknown, unknown]), 1);
+      expect(await run([halfDecodable, unknown, good]), 3);
+      // Neither can be decoded: the frames written are all there is.
+      final lostUnknown = attempt(written: 29, pictures: null);
+      expect(await run([lostUnknown, unknown]), 2);
+      expect(await run([lostUnknown, lostUnknown, good]), 3);
+    });
 
     test('photos that have gone since do not shorten the video', () async {
       final photosGone = attempt(handed: 27, written: 27, pictures: 27);
-      expect(await run([lostOne, photosGone]), 1);
-      expect(tried, [hardware, software]);
+      expect(await run([lostOne, photosGone, photosGone]), 1);
       final oneGone = attempt(handed: 29, written: 29, pictures: 29);
-      expect(await run([lostOne, oneGone]), 2);
+      expect(await run([lostOne, oneGone, oneGone]), 1);
+      expect(await run([undecodable, photosGone]), 2);
     });
 
     test('nothing is refused before the last encoder had its try', () async {
@@ -493,17 +559,22 @@ void main() {
           encoders: [hardware],
           output: output,
           published: published,
-          encode: (_, _) async => good.result,
+          encode: (_, _) async {
+            await output.writeAsString('1');
+            return good.result;
+          },
           publish: () async => outcome,
           replace: () async => fail('nothing to replace'),
           checkFrames: (_, _, _, _) async => fail('nothing to check'),
         );
         expect(answer, (outcome: outcome, problem: null));
+        expect(job.isPublished, isFalse);
       }
     });
 
     test('a video that cannot be replaced stays', () async {
       expect(await run([lostOne, good], replace: () async => false), 1);
+      expect(tried, [hardware, software]);
       expect(
         await run([
           lostOne,
@@ -518,7 +589,7 @@ void main() {
       VideoUtils.calculateVideoEta(10);
       await Future<void>.delayed(const Duration(milliseconds: 250));
       expect(VideoUtils.calculateVideoEta(10), isNotNull);
-      await run([lostOne, good]);
+      await run([noEncoder, good]);
       expect(VideoUtils.calculateVideoEta(10), isNull);
       VideoUtils.stopVideoStopwatch();
     });
@@ -534,31 +605,59 @@ void main() {
     });
 
     test('a cancel during the check keeps the video', () async {
-      for (final check in [good, undecodable]) {
+      final stopped = attempt(pictures: null);
+      for (final (check, isProved) in [
+        (stopped, false),
+        (good, false),
+        // Damaged in the first of the two decodes, cancelled in the second.
+        (undecodable, true),
+        // The counts alone prove it.
+        (attempt(written: 29, pictures: null), true),
+      ]) {
         expect(
           await run([check], duringCheck: () async => job.token.cancel()),
           1,
         );
         expect(tried, [hardware]);
+        expect(newVideoAsked, isProved ? 1 : 0);
       }
     });
 
     test('a cancel during a later try keeps the video', () async {
-      expect(
-        await run(
-          [lostOne, good],
-          duringEncode: () {
-            if (tried.length == 2) job.token.cancel();
-          },
-        ),
-        1,
-      );
-      expect(steps, ['encode 1', 'publish', 'encode 2']);
-      expect(
-        await run([lostOne, good], duringCheck: () async => job.token.cancel()),
-        1,
-      );
+      void Function() cancelIn(int encode) => () {
+        if (tried.length == encode) job.token.cancel();
+      };
+      expect(await run([lostOne, good], duringEncode: cancelIn(2)), 1);
+      expect(steps, ['encode 1', 'publish', 'check', 'encode 2']);
+      expect(newVideoAsked, 1);
+
+      Future<void> cancelInSecondCheck() async {
+        if (checked.length == 2) job.token.cancel();
+      }
+
+      expect(await run([lostOne, good], duringCheck: cancelInSecondCheck), 1);
       expect(steps, isNot(contains('replace')));
+      expect(newVideoAsked, 1);
+
+      // The better of the two stays, but it is still not whole.
+      expect(
+        await run([undecodable, lostOne, good], duringEncode: cancelIn(3)),
+        2,
+      );
+      expect(newVideoAsked, 1);
+    });
+
+    test('without a cancel no new video is asked for', () async {
+      for (final attempts in [
+        [good],
+        [lostOne, good],
+        [lostOne, lostOne, lostOne],
+        [lostOne, diskFull],
+        [lostOne, null],
+      ]) {
+        await run(attempts);
+        expect(newVideoAsked, 0);
+      }
     });
 
     test('a check that throws keeps the video', () async {
@@ -566,6 +665,37 @@ void main() {
         await run([good], duringCheck: () async => throw StateError('decoder')),
         1,
       );
+    });
+
+    test('the file of one try is never taken for that of the next', () async {
+      expect(await run([noEncoder, noFile, good]), 3);
+      expect(await run([noEncoder, noFile, noFile]), contains('no output'));
+      expect(await run([lostTwo, lostTwo, noFile]), 1);
+      expect(await run([undecodable, noFile, good]), 3);
+    });
+
+    test('photos that changed since end it', () async {
+      // No other encode of them: it would mix old and new photos.
+      expect(
+        await run([
+          undecodable,
+          good,
+        ], duringCheck: () async => newVideoNeeded = true),
+        1,
+      );
+      expect(steps, ['encode 1', 'publish', 'check']);
+
+      // Not even one that was already running.
+      expect(
+        await run([
+          undecodable,
+          good,
+          good,
+        ], duringEncode: () => newVideoNeeded = tried.length == 2),
+        1,
+      );
+      expect(steps, ['encode 1', 'publish', 'check', 'encode 2', 'check']);
+      expect(newVideoAsked, 0, reason: 'it already is');
     });
 
     test('a kill during the check or a later try finds the video', () async {

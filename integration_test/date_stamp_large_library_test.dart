@@ -214,6 +214,7 @@ void main() {
     final stopwatch = Stopwatch()..start();
     final published = await VideoUtils.createTimelapseFromProjectId(id, null);
     stopwatch.stop();
+    await VideoCompileCoordinator.instance.settled;
     final elapsed = stopwatch.elapsed;
     final log = await videoLogAfter(marker);
     expect(
@@ -301,6 +302,8 @@ void main() {
         'date stamp fallback test ${DateTime.now().microsecondsSinceEpoch}';
     LogService.instance.log('[TEST] $marker');
     final published = await VideoUtils.createTimelapseFromProjectId(id, null);
+    // Its files are deleted once the video is checked too.
+    await VideoCompileCoordinator.instance.settled;
     VideoUtils.debugBeforeDesktopEncode = null;
     final log = await videoLogAfter(marker);
     final leftover = filterGraphFiles().difference(graphFilesBefore);

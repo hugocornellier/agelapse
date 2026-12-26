@@ -108,6 +108,12 @@ class CreatePageState extends State<CreatePage>
   bool _platformViewFallback = false;
   bool _loggedPlaybackError = false;
 
+  // The published video can be replaced by a better encode of it while it is
+  // open here (see VideoCompileCoordinator.replacements).
+  StreamSubscription<int>? _replacements;
+  bool _settingUpPlayer = false;
+  bool _replacedDuringSetup = false;
+
   // Manual compile state (when auto-compile is disabled)
   bool _autoCompileEnabled = true;
   // Auto-compile is on in Settings, but CrashLoopGuard paused it because the
@@ -138,10 +144,14 @@ class CreatePageState extends State<CreatePage>
     ).animate(_animationController);
 
     WidgetsBinding.instance.addObserver(this);
+    _replacements = VideoCompileCoordinator.instance.replacements
+        .where((projectId) => projectId == widget.projectId)
+        .listen((_) => unawaited(_openReplacement()));
   }
 
   @override
   void dispose() {
+    unawaited(_replacements?.cancel());
     _mediaKitControlsHideTimer?.cancel();
     _disposeVideoControllers();
     _animationController.dispose();
@@ -409,7 +419,53 @@ class CreatePageState extends State<CreatePage>
     return exists;
   }
 
+  /// Shows the video that has just replaced the one open here, from the same
+  /// position, playing or paused as before.
+  Future<void> _openReplacement() async {
+    if (!mounted || _useMediaKit) return;
+    if (_settingUpPlayer) {
+      _replacedDuringSetup = true;
+      return;
+    }
+    if (_playbackUnsupported) return setupVideoPlayer();
+    final chewie = _chewieController;
+    if (chewie == null) return;
+    if (chewie.isFullScreen) {
+      // The full screen page has its own hold on this controller.
+      late final VoidCallback onChange;
+      onChange = () {
+        if (chewie.isFullScreen) return;
+        chewie.removeListener(onChange);
+        Future.delayed(const Duration(seconds: 1), _openReplacement);
+      };
+      chewie.addListener(onChange);
+      return;
+    }
+    final video = (await _loadVideoInfo()).videoFile;
+    if (!mounted) return;
+    if (chewie != _chewieController) return _openReplacement();
+    final ready = await _setupStandardVideoPlayer(
+      video,
+      fallbackAspectRatio: _configuredVideoAspectRatio,
+      replacing: chewie,
+    );
+    if (!ready || !mounted) return;
+    setState(() {});
+    _scheduleFrameCheck(video);
+  }
+
   Future<void> setupVideoPlayer() async {
+    _settingUpPlayer = true;
+    _replacedDuringSetup = false;
+    try {
+      await _setupVideoPlayer();
+    } finally {
+      _settingUpPlayer = false;
+    }
+    if (_replacedDuringSetup) await _openReplacement();
+  }
+
+  Future<void> _setupVideoPlayer() async {
     // Check if video file exists; don't create directly, let stabilization service handle it
     final videoExists = await _checkVideoFileExists();
     if (!mounted) return;
@@ -525,6 +581,7 @@ class CreatePageState extends State<CreatePage>
   Future<bool> _setupStandardVideoPlayer(
     File videoFile, {
     required double fallbackAspectRatio,
+    ChewieController? replacing,
   }) async {
     // Build into a local so a dispose during initialize() can't strand a
     // half-initialized controller in the field or trigger a force-unwrap.
@@ -541,6 +598,7 @@ class CreatePageState extends State<CreatePage>
     } catch (e) {
       VideoDiagnostics.logPlayerFailed(e);
       await controller.dispose();
+      if (replacing != null) return false;
       setStateIfMounted(() {
         loadingComplete = true;
         _playbackUnsupported = true;
@@ -548,16 +606,34 @@ class CreatePageState extends State<CreatePage>
       return false;
     }
 
+    var speed = playbackSpeed;
+    if (replacing != null && replacing == _chewieController) {
+      final before = replacing.videoPlayerController.value;
+      speed = before.playbackSpeed;
+      await controller.setVolume(before.volume);
+      await controller.seekTo(before.position);
+    }
+
     if (!mounted) {
       await controller.dispose();
+      return false;
+    }
+    // The player to replace was itself replaced, or went full screen.
+    if (replacing != null &&
+        (replacing != _chewieController || replacing.isFullScreen)) {
+      await controller.dispose();
+      await _openReplacement();
       return false;
     }
 
     VideoDiagnostics.logPlayerInitialized(controller.value, viewType: viewType);
     _loggedPlaybackError = false;
+    _playbackUnsupported = false;
     controller.setLooping(true);
-    controller.setPlaybackSpeed(playbackSpeed);
+    controller.setPlaybackSpeed(speed);
     controller.addListener(_handleStandardVideoMetricsChanged);
+
+    final play = replacing?.videoPlayerController.value.isPlaying ?? true;
 
     // Replace any previously committed controllers before swapping in the new.
     _videoPlayerController?.removeListener(_handleStandardVideoMetricsChanged);
@@ -568,6 +644,7 @@ class CreatePageState extends State<CreatePage>
       aspectRatio: _resolveStandardVideoAspectRatio(
         fallbackAspectRatio: fallbackAspectRatio,
       ),
+      autoPlay: play,
     );
     return true;
   }
@@ -755,11 +832,14 @@ class CreatePageState extends State<CreatePage>
     return fallbackAspectRatio;
   }
 
-  ChewieController _buildChewieController({required double aspectRatio}) {
+  ChewieController _buildChewieController({
+    required double aspectRatio,
+    bool autoPlay = true,
+  }) {
     return ChewieController(
       videoPlayerController: _videoPlayerController!,
       aspectRatio: aspectRatio,
-      autoPlay: true,
+      autoPlay: autoPlay,
       looping: true,
       allowFullScreen: true,
       showControlsOnInitialize: true,

@@ -44,7 +44,10 @@ abstract class CrashGuardStore {
 ///   iOS, where FFmpeg runs inside the app. On desktop it is a separate
 ///   process, so a compile can fail without taking the app down.
 /// - Checks of a finished video: skipped for the project until the app is
-///   updated. The video was already published, so nothing else changes.
+///   updated. The video was already published, so nothing else changes. They
+///   run while the user does something else, so quitting then is normal and
+///   must not count: see [appInFront] and
+///   [VideoCompileCoordinator.followAppLifecycle].
 /// - Photos: the photo is marked as failed, like any photo stabilization
 ///   gives up on, and the rest carry on. Once the app has died on a photo,
 ///   that photo is never stabilized alongside others in the parallel fast
@@ -101,6 +104,10 @@ class CrashLoopGuard {
 
   final Map<int, _ProjectNotes> _notes = {};
   final Set<int> _pausedCompiles = {};
+
+  /// Projects whose video is being checked, with the deaths before that.
+  final Map<int, int> _checking = {};
+  bool _appInFront = true;
   String? _currentVersion;
   Future<void>? _started;
 
@@ -227,6 +234,16 @@ class CrashLoopGuard {
     }
   }
 
+  /// Removes the note of [projectId]'s running compile early: its video is in
+  /// place, and what the job does from here on is not the compile's.
+  Future<void> compileFinished(int projectId) async {
+    if (!_active || !_guardsCompiles) return;
+    await start();
+    _compileEnded(projectId);
+    _dropIfEmpty(projectId);
+    await _persist();
+  }
+
   void _compileEnded(int projectId) {
     final notes = _notesFor(projectId);
     notes.compilesUnfinished = 0;
@@ -236,10 +253,9 @@ class CrashLoopGuard {
     }
   }
 
-  /// Runs [check] on the video a compile of [projectId] just published. The
-  /// video is safe by then, so the app closing during [check] does not count
-  /// against the compile. After [deathsBeforeStopping] times in a row, videos
-  /// of this project go unchecked until the app is updated.
+  /// Runs [check] on the video a compile of [projectId] just published (see
+  /// [compileFinished]). After the app died during [deathsBeforeStopping] of
+  /// them in a row, videos of this project go unchecked until it is updated.
   Future<void> runVideoCheck(
     int projectId,
     Future<void> Function() check,
@@ -247,7 +263,6 @@ class CrashLoopGuard {
     if (!_active) return check();
     await start();
     final notes = _notesFor(projectId);
-    _compileEnded(projectId);
     if (notes.checksUnfinished >= deathsBeforeStopping) {
       _log(
         'Project $projectId: the app closed during its last '
@@ -255,17 +270,39 @@ class CrashLoopGuard {
       );
       return;
     }
-    notes.checksUnfinished++;
-    notes.checkAppVersion = _currentVersion;
+    _checking[projectId] = notes.checksUnfinished;
+    _noteChecks();
     await _persist();
     try {
       await check();
     } finally {
+      _checking.remove(projectId);
       final notes = _notesFor(projectId);
       notes.checksUnfinished = 0;
       notes.checkAppVersion = null;
       _dropIfEmpty(projectId);
       await _persist();
+    }
+  }
+
+  /// Whether the user has the app in front of them. While they do not, the
+  /// app can be closed without a word (iOS: swiped away in the app switcher),
+  /// so a running check has no note.
+  Future<void> appInFront(bool inFront) async {
+    if (!_active || inFront == _appInFront) return;
+    _appInFront = inFront;
+    if (_checking.isEmpty) return;
+    _noteChecks();
+    await _persist();
+  }
+
+  void _noteChecks() {
+    for (final MapEntry(key: projectId, value: deaths) in _checking.entries) {
+      final notes = _notesFor(projectId);
+      notes.checksUnfinished = _appInFront ? deaths + 1 : deaths;
+      notes.checkAppVersion = notes.checksUnfinished > 0
+          ? _currentVersion
+          : null;
     }
   }
 

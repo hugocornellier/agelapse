@@ -28,8 +28,8 @@ class VideoFrameCheck {
   static int _nextId = 0;
 
   /// Decodes [video], which FFmpeg wrote [frames] frames to (null if it did
-  /// not say) in [encodeTime]. Takes no longer than that encode did, and at
-  /// least 30 seconds.
+  /// not say) in [encodeTime]. Takes no longer than that encode did, or than
+  /// [shortest] if that is more, and ends at once when [token] is cancelled.
   static Future<FrameCheck> check(
     File video,
     int? frames,
@@ -43,7 +43,9 @@ class VideoFrameCheck {
     FrameCheck? bad;
     for (var attempt = 0; attempt < 5; attempt++) {
       // On iOS this also waits for the app to come back to the front.
-      if (attempt > 0) await Future<void>.delayed(pause);
+      if (attempt > 0) {
+        await Future.any([Future<void>.delayed(pause), token.whenCancelled]);
+      }
       final Duration left = limit - watch.elapsed;
       if (token.isCancelled || left <= Duration.zero) break;
       final (check, askAgain) = await _decode(video, frames, token, left);
@@ -70,24 +72,37 @@ class VideoFrameCheck {
   ) async {
     const unavailable = (null, false);
     final int id = _nextId++;
-    void cancel() => unawaited(
-      _channel.invokeMethod<void>('cancel', {'id': id}).catchError((_) {}),
-    );
+    final answer = Completer<Map<Object?, Object?>?>();
+    // A decoder can hang, so its answer to the cancel is not waited for.
+    void giveUp() {
+      if (answer.isCompleted) return;
+      answer.complete(null);
+      unawaited(
+        _channel.invokeMethod<void>('cancel', {'id': id}).catchError((_) {}),
+      );
+    }
 
     final watch = Stopwatch()..start();
+    final timer = Timer(limit, giveUp);
     final Map<Object?, Object?>? reply;
-    token.addListener(cancel);
+    token.addListener(giveUp);
     try {
-      reply = await _channel
-          .invokeMapMethod<Object?, Object?>('countFrames', {
-            'id': id,
-            'path': video.path,
-          })
-          .timeout(limit);
-    } on TimeoutException {
-      cancel();
-      _log('no answer after ${watch.elapsed.inSeconds} s; not checked');
-      return unavailable;
+      unawaited(
+        _channel
+            .invokeMapMethod<Object?, Object?>('countFrames', {
+              'id': id,
+              'path': video.path,
+            })
+            .then(
+              (reply) {
+                if (!answer.isCompleted) answer.complete(reply);
+              },
+              onError: (Object e, StackTrace stackTrace) {
+                if (!answer.isCompleted) answer.completeError(e, stackTrace);
+              },
+            ),
+      );
+      reply = await answer.future;
     } on MissingPluginException {
       _log('not available; not checked');
       return unavailable;
@@ -95,9 +110,14 @@ class VideoFrameCheck {
       _log('failed (${e.message}); not checked');
       return unavailable;
     } finally {
-      token.removeListener(cancel);
+      timer.cancel();
+      token.removeListener(giveUp);
     }
-    if (token.isCancelled || reply == null) return unavailable;
+    if (token.isCancelled) return unavailable;
+    if (reply == null) {
+      _log('no answer after ${watch.elapsed.inSeconds} s; not checked');
+      return unavailable;
+    }
 
     final int decoded = reply['frames'] as int? ?? 0;
     final int errorCode = reply['errorCode'] as int? ?? 0;

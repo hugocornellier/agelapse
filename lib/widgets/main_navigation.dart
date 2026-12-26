@@ -321,7 +321,12 @@ class MainNavigationState extends State<MainNavigation>
   /// Only on real backgrounding: photo pickers and dialogs make the app
   /// inactive, not paused.
   void _stopCompileForBackground() {
-    if (!Platform.isIOS || !VideoCompileCoordinator.instance.isBusy) return;
+    if (!Platform.isIOS) return;
+    if (!VideoCompileCoordinator.instance.isBusy) {
+      // At most the check of a video already in place: nothing to rebuild.
+      VideoCompileCoordinator.instance.stopCheck('app backgrounded');
+      return;
+    }
     LogService.instance.log(
       'MainNavigation: App backgrounded during a video compile; stopping it',
     );

@@ -57,7 +57,8 @@ class VideoFrameCheckPlugin: NSObject, FlutterPlugin {
             }
             let check = Check()
             running[id] = check
-            Task.detached(priority: .userInitiated) {
+            // Nobody waits for this, and the video plays meanwhile.
+            Task.detached(priority: .utility) {
                 let reply = await Self.countFrames(path: path, check: check)
                 await MainActor.run {
                     self.running[id] = nil

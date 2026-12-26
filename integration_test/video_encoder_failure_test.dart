@@ -108,11 +108,13 @@ void main() {
   }
 
   /// Compiles, with [damaged] (while there are any left) in place of what the
-  /// encoder wrote. Returns whether a video was published, and which encoders
-  /// ran and wrote a file. [onRetry] runs before a retry's file is checked.
+  /// encoder wrote. Returns once the video is checked too: whether one was
+  /// published, and which encoders ran and wrote a file. [onPublished] runs
+  /// when the app is told, [onRetry] before a retry's file is checked.
   Future<({bool published, List<String> encoders})> compile(
     int id, {
     List<Uint8List> damaged = const [],
+    Future<void> Function()? onPublished,
     Future<void> Function()? onRetry,
   }) async {
     final encoders = <String>[];
@@ -126,6 +128,8 @@ void main() {
       if (encoders.length > 1) await onRetry?.call();
     };
     final published = await VideoUtils.createTimelapseFromProjectId(id, null);
+    await onPublished?.call();
+    await VideoCompileCoordinator.instance.settled;
     return (published: published, encoders: encoders);
   }
 
@@ -197,10 +201,23 @@ void main() {
     final id = await setUpProject(VideoCodec.h264);
     final video = await videoOf(id, VideoCodec.h264);
     RandomAccessFile? player;
+    final replaced = <int>[];
+    final news = VideoCompileCoordinator.instance.replacements.listen(
+      replaced.add,
+    );
+    addTearDown(news.cancel);
+    final retry = Completer<void>();
     final result = await compile(
       id,
       damaged: [lostFrameVideo],
+      onPublished: () async {
+        expect(VideoCompileCoordinator.instance.isBusy, isFalse);
+        expect(replaced, isEmpty);
+        retry.complete();
+      },
       onRetry: () async {
+        // Nobody waits for this encode.
+        await retry.future.timeout(const Duration(minutes: 1));
         // Also what a new launch would find, were the app to stop here.
         expect(await video.readAsBytes(), lostFrameVideo);
         expect(await DB.instance.getNewestVideoByProjectId(id), isNotNull);
@@ -210,6 +227,7 @@ void main() {
     );
     expect(result.published, isTrue);
     expect(await check(video, frames), isNull);
+    expect(replaced, [id]);
     // Whoever had it open keeps the old video to the end.
     expect(await player!.read(lostFrameVideo.length + 1), lostFrameVideo);
     await player!.close();

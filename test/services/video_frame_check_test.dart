@@ -185,4 +185,51 @@ void main() {
       (calls[1].arguments as Map)['id'],
     );
   });
+
+  test('a cancel does not wait for a decoder that hangs', () async {
+    // The first decode answers [first], the next never.
+    Future<FrameCheck> cancelled(List<Map<String, Object?>> first) async {
+      calls.clear();
+      final hanging = Completer<void>();
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        if (call.method == 'countFrames' && calls.length <= first.length) {
+          return first[calls.length - 1];
+        }
+        if (call.method == 'countFrames') hanging.complete();
+        return Completer<Map<String, Object?>>().future;
+      });
+      final token = CancellationToken();
+      final result = checkAll(30, token: token);
+      await hanging.future;
+      token.cancel();
+      final check = await result.timeout(const Duration(seconds: 5));
+      expect(calls.last.method, 'cancel');
+      return check;
+    }
+
+    expect((await cancelled([])).problem, isNull);
+    // What the first decode found is not lost.
+    expect(
+      (await cancelled([decoded(12, -11821)])).problem,
+      contains('12 of 30'),
+    );
+  });
+
+  test('a cancel ends the wait for the next attempt', () async {
+    answer([decoded(12, interrupted)]);
+    final token = CancellationToken();
+    final result = VideoFrameCheck.check(
+      video,
+      30,
+      token,
+      Duration.zero,
+      pause: const Duration(seconds: 25),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    token.cancel();
+    final check = await result.timeout(const Duration(seconds: 5));
+    expect(check.problem, isNull);
+    expect(calls, hasLength(1));
+  });
 }

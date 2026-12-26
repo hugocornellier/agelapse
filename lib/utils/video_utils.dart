@@ -217,12 +217,7 @@ class _EncodeTry {
 }
 
 /// The frames of one encode, and what is wrong with them, if anything.
-typedef _FrameCounts = ({
-  int? handed,
-  int? written,
-  int? pictures,
-  String? fault,
-});
+typedef _FrameCounts = ({int? written, int? pictures, String? fault});
 
 /// Result of building an FFmpeg filter chain for video compilation.
 class FilterChainResult {
@@ -2070,7 +2065,7 @@ class VideoUtils {
           '-filter_complex "${filterResult.filterComplex}" '
           '-map "${filterResult.mapLabel}" '
           "-c:v $encoder $rateControl "
-          "${handedLog != null ? '-stats_enc_pre \"$handedLog\" ' : ''}"
+          "${handedLog != null ? '$_handedOption "$handedLog" ' : ''}"
           "${videoHasAlpha ? '' : '-g 240 '}$movFlags $codecTag "
           "${_videoColourArgs.join(' ')} "
           "-pix_fmt $pixFmt "
@@ -2227,6 +2222,9 @@ class VideoUtils {
         '$_privateOutputPrefix$jobId${path.extension(videoOutputPath)}',
       );
 
+  /// Makes FFmpeg list each frame it hands to the encoder in a file.
+  static const String _handedOption = '-stats_enc_pre';
+
   /// FFmpeg's exit code for "No space left on device".
   static const int _diskFull = 228;
 
@@ -2234,9 +2232,10 @@ class VideoUtils {
   /// video that may be published, and publishes it.
   ///
   /// [EncodeResult.problemWith] alone decides what may be published. Only
-  /// then, with the video in place, is VideoToolbox's work checked and, if it
-  /// damaged frames, done again (see [_repairPublished]), unless there is no
-  /// other encoder left. Whatever interrupts that, the user has the video.
+  /// then, with the video in place and the job announced as published, is
+  /// VideoToolbox's work checked and, if it damaged frames, done again (see
+  /// [_repairPublished]), unless there is no other encoder left. Nobody waits
+  /// for that, and whatever interrupts it, the user has the video.
   ///
   /// [encode] gets the encoder and, except where a failure would refuse the
   /// video, a file for FFmpeg to list the frames it hands to that encoder.
@@ -2307,6 +2306,12 @@ class VideoUtils {
     }
 
     final CompileOutcome outcome = await publish();
+    if (outcome == CompileOutcome.published) {
+      // Before anyone is told, so that no crash while they watch the video
+      // counts against the compile.
+      await CrashLoopGuard.instance.compileFinished(job.projectId);
+      job.announcePublished();
+    }
     if (outcome == CompileOutcome.published &&
         index < last &&
         VideoCodec.isVideoToolbox(encoders[index])) {
@@ -2319,10 +2324,7 @@ class VideoUtils {
           output: output,
           retries: [
             for (var i = index + 1; i < encoders.length; i++)
-              () {
-                _restartProgress(onRetry);
-                return tryEncoder(i, countHanded: true);
-              },
+              () => tryEncoder(i, countHanded: true),
           ],
           replace: replace,
           checkFrames: checkFrames,
@@ -2332,13 +2334,16 @@ class VideoUtils {
     return (outcome: outcome, problem: null);
   }
 
-  /// Checks the video just published, and if VideoToolbox damaged it, encodes
-  /// again and replaces it with the first video that is whole.
+  /// Checks the video just published, and while VideoToolbox damaged the one
+  /// in place, encodes again and replaces it with any that shows more.
   ///
   /// VideoToolbox can lose a frame, write one without a picture, or give the
   /// file a header that does not fit its frames, all with exit code 0. Only
   /// counts prove it: fewer frames written than FFmpeg handed over, or fewer
   /// pictures decoded than written. Never throws.
+  ///
+  /// Stops once a new video is needed: the photos have changed since, and
+  /// another encode would mix old and new ones.
   static Future<void> _repairPublished({
     required CompileJob job,
     required _EncodeTry encoded,
@@ -2356,35 +2361,34 @@ class VideoUtils {
   }) async {
     Future<_FrameCounts> count(_EncodeTry encoded, File video) async {
       final int? written = await encoded.framesWritten;
-      final int? lost = await encoded.lostFrames;
-      final check = (lost ?? 0) > 0 || written == 0
-          ? const FrameCheck()
+      final int lost = await encoded.lostFrames ?? 0;
+      final check = written == 0
+          ? const FrameCheck(pictures: 0)
           : await checkFrames(video, written, job.token, encoded.time);
       return (
-        handed: lost == null ? null : encoded.handed,
         written: written,
         pictures: check.pictures,
-        fault: (lost ?? 0) > 0
+        fault: lost > 0
             ? 'wrote $written of ${encoded.handed} frames'
             : check.problem,
       );
     }
 
-    var isDamaged = false;
+    _FrameCounts? inPlace;
     try {
-      final _FrameCounts first = await count(encoded, published);
-      if (first.fault == null || job.isCancelled) return;
-      isDamaged = true;
-      var fault = first.fault;
-      final seen = {(first.handed, first.written, first.pictures)};
+      inPlace = await count(encoded, published);
       for (final retry in retries) {
+        final String? fault = inPlace!.fault;
+        if (fault == null || job.isCancelled) return;
+        if (await newVideoNeeded(job.projectId)) return;
         LogService.instance.log(
           "[VIDEO] Published video is damaged ($fault); encoding again",
         );
         final again = await retry();
         if (again.result.cancelled || job.isCancelled) return;
-        fault = await again.result.problemWith(output);
-        if (fault != null) {
+        final String? problem = await again.result.problemWith(output);
+        if (problem != null) {
+          LogService.instance.log("[VIDEO] That one failed ($problem)");
           await _deleteQuietly(output.path);
           if (again.result.exitCode == _diskFull ||
               again.result.failedOnInput) {
@@ -2394,29 +2398,23 @@ class VideoUtils {
         }
         final counts = await count(again, output);
         if (job.isCancelled) return;
-        fault = counts.fault;
-        if (fault == null) {
-          final int whole = counts.pictures ?? counts.written ?? 0;
-          if (whole < (first.pictures ?? first.written ?? 0)) {
-            // Undamaged but shorter: photos have gone since.
-            fault = 'only $whole frames';
-            break;
-          }
-          if (await replace()) {
-            isDamaged = false;
-            LogService.instance.log(
-              "[VIDEO] Job ${job.id} replaced its damaged video",
-            );
-          }
-          return;
+        if (_showsMore(counts, inPlace)) {
+          if (await newVideoNeeded(job.projectId)) return;
+          // What kept this one from its place would keep the next one too.
+          if (!await replace()) break;
+          inPlace = counts;
+          LogService.instance.log(
+            "[VIDEO] Job ${job.id} replaced its damaged video",
+          );
+          VideoCompileCoordinator.instance.announceReplacement(job.projectId);
         }
-        // The same twice is not chance: another encode will not help.
-        if (!seen.add((counts.handed, counts.written, counts.pictures))) break;
       }
-      LogService.instance.log(
-        "[VIDEO] WARNING: the published video has damaged frames "
-        "(${first.fault}), and no other encode was better ($fault)",
-      );
+      if (inPlace?.fault case final fault?) {
+        LogService.instance.log(
+          "[VIDEO] WARNING: the published video is damaged ($fault), and no "
+          "other encode was better",
+        );
+      }
     } catch (e, stackTrace) {
       LogService.instance.log(
         "[VIDEO] Checking the published video failed: $e\n$stackTrace",
@@ -2425,15 +2423,45 @@ class VideoUtils {
       // First, so that there is room for the note.
       await _deleteQuietly(output.path);
       // The user left the app, or asked for something else: next time.
-      if (isDamaged && job.isCancelled) await _askForNewVideo(job.projectId);
+      if (inPlace?.fault != null && job.isCancelled) {
+        await askForNewVideo(job.projectId);
+      }
     }
   }
+
+  /// Whether [again] is known to show more pictures than [inPlace]. Where
+  /// none of the two could be decoded, the frames written stand in for them.
+  static bool _showsMore(_FrameCounts again, _FrameCounts inPlace) {
+    final int before = inPlace.pictures ?? inPlace.written ?? 0;
+    final int? now = inPlace.pictures == null || before == 0
+        ? again.pictures ?? again.written
+        : again.pictures;
+    return now != null && now > before;
+  }
+
+  /// Has the next run make [projectId]'s video again. Replaced in tests.
+  @visibleForTesting
+  static Future<void> Function(int projectId) askForNewVideo = _askForNewVideo;
 
   static Future<void> _askForNewVideo(int projectId) async {
     try {
       await DB.instance.setNewVideoNeeded(projectId);
     } catch (e) {
       LogService.instance.log("[VIDEO] Could not ask for a new video: $e");
+    }
+  }
+
+  /// Whether [projectId]'s video no longer matches its photos or settings.
+  /// Replaced in tests.
+  @visibleForTesting
+  static Future<bool> Function(int projectId) newVideoNeeded = _newVideoNeeded;
+
+  static Future<bool> _newVideoNeeded(int projectId) async {
+    try {
+      return (await DB.instance.getNewVideoNeeded(projectId) ?? 0) != 0;
+    } catch (e) {
+      LogService.instance.log("[VIDEO] Could not tell if photos changed: $e");
+      return false;
     }
   }
 
@@ -2452,6 +2480,8 @@ class VideoUtils {
     required Future<EncodeResult> Function(String encoder, String? handedLog)
     encode,
   }) async {
+    // What an earlier try left must not pass for this one's.
+    await _deleteQuietly(output.path);
     final watch = Stopwatch()..start();
     try {
       final result = await encode(encoder, handedLog?.path);
@@ -3394,7 +3424,7 @@ class VideoUtils {
             ...args.take(encoderIndex),
             '-c:v',
             ...encoder.split(' '),
-            if (handedLog != null) ...['-stats_enc_pre', handedLog],
+            if (handedLog != null) ...[_handedOption, handedLog],
             ...args.skip(encoderIndex),
           ],
           outputPath: outputPath,
