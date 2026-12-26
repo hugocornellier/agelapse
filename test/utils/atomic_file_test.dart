@@ -57,7 +57,11 @@ void main() {
 
   test('a full disk leaves the old file, and nothing else', () async {
     await expectLater(
-      withFullDisk((_) => true, () => replaceFile(file.path, after)),
+      withFullDisk(
+        (_) => true,
+        () => replaceFile(file.path, after),
+        errorCode: 28,
+      ),
       throwsA(
         isA<FileSystemException>().having(
           (e) => e.osError?.errorCode,

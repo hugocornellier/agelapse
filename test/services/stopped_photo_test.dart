@@ -9,6 +9,7 @@ import 'package:agelapse/services/face_stabilizer.dart';
 import 'package:agelapse/services/isolate_manager.dart';
 import 'package:agelapse/services/isolate_pool.dart';
 import 'package:agelapse/services/log_service.dart';
+import 'package:agelapse/services/stabilization_state.dart';
 import 'package:agelapse/services/stabilization_settings.dart';
 import 'package:agelapse/services/stabilization_service.dart';
 import 'package:agelapse/utils/dir_utils.dart';
@@ -270,15 +271,46 @@ void main() {
     });
   }
 
-  test('the disk is full', () async {
-    final frame = await framePath();
-    final result = await withFullDisk(
-      (path) => path.startsWith(p.withoutExtension(frame)),
-      () => stabilize(stabilizerFor('face', [[], [], [], _faces])),
-    );
-    expect(fullDisks, 1);
-    await expectStopped(result, 'face');
-  });
+  final fullDiskCodes = Platform.isWindows
+      ? [39, 112]
+      : Platform.isMacOS
+      ? [28, 69]
+      : [28, 122];
+  // The last is access denied.
+  for (final code in [...fullDiskCodes, Platform.isWindows ? 5 : 13]) {
+    final isFull = fullDiskCodes.contains(code);
+
+    test('error $code while the frame is saved', () async {
+      final frame = await framePath();
+      final result = await withFullDisk(
+        (path) => path.startsWith(p.withoutExtension(frame)),
+        () => stabilize(stabilizerFor('face', [[], [], [], _faces])),
+        errorCode: code,
+      );
+      expect(fullDisks, isFull ? 1 : 0);
+      if (isFull) {
+        await expectStopped(result, 'face');
+      } else {
+        expect(result.success, isFalse);
+        expect(result.cancelled, isFalse);
+      }
+    });
+
+    test('error $code while the turned photo is saved', () async {
+      final result = await withFullDisk(
+        (path) => p.basename(path).startsWith('${timestamp}_'),
+        () => stabilize(stabilizerFor('face', [[], [], [], _faces])),
+        errorCode: code,
+      );
+      expect(fullDisks, isFull ? 1 : 0);
+      if (isFull) {
+        await expectStopped(result, 'face');
+      } else {
+        expect(result.cancelled, isFalse);
+        expect((await row())['stabFailed'], 1);
+      }
+    });
+  }
 
   for (final isFull in [true, false]) {
     test(
@@ -383,6 +415,94 @@ void main() {
     marks = await row();
     expect(marks['noFacesFound'], 0);
     expect(File(await framePath()).existsSync(), isTrue);
+  });
+
+  for (final (time, write) in [
+    ('before the photo', 'INSERT ON Setting'),
+    ('after the frame was made', 'UPDATE ON Photos'),
+  ]) {
+    test('the database cannot grow $time', () async {
+      const face = _Face(Size(2000, 1500), Point(900, 700), Point(1100, 700));
+      detector.inPhoto = [
+        [face],
+      ];
+      final db = await DB.instance.database;
+      Future<void> setMaxPages(int pages) =>
+          db.rawQuery('PRAGMA max_page_count = $pages');
+      await db.delete(
+        'Setting',
+        where: "projectID = ? AND title = 'eyeOffsetXPortrait'",
+        whereArgs: ['$projectId'],
+      );
+      await db.execute('CREATE TABLE Ballast (bytes)');
+      // The write itself could still fit into a page that is there.
+      await db.execute(
+        'CREATE TRIGGER Grow BEFORE $write BEGIN '
+        'INSERT INTO Ballast VALUES (zeroblob(9000000)); END',
+      );
+      addTearDown(() async {
+        await setMaxPages(1 << 30);
+        await db.execute('DROP TRIGGER IF EXISTS Grow');
+        await db.execute('DROP TABLE Ballast');
+      });
+      await db.execute('VACUUM');
+      final pages = await db.rawQuery('PRAGMA page_count');
+      await setMaxPages(pages.single.values.single! as int);
+
+      final service = StabilizationService.instance;
+      final states = <StabilizationState>[];
+      final listener = service.progressStream.listen(
+        (progress) => states.add(progress.state),
+      );
+      addTearDown(listener.cancel);
+      Future<bool> run() => service.startStabilization(
+        projectId,
+        onUserRanOutOfSpace: () => fullDisks++,
+      );
+
+      expect(await run(), isFalse);
+      expect(fullDisks, 1);
+      await pumpEventQueue();
+      expect(states, contains(StabilizationState.cancelled));
+      expect(states, isNot(contains(StabilizationState.error)));
+      final marks = await row();
+      expect(marks['stabFailed'], 0);
+      expect(marks['stabAttempts'], 0);
+      expect(marks['noFacesFound'], 0);
+      expect(await isWaiting(), isTrue);
+
+      await setMaxPages(1 << 30);
+      detector.looks = 0;
+      expect(await run(), isTrue);
+      expect(fullDisks, 1);
+      expect((await row())['noFacesFound'], 0);
+      expect(File(await framePath()).existsSync(), isTrue);
+    });
+  }
+
+  test('another error of the database is not a full disk', () async {
+    final db = await DB.instance.database;
+    await db.delete(
+      'Setting',
+      where: "projectID = ? AND title = 'eyeOffsetXPortrait'",
+      whereArgs: ['$projectId'],
+    );
+    await db.execute(
+      'CREATE TRIGGER Refuse BEFORE INSERT ON Setting BEGIN '
+      "SELECT RAISE(ABORT, 'refused'); END",
+    );
+    addTearDown(() => db.execute('DROP TRIGGER Refuse'));
+    final service = StabilizationService.instance;
+    final failed = service.progressStream.firstWhere(
+      (progress) => progress.state == StabilizationState.error,
+    );
+    final isDone = await service.startStabilization(
+      projectId,
+      onUserRanOutOfSpace: () => fullDisks++,
+    );
+    expect(isDone, isFalse);
+    expect(fullDisks, 0);
+    expect((await failed).errorMessage, contains('refused'));
   });
 
   test('retrying looks for faces again', () async {
@@ -670,7 +790,7 @@ class _Stabilizer extends FaceStabilizer {
 }
 
 class _Face implements fdl.Face {
-  _Face(this.originalSize, this.leftEye, this.rightEye);
+  const _Face(this.originalSize, this.leftEye, this.rightEye);
 
   @override
   final Size originalSize;

@@ -3,11 +3,16 @@ import 'dart:io';
 import 'dart:typed_data';
 
 /// Runs [body] with a disk that is full for the files that [isFull] picks:
-/// half of what is written to one still fits.
+/// half of what is written to one still fits. [errorCode] is what this system
+/// says then.
 Future<T> withFullDisk<T>(
   bool Function(String path) isFull,
-  Future<T> Function() body,
-) => IOOverrides.runWithIOOverrides(body, _FullDisk(isFull));
+  Future<T> Function() body, {
+  int? errorCode,
+}) => IOOverrides.runWithIOOverrides(
+  body,
+  _FullDisk(isFull, errorCode: errorCode ?? (Platform.isWindows ? 112 : 28)),
+);
 
 /// Runs [body] until it has written half of a file, as if the app was killed.
 Future<void> killedWhileWriting(Future<void> Function() body) {
@@ -21,22 +26,24 @@ Future<void> killedWhileWriting(Future<void> Function() body) {
 }
 
 final class _FullDisk extends IOOverrides {
-  _FullDisk(this.isFull, {this.onFull});
+  _FullDisk(this.isFull, {this.errorCode = 0, this.onFull});
 
   final bool Function(String path) isFull;
+  final int errorCode;
   final void Function()? onFull;
 
   @override
   File createFile(String path) {
     final file = super.createFile(path);
-    return isFull(path) ? _FullFile(file, onFull) : file;
+    return isFull(path) ? _FullFile(file, errorCode, onFull) : file;
   }
 }
 
 class _FullFile implements File {
-  _FullFile(this.file, this.onFull);
+  _FullFile(this.file, this.errorCode, this.onFull);
 
   final File file;
+  final int errorCode;
   final void Function()? onFull;
 
   @override
@@ -78,7 +85,7 @@ class _FullFile implements File {
     throw FileSystemException(
       'writeFrom failed',
       path,
-      const OSError('No space left on device', 28),
+      OSError('Full', errorCode),
     );
   }
 

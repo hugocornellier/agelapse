@@ -34,6 +34,7 @@ import 'package:flutter_litert/model_loading.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pose_detection/pose_detection.dart' as pose;
 
+import '../../utils/disk_full.dart';
 import '../log_service.dart';
 import 'model_hosts.dart';
 
@@ -685,16 +686,16 @@ class ModelService {
     return ModelDownloadFailure(reason, file: e.file, detail: detail);
   }
 
-  /// Whether [text] (an exception's text) means the disk is full: ENOSPC
-  /// (errno 28) on Android, iOS, macOS and Linux, ERROR_DISK_FULL (112) or
-  /// ERROR_HANDLE_DISK_FULL (39) on Windows.
+  /// Whether [text] (an exception's text) means the disk is full. Its error
+  /// codes are those of this system, see [isDiskFullCode].
   static bool isDiskFull(String text) {
     final t = text.toLowerCase();
     return t.contains('no space left') ||
         t.contains('disk full') ||
         t.contains('not enough space') ||
-        // Not 391 to 398: those are about cloud folders.
-        t.contains(RegExp(r'errno = (?:28|39|112)\b')) ||
+        RegExp(
+          r'errno = (\d+)',
+        ).allMatches(t).any((m) => isDiskFullCode(int.parse(m[1]!))) ||
         t.contains('error_disk_full');
   }
 
