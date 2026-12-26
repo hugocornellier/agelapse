@@ -19,9 +19,6 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   test_config.isTestMode = true;
 
-  codec.main();
-  compilation.main();
-
   for (final MapEntry(:key, :value) in files.entries) {
     testWidgets('app player: $key', (tester) async {
       app.main();
@@ -60,4 +57,8 @@ void main() {
       unawaited(c.dispose().catchError((_) {}));
     });
   }
+
+  // Last: a crash at 8K must not cost the results above.
+  codec.main();
+  compilation.main();
 }
