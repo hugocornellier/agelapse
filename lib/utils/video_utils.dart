@@ -321,6 +321,22 @@ class VideoUtils {
     return inputFps * framesPerPhoto;
   }
 
+  /// The lavfi input that lies behind transparent photos: a plain [hexColor]
+  /// picture for each photo, at [fps] photos per second.
+  ///
+  /// Not at [outputFps]: the overlay ends with the photos (`shortest=1`), and
+  /// the last photo is one input picture at its start time. With more pictures
+  /// than photos, the video ended one output frame into the last photo below
+  /// 10 photos/s. One picture per photo leaves the repeating to the output's
+  /// `-fps_mode cfr`, as in a video without a background.
+  @visibleForTesting
+  static String solidColorSource(
+    String hexColor,
+    int width,
+    int height,
+    int fps,
+  ) => 'color=c=${hexColor.replaceFirst('#', '0x')}:s=${width}x$height:r=$fps';
+
   /// Formats [seconds] for an FFmpeg `enable` expression, truncated (not
   /// rounded) to microseconds. Frame timestamps are exact multiples of 1/fps;
   /// rounding a boundary up past the frame it belongs to (2/3 s would become
@@ -561,9 +577,8 @@ class VideoUtils {
   /// microseconds: half an output frame before the photo's first frame
   /// (0 for the first photo).
   ///
-  /// drawtext sees each photo at exactly photoIndex/fps, or, with a solid
-  /// background, at every output frame (outputFps(fps) per second). The
-  /// nearest frame of another photo is a whole output frame away, so a
+  /// drawtext sees each photo once, at exactly photoIndex/fps. The nearest
+  /// frame of another photo is at least a whole output frame away, so a
   /// frame time rounded to the microsecond (sendcmd compares
   /// av_rescale_q(pts) against these) never crosses a boundary.
   @visibleForTesting
@@ -1956,7 +1971,7 @@ class VideoUtils {
       final int outFps = outputFps(framerate);
       final String colorSourceInput =
           needsColorOverlay && videoBg.solidColorHex != null
-          ? '-f lavfi -i "color=c=${videoBg.solidColorHex!.replaceFirst('#', '0x')}:s=${videoWidth}x$videoHeight:r=$outFps" '
+          ? '-f lavfi -i "${solidColorSource(videoBg.solidColorHex!, videoWidth, videoHeight, framerate)}" '
           : '';
 
       // Input -r stamps each photo at an exact multiple of 1/framerate.
@@ -2882,13 +2897,11 @@ class VideoUtils {
         videoBg.solidColorHex != null &&
         videoWidth != null &&
         videoHeight != null) {
-      final String hex = videoBg.solidColorHex!.replaceFirst('#', '0x');
-      final int outFps = outputFps(fps);
       args.addAll([
         '-f',
         'lavfi',
         '-i',
-        'color=c=$hex:s=${videoWidth}x$videoHeight:r=$outFps',
+        solidColorSource(videoBg.solidColorHex!, videoWidth, videoHeight, fps),
       ]);
     }
 
