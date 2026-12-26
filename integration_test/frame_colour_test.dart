@@ -162,7 +162,11 @@ void main() {
   for (final MapEntry(key: name, value: (type, bytes)) in patches.entries) {
     testWidgets('$name keeps its colours', (tester) async {
       await launchApp(tester);
-      final folder = await (await getTemporaryDirectory()).createTemp(type);
+      // On a Mac the app's folder is not there before something makes it.
+      final temp = await (await getTemporaryDirectory()).create(
+        recursive: true,
+      );
+      final folder = await temp.createTemp(type);
       try {
         final file = File(p.join(folder.path, 'photo.$type'));
         await file.writeAsBytes(bytes);
