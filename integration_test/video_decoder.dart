@@ -21,13 +21,29 @@ const String _server = String.fromEnvironment('VIDEO_DECODER');
 /// The pictures of [video], one after the other, as 8 bit RGBA at a quarter of
 /// their width and height. Null if there is no decoder, which must be on purpose
 /// on a phone and is not allowed on CI.
-Future<Uint8List?> decodeVideo(File video) async {
+Future<Uint8List?> decodeVideo(File video) => _ask(video, _decode);
+
+/// The pixel format that the pictures of [video] are stored in, by FFmpeg's
+/// name for it, like `yuv420p10le`. Null as for [decodeVideo].
+Future<String?> videoPixelFormat(File video) async {
+  final name = await _ask(video, _readPixelFormat, query: _formatQuery);
+  return name == null ? null : String.fromCharCodes(name);
+}
+
+/// Asks the server for the pixel format instead of the pictures.
+const String _formatQuery = 'pixel-format';
+
+Future<Uint8List?> _ask(
+  File video,
+  Future<Uint8List> Function(String ffmpeg, File video) read, {
+  String query = '',
+}) async {
   if (Platform.isAndroid || Platform.isIOS) {
     if (_server.isEmpty) throw StateError('VIDEO_DECODER is not set');
-    return _server == 'none' ? null : _decodeOnServer(video);
+    return _server == 'none' ? null : _askServer(video, query);
   }
   final ffmpeg = _ffmpeg;
-  if (ffmpeg != null) return _decode(ffmpeg, video);
+  if (ffmpeg != null) return read(ffmpeg, video);
   if (Platform.environment['CI'] == 'true') {
     throw StateError('VIDEO_DECODER_FFMPEG is not set');
   }
@@ -60,11 +76,31 @@ Future<Uint8List> _decode(String ffmpeg, File video) async {
   return Uint8List.fromList(result.stdout as List<int>);
 }
 
-Future<Uint8List> _decodeOnServer(File video) async {
+/// Decodes the video too: FFmpeg's showinfo filter names the format of every
+/// picture, which here must be the same one.
+Future<Uint8List> _readPixelFormat(String ffmpeg, File video) async {
+  final result = await Process.run(ffmpeg, [
+    '-hide_banner', '-nostdin', //
+    if (video.path.endsWith('.webm')) ...['-c:v', 'libvpx-vp9'],
+    '-i', video.path, '-vf', 'showinfo', '-f', 'null', '-', //
+  ]);
+  final formats = {
+    for (final match in RegExp(
+      r'Parsed_showinfo.* fmt:(\w+) ',
+    ).allMatches('${result.stderr}'))
+      match.group(1)!,
+  };
+  if (result.exitCode != 0 || formats.length != 1) {
+    throw StateError('No single pixel format $formats: ${result.stderr}');
+  }
+  return Uint8List.fromList(formats.single.codeUnits);
+}
+
+Future<Uint8List> _askServer(File video, String query) async {
   final client = HttpClient();
   try {
     final name = video.uri.pathSegments.last;
-    final request = await client.postUrl(Uri.parse('$_server/$name'));
+    final request = await client.postUrl(Uri.parse('$_server/$name?$query'));
     request.add(await video.readAsBytes());
     final response = await request.close();
     final body = await _read(response);
@@ -95,7 +131,10 @@ Future<void> main() async {
       final name = request.uri.pathSegments.last;
       final video = File.fromUri(dir.uri.resolve(name));
       await video.writeAsBytes(await _read(request));
-      response.add(await _decode(ffmpeg, video));
+      final read = request.uri.query == _formatQuery
+          ? _readPixelFormat
+          : _decode;
+      response.add(await read(ffmpeg, video));
     } catch (e) {
       response.statusCode = HttpStatus.internalServerError;
       response.write(e);
