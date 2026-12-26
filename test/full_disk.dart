@@ -46,6 +46,9 @@ class _FullFile implements File {
   Future<bool> exists() => file.exists();
 
   @override
+  bool existsSync() => file.existsSync();
+
+  @override
   Future<FileSystemEntity> delete({bool recursive = false}) => file.delete();
 
   @override
