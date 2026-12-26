@@ -1,0 +1,77 @@
+name: revb1
+on:
+  push:
+    branches: ['ci/revb1-*']
+permissions:
+  contents: read
+jobs:
+  death:
+    name: Death ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 170
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 30
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-linux-deps
+        with:
+          packages: libgtk-3-dev gdb
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.4
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - name: Prewarm unit test build
+        run: |
+          for attempt in 1 2 3; do
+            flutter test test/utils/test_mode_test.dart && exit 0
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+      - name: Keep what a dead tester leaves (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p /tmp/cores && chmod 777 /tmp/cores
+          sudo sysctl -w kernel.core_pattern=/tmp/cores/core.%s.%p
+          t="$(dirname "$(readlink -f "$(which flutter)")")/cache/artifacts/engine/linux-x64/flutter_tester"
+          file "$t"; nm -C "$t" 2>/dev/null | wc -l
+          mv "$t" "$t.real"; cp ci6/tester.sh "$t"; chmod +x "$t"
+          flutter test test/utils/test_mode_test.dart; cat /tmp/deaths.txt || true
+      - name: Keep what a dead tester leaves (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $k='HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\flutter_tester.exe'
+          New-Item -Path $k -Force | Out-Null
+          New-Item -ItemType Directory -Force C:\dumps | Out-Null
+          New-ItemProperty -Path $k -Name DumpFolder -Value 'C:\dumps' -PropertyType ExpandString -Force | Out-Null
+          New-ItemProperty -Path $k -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
+          New-ItemProperty -Path $k -Name DumpCount -Value 20 -PropertyType DWord -Force | Out-Null
+      - name: Run
+        run: |
+          mkdir -p "$RUNNER_TEMP/revb1" && cp ci6/* "$RUNNER_TEMP/revb1/"
+          PYTHONIOENCODING=utf8 REVB1_HEAD=74aa7b9e0c40a91dc3ef0fdba3b6d660121311ca python -u "$RUNNER_TEMP/revb1/run.py" 2>&1 | tee "$RUNNER_TEMP/death.txt"
+      - name: What Windows says
+        if: always() && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='Application Error'} -ErrorAction SilentlyContinue | Where-Object Message -match flutter_tester | Select-Object -First 30 | ForEach-Object { "$($_.TimeCreated) " + ($_.Message -replace '\s+',' ') }
+          Get-ChildItem C:\dumps -ErrorAction SilentlyContinue | Select-Object Name,Length
+          $cdb='C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe'
+          Test-Path $cdb
+          if (Test-Path $cdb) { Get-ChildItem C:\dumps -Filter *.dmp | Select-Object -First 5 | ForEach-Object { "=== DUMP $($_.Name)"; & $cdb -z $_.FullName -c '.ecxr; kn 40; ~*kn 12; lm; q' 2>&1 | Select-Object -Last 200 } }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: death-${{ runner.os }}
+          path: ${{ runner.temp }}/death.txt
