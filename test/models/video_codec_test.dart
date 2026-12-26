@@ -442,8 +442,11 @@ void main() {
         } else if (Platform.isAndroid) {
           expect(codecs, isNot(contains(VideoCodec.hevc)));
           expect(codecs.length, 1);
+        } else if (Platform.isWindows) {
+          // HEVC is off on Windows, see VideoCodec.availableCodecs.
+          expect(codecs, [VideoCodec.h264]);
         } else {
-          // iOS, Windows, Linux: H.264 + HEVC
+          // iOS, Linux: H.264 + HEVC
           expect(codecs, contains(VideoCodec.hevc));
           expect(codecs, isNot(contains(VideoCodec.prores422)));
           expect(codecs, isNot(contains(VideoCodec.prores422hq)));
