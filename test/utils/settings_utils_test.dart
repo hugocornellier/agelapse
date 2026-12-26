@@ -366,7 +366,9 @@ void main() {
 
         // h264 is always available; baseline check
         expect(available, contains(VideoCodec.h264));
-        if (!Platform.isAndroid) {
+        if (Platform.isAndroid || Platform.isWindows) {
+          expect(available, isNot(contains(VideoCodec.hevc)));
+        } else {
           expect(available, contains(VideoCodec.hevc));
         }
 
