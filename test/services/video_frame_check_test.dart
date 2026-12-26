@@ -32,12 +32,16 @@ void main() {
     'error': errorCode == 0 ? '' : 'Cannot Decode',
   };
 
-  Future<String?> check(int frames) => VideoFrameCheck.problemWith(
-    video,
-    frames,
-    CancellationToken(),
-    pause: Duration.zero,
-  );
+  Future<FrameCheck> checkAll(int? frames, {CancellationToken? token}) =>
+      VideoFrameCheck.check(
+        video,
+        frames,
+        token ?? CancellationToken(),
+        Duration.zero,
+        pause: Duration.zero,
+      );
+
+  Future<String?> check(int? frames) async => (await checkAll(frames)).problem;
 
   test('every frame decoded', () async {
     answer([decoded(30)]);
@@ -48,6 +52,55 @@ void main() {
   test('more frames than required are fine', () async {
     answer([decoded(31)]);
     expect(await check(30), isNull);
+  });
+
+  test('the pictures are counted, also in a damaged video', () async {
+    answer([decoded(30)]);
+    expect((await checkAll(30)).pictures, 30);
+    answer([decoded(12, -11821), decoded(14, -11821)]);
+    expect((await checkAll(30)).pictures, 14);
+    answer([decoded(14, -11821), decoded(12, -11821)]);
+    expect((await checkAll(30)).pictures, 14);
+    answer([decoded(0, -11833)]);
+    expect((await checkAll(30)).pictures, isNull);
+  });
+
+  test('without a count only an unreadable video is a problem', () async {
+    answer([decoded(3)]);
+    expect(await check(null), isNull);
+    answer([decoded(0), decoded(0)]);
+    expect(await check(null), isNotNull);
+    answer([decoded(3, -11829), decoded(3, -11829)]);
+    expect(await check(null), contains('-11829'));
+  });
+
+  test('a decoder that does not answer is given up', () async {
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return call.method == 'countFrames'
+          ? Completer<Map<String, Object?>>().future
+          : null;
+    });
+    Future<Duration> timeFor(Duration encodeTime) async {
+      final watch = Stopwatch()..start();
+      final result = await VideoFrameCheck.check(
+        video,
+        30,
+        CancellationToken(),
+        encodeTime,
+        shortest: const Duration(milliseconds: 20),
+      );
+      expect(result.problem, isNull);
+      return watch.elapsed;
+    }
+
+    expect(await timeFor(Duration.zero), lessThan(const Duration(seconds: 5)));
+    expect(calls.map((c) => c.method), ['countFrames', 'cancel']);
+    expect(
+      await timeFor(const Duration(milliseconds: 300)),
+      greaterThanOrEqualTo(const Duration(milliseconds: 290)),
+      reason: 'a long encode allows a long check',
+    );
   });
 
   test('missing frames and decode errors are a problem', () async {
@@ -122,10 +175,10 @@ void main() {
       reply.complete(decoded(3));
       return null;
     });
-    final result = VideoFrameCheck.problemWith(video, 30, token);
+    final result = checkAll(30, token: token);
     await Future<void>.delayed(Duration.zero);
     token.cancel();
-    expect(await result, isNull);
+    expect((await result).problem, isNull);
     expect(calls.map((c) => c.method), ['countFrames', 'cancel']);
     expect(
       (calls[0].arguments as Map)['id'],

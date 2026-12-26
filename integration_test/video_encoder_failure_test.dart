@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -9,6 +10,7 @@ import 'package:agelapse/models/video_codec.dart';
 import 'package:agelapse/services/cancellation_token.dart';
 import 'package:agelapse/services/database_helper.dart';
 import 'package:agelapse/services/database_import_ffi.dart';
+import 'package:agelapse/services/video_compile_coordinator.dart';
 import 'package:agelapse/services/video_frame_check.dart';
 import 'package:agelapse/utils/dir_utils.dart';
 import 'package:agelapse/utils/test_mode.dart' as test_config;
@@ -19,7 +21,9 @@ import 'test_utils.dart';
 
 /// Regression test for videos VideoToolbox damages without FFmpeg noticing:
 /// compiles a real project, puts a video damaged that way in place of the
-/// encoder's output, and checks that it is never published.
+/// encoder's output, and checks that it is published, as every video is, and
+/// then replaced by an undamaged one. Also that photos FFmpeg cannot read
+/// never count as such damage, on any platform.
 ///
 /// Run with: `flutter test integration_test/video_encoder_failure_test.dart -d <device>`
 void main() {
@@ -27,8 +31,7 @@ void main() {
   test_config.isTestMode = true;
 
   final skip = !(Platform.isMacOS || Platform.isIOS);
-  const photos = 3; // At 1 photo per second: 30 frames.
-  const frames = 30;
+  const frames = 30; // 3 photos at 1 photo per second.
   int? projectId;
 
   setUpAll(() async {
@@ -46,7 +49,13 @@ void main() {
     projectId = null;
   });
 
-  Future<int> setUpProject(VideoCodec codec) async {
+  /// A project of [photos] photos, of which [unreadable] are cut short.
+  Future<int> setUpProject(
+    VideoCodec codec, {
+    int photos = 3,
+    int framerate = 1,
+    Set<int> unreadable = const {},
+  }) async {
     final id = projectId = await DB.instance.addProject(
       'Encoder failure',
       'face',
@@ -56,7 +65,7 @@ void main() {
       ('video_resolution', '1080p'),
       ('project_orientation', 'portrait'),
       ('video_codec', codec.name),
-      ('framerate', '1'),
+      ('framerate', '$framerate'),
       ('framerate_is_default', 'false'),
     ]) {
       await DB.instance.setSettingByTitle(title, value, '$id');
@@ -68,9 +77,15 @@ void main() {
     for (var i = 0; i < photos; i++) {
       final timestamp = '${1000000000 + i * 1000}';
       final photo = img.Image(width: 1080, height: 1920);
-      img.fill(photo, color: img.ColorRgb8(60 + 60 * i, 200 - 60 * i, 120));
+      img.fill(
+        photo,
+        color: img.ColorRgb8(60 + 60 * (i % 4), 200 - 60 * (i % 4), 120),
+      );
       final png = File(p.join(dir.path, '$timestamp.png'));
-      await png.writeAsBytes(img.encodePng(photo, level: 1));
+      final bytes = img.encodePng(photo, level: 1);
+      await png.writeAsBytes(
+        unreadable.contains(i) ? bytes.sublist(0, bytes.length ~/ 2) : bytes,
+      );
       await DB.instance.addPhoto(
         timestamp,
         id,
@@ -94,10 +109,11 @@ void main() {
 
   /// Compiles, with [damaged] (while there are any left) in place of what the
   /// encoder wrote. Returns whether a video was published, and which encoders
-  /// ran and wrote a file.
+  /// ran and wrote a file. [onRetry] runs before a retry's file is checked.
   Future<({bool published, List<String> encoders})> compile(
     int id, {
     List<Uint8List> damaged = const [],
+    Future<void> Function()? onRetry,
   }) async {
     final encoders = <String>[];
     VideoUtils.debugAfterEncode = (encoder, output) async {
@@ -107,6 +123,7 @@ void main() {
       if (encoders.length <= damaged.length) {
         await output.writeAsBytes(damaged[encoders.length - 1], flush: true);
       }
+      if (encoders.length > 1) await onRetry?.call();
     };
     final published = await VideoUtils.createTimelapseFromProjectId(id, null);
     return (published: published, encoders: encoders);
@@ -115,8 +132,13 @@ void main() {
   Future<File> videoOf(int id, VideoCodec codec) async =>
       File(await DirUtils.getVideoOutputPath(id, 'portrait', codec: codec));
 
-  Future<String?> check(File video, int frames) =>
-      VideoFrameCheck.problemWith(video, frames, CancellationToken());
+  Future<String?> check(File video, int frames) async =>
+      (await VideoFrameCheck.check(
+        video,
+        frames,
+        CancellationToken(),
+        Duration.zero,
+      )).problem;
 
   testWidgets('the frame check tells damaged videos from good ones', (
     tester,
@@ -168,24 +190,99 @@ void main() {
     expect(result.encoders, hasLength(1));
   }, skip: skip);
 
-  testWidgets('if every try is damaged the previous video stays', (
+  testWidgets('the video is in place and usable while it is made again', (
     tester,
   ) async {
     await launchApp(tester);
     final id = await setUpProject(VideoCodec.h264);
-    expect((await compile(id)).published, isTrue);
     final video = await videoOf(id, VideoCodec.h264);
-    final before = await video.readAsBytes();
-
+    RandomAccessFile? player;
     final result = await compile(
       id,
-      damaged: List.filled(3, foreignHeaderVideo),
+      damaged: [lostFrameVideo],
+      onRetry: () async {
+        // Also what a new launch would find, were the app to stop here.
+        expect(await video.readAsBytes(), lostFrameVideo);
+        expect(await DB.instance.getNewestVideoByProjectId(id), isNotNull);
+        expect(await DB.instance.getNewVideoNeeded(id), 0);
+        player = await video.open();
+      },
     );
-    expect(result.published, isFalse);
-    expect(result.encoders.length, inInclusiveRange(2, 3));
-    expect(await video.readAsBytes(), before);
+    expect(result.published, isTrue);
+    expect(await check(video, frames), isNull);
+    // Whoever had it open keeps the old video to the end.
+    expect(await player!.read(lostFrameVideo.length + 1), lostFrameVideo);
+    await player!.close();
+    final db = await DB.instance.database;
+    expect(
+      await db.query(DB.videoTable, where: 'projectID = ?', whereArgs: [id]),
+      hasLength(1),
+    );
+  }, skip: skip);
+
+  testWidgets('leaving while it is made again keeps the video, and the next '
+      'compile repairs it', (tester) async {
+    await launchApp(tester);
+    final id = await setUpProject(VideoCodec.h264);
+    final video = await videoOf(id, VideoCodec.h264);
+    final cancelled = Completer<void>();
+    final result = await compile(
+      id,
+      damaged: [lostFrameVideo],
+      onRetry: () async {
+        cancelled.complete(VideoCompileCoordinator.instance.cancelAll('test'));
+      },
+    );
+    await cancelled.future;
+    expect(result.published, isTrue);
+    expect(await video.readAsBytes(), lostFrameVideo);
+    expect(await DB.instance.getNewVideoNeeded(id), greaterThan(0));
+
+    expect((await compile(id)).published, isTrue);
+    expect(await check(video, frames), isNull);
+    expect(await DB.instance.getNewVideoNeeded(id), 0);
+  }, skip: skip);
+
+  testWidgets('if every try is damaged the first video stays', (tester) async {
+    await launchApp(tester);
+    final id = await setUpProject(VideoCodec.h264);
+    // Without a hardware encoder only the last two write a file.
+    final result = await compile(
+      id,
+      damaged: [lostFrameVideo, foreignHeaderVideo, emptyFrameVideo],
+    );
+    expect(result.published, isTrue);
+    expect(result.encoders.length, inInclusiveRange(1, 3));
+    final video = await videoOf(id, VideoCodec.h264);
+    expect(await video.readAsBytes(), lostFrameVideo);
     expect(await video.parent.list().map((e) => p.basename(e.path)).toList(), [
       p.basename(video.path),
     ], reason: 'no encode output may be left behind');
   }, skip: skip);
+
+  for (final (photos, framerate, unreadable) in [
+    (2, 30, {0}),
+    (2, 30, {1}),
+    (3, 30, {0}),
+    (3, 30, {1}),
+    (3, 30, {2}),
+    (17, 1, {0}),
+    (17, 1, {8}),
+    (17, 1, {16}),
+    (30, 30, {0, 15, 29}),
+  ]) {
+    testWidgets('$photos photos at $framerate per second, unreadable: '
+        '${unreadable.join(', ')}', (tester) async {
+      await launchApp(tester);
+      final id = await setUpProject(
+        VideoCodec.h264,
+        photos: photos,
+        framerate: framerate,
+        unreadable: unreadable,
+      );
+      final result = await compile(id);
+      expect(result.published, isTrue);
+      expect(result.encoders, hasLength(1));
+    });
+  }
 }

@@ -92,11 +92,12 @@ void main() {
             final video = File(
               await DirUtils.getVideoOutputPath(id, 'portrait', codec: codec),
             );
-            if (await VideoFrameCheck.problemWith(
+            if ((await VideoFrameCheck.check(
                   video,
                   30,
                   CancellationToken(),
-                ) !=
+                  Duration.zero,
+                )).problem !=
                 null) {
               damaged++;
             }

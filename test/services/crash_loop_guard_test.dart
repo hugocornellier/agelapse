@@ -328,6 +328,64 @@ void main() {
     });
   });
 
+  group('checks of a published video', () {
+    /// Launches the app on [storage], publishes a video of project 1, and
+    /// kills the app while that video is checked.
+    Future<_Storage> checkCrash(_Storage storage) async {
+      final guard = _launch(storage);
+      final started = Completer<void>();
+      unawaited(
+        guard.runCompile(
+          1,
+          () => guard.runVideoCheck(1, () {
+            started.complete();
+            return Completer<void>().future;
+          }),
+        ),
+      );
+      await started.future;
+      return storage.afterCrash();
+    }
+
+    Future<bool> checks(CrashLoopGuard guard, [int projectId = 1]) async {
+      var ran = false;
+      await guard.runVideoCheck(projectId, () async => ran = true);
+      return ran;
+    }
+
+    test('a death during one never pauses auto-compile', () async {
+      var storage = _Storage();
+      for (var i = 0; i < 4; i++) {
+        storage = await checkCrash(
+          storage,
+        ).timeout(const Duration(seconds: 1), onTimeout: () => storage);
+        expect(await _launch(storage).isAutoCompilePaused(1), isFalse);
+      }
+    });
+
+    test('two deaths in a row stop them until an update', () async {
+      var storage = await checkCrash(_Storage());
+      expect(await checks(_launch(_Storage(storage.contents))), isTrue);
+      storage = await checkCrash(storage);
+      final guard = _launch(storage);
+      expect(await checks(guard), isFalse);
+      expect(await checks(guard, 2), isTrue);
+      expect(await checks(_launch(storage)), isFalse);
+      expect(await checks(_launch(storage, version: '9.9.9+99')), isTrue);
+    });
+
+    test('one that ends in any way leaves no note', () async {
+      final storage = _Storage();
+      final guard = _launch(storage);
+      expect(await checks(guard), isTrue);
+      await expectLater(
+        guard.runVideoCheck(1, () async => throw StateError('decoder')),
+        throwsStateError,
+      );
+      expect(storage.projects, isEmpty);
+    });
+  });
+
   group('robustness', () {
     test('unreadable notes are ignored and replaced', () async {
       final storage = _Storage('{not json');

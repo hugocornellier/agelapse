@@ -27,36 +27,48 @@ class VideoFrameCheck {
 
   static int _nextId = 0;
 
-  /// What is wrong with the frames of [video], which must hold at least
-  /// [frames] pictures, or null if nothing is, or if it cannot be told.
-  static Future<String?> problemWith(
+  /// Decodes [video], which FFmpeg wrote [frames] frames to (null if it did
+  /// not say) in [encodeTime]. Takes no longer than that encode did, and at
+  /// least 30 seconds.
+  static Future<FrameCheck> check(
     File video,
-    int frames,
-    CancellationToken token, {
+    int? frames,
+    CancellationToken token,
+    Duration encodeTime, {
     Duration pause = const Duration(seconds: 1),
+    Duration shortest = const Duration(seconds: 30),
   }) async {
-    String? problem;
+    final Duration limit = encodeTime > shortest ? encodeTime : shortest;
+    final watch = Stopwatch()..start();
+    FrameCheck? bad;
     for (var attempt = 0; attempt < 5; attempt++) {
       // On iOS this also waits for the app to come back to the front.
       if (attempt > 0) await Future<void>.delayed(pause);
-      final _Verdict verdict = await _check(video, frames, token);
-      if (token.isCancelled || verdict.isGood) return null;
-      if (verdict.isUnavailable) break;
+      final Duration left = limit - watch.elapsed;
+      if (token.isCancelled || left <= Duration.zero) break;
+      final (check, askAgain) = await _decode(video, frames, token, left);
+      if (check != null && check.problem == null) return check;
       // A decoder short of resources could fail on a good file; a damaged
       // file fails every time. If no second answer can be had, the first
-      // stands: better to encode again than to publish a damaged video.
-      if (verdict.problem != null && problem != null) return problem;
-      problem ??= verdict.problem;
+      // stands: it costs one more encode, and this video is kept.
+      if (check != null && bad != null) {
+        return check.pictures! > bad.pictures! ? check : bad;
+      }
+      bad ??= check;
+      if (!askAgain) break;
     }
-    return problem;
+    return bad ?? const FrameCheck();
   }
 
-  static Future<_Verdict> _check(
+  /// What one decode says about [video], or null if nothing, and whether
+  /// another may say more.
+  static Future<(FrameCheck?, bool)> _decode(
     File video,
-    int frames,
+    int? frames,
     CancellationToken token,
+    Duration limit,
   ) async {
-    if (token.isCancelled) return const _Verdict.unavailable();
+    const unavailable = (null, false);
     final int id = _nextId++;
     void cancel() => unawaited(
       _channel.invokeMethod<void>('cancel', {'id': id}).catchError((_) {}),
@@ -71,63 +83,56 @@ class VideoFrameCheck {
             'id': id,
             'path': video.path,
           })
-          .timeout(Duration(seconds: 60 + frames ~/ 4));
+          .timeout(limit);
     } on TimeoutException {
       cancel();
       _log('no answer after ${watch.elapsed.inSeconds} s; not checked');
-      return const _Verdict.unavailable();
+      return unavailable;
     } on MissingPluginException {
       _log('not available; not checked');
-      return const _Verdict.unavailable();
+      return unavailable;
     } on PlatformException catch (e) {
       _log('failed (${e.message}); not checked');
-      return const _Verdict.unavailable();
+      return unavailable;
     } finally {
       token.removeListener(cancel);
     }
-    if (token.isCancelled || reply == null) {
-      return const _Verdict.unavailable();
-    }
+    if (token.isCancelled || reply == null) return unavailable;
 
     final int decoded = reply['frames'] as int? ?? 0;
     final int errorCode = reply['errorCode'] as int? ?? 0;
     final String result =
-        '$decoded of $frames frames in ${watch.elapsedMilliseconds} ms'
+        '$decoded of ${frames ?? 'unknown'} frames '
+        'in ${watch.elapsedMilliseconds} ms'
         '${errorCode != 0 ? ', error $errorCode (${reply['error']})' : ''}';
     if (errorCode != 0 && !_damageErrors.contains(errorCode)) {
       _log('decoded $result; not checked');
-      return errorCode == _decoderNotFound
-          ? const _Verdict.unavailable()
-          : const _Verdict.interrupted();
+      return (null, errorCode != _decoderNotFound);
     }
     _log('decoded $result');
-    return errorCode != 0 || decoded == 0 || decoded < frames
-        ? _Verdict.bad('decoded only $result')
-        : const _Verdict.good();
+    final bool isBad =
+        errorCode != 0 || decoded == 0 || decoded < (frames ?? 0);
+    return (
+      FrameCheck(
+        pictures: decoded,
+        problem: isBad ? 'decoded only $result' : null,
+      ),
+      true,
+    );
   }
 
   static void _log(String message) =>
       LogService.instance.log('[VIDEO] Frame check: $message');
 }
 
-/// What one decode says about a video.
-class _Verdict {
-  const _Verdict.good() : this._(isGood: true);
-  const _Verdict.bad(String problem) : this._(problem: problem);
+/// What decoding a video said about it.
+class FrameCheck {
+  const FrameCheck({this.problem, this.pictures});
 
-  /// Nothing, but the next decode may.
-  const _Verdict.interrupted() : this._();
-
-  /// Nothing, and neither will another.
-  const _Verdict.unavailable() : this._(isUnavailable: true);
-
-  const _Verdict._({
-    this.problem,
-    this.isGood = false,
-    this.isUnavailable = false,
-  });
-
+  /// How its frames are damaged; null if they are not, or if it cannot be
+  /// told.
   final String? problem;
-  final bool isGood;
-  final bool isUnavailable;
+
+  /// Pictures in it; null if it could not be decoded on this device.
+  final int? pictures;
 }

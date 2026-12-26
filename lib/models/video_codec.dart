@@ -137,7 +137,7 @@ enum VideoCodec {
   ///
   /// VideoToolbox can lose or damage frames while FFmpeg still exits with 0,
   /// mostly when other programs use the hardware encoder at the same time, so
-  /// H.264 and HEVC have further tries (see [VideoUtils.encodeWithFallback]).
+  /// H.264 and HEVC have further tries (see [VideoUtils.encodeAndPublish]).
   ///
   /// FFmpeg opens two VideoToolbox sessions for one video: the first only for
   /// the parameter sets in the file header, the second for the frames. With
@@ -145,7 +145,7 @@ enum VideoCodec {
   /// header from one with frames from the other cannot be decoded at all. The
   /// first two tries therefore name the encoder: hardware only (also what a
   /// Mac without one fails at immediately), then software only. The last one
-  /// is for a Mac that can do neither.
+  /// leaves the choice to VideoToolbox, for a Mac that can do neither.
   ///
   /// iOS ignores these flags, so there every try is the same command. A new
   /// session is what recovers from a VideoToolbox failure.

@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import '../models/video_background.dart';
 import '../models/video_codec.dart';
 import '../services/cancellation_token.dart';
+import '../services/crash_loop_guard.dart';
 import '../services/ffmpeg_process_manager.dart';
 import '../services/frame_colour_service.dart';
 import '../services/log_service.dart';
@@ -63,11 +64,8 @@ class EncodeResult {
     required this.cancelled,
     this.expectedFrames = 0,
     this.lastFrame = 0,
-    this.lastFrameIsFinal = false,
-    this.allowedMissing = 0,
+    this.framesWritten = _unknown,
     this.suspectLine,
-    this.encoderLine,
-    this.frameProblem,
   });
 
   final int exitCode;
@@ -79,75 +77,39 @@ class EncodeResult {
   /// Highest frame number FFmpeg reported; 0 if it reported none.
   final int lastFrame;
 
-  /// Whether [lastFrame] is from FFmpeg's closing report, which counts every
-  /// frame written to the file, and not from a progress line before it.
-  final bool lastFrameIsFinal;
+  /// Waits for FFmpeg's closing report, which can come after the exit code,
+  /// and returns the number of frames in the file; null if there was none.
+  /// Only for judging the hardware encoder: it never makes a video
+  /// unpublishable.
+  final Future<int?> Function() framesWritten;
 
-  /// Frames that may be missing without the encoder being to blame: those of
-  /// photos FFmpeg could not read and left out, and, except with
-  /// VideoToolbox, less than one photo's worth. A Linux system's FFmpeg can
-  /// be older than 6.0, which cuts a photo short when it is shown for more
-  /// than one frame.
-  final int allowedMissing;
+  static Future<int?> _unknown() async => null;
 
   /// First log line showing the output can't be trusted despite exit code 0.
   final String? suspectLine;
 
-  /// First log line in which the hardware encoder reported a failure.
-  final String? encoderLine;
+  /// Whether the photos or the date stamp are to blame for [suspectLine].
+  bool get failedOnInput =>
+      exitCode == 0 &&
+      suspectLine != null &&
+      (suspectLine!.contains(EncodeMonitor.missingPhoto) ||
+          suspectLine!.contains(EncodeMonitor.rejectedStamp));
 
-  /// What [VideoFrameCheck] found wrong in the finished file.
-  final String? frameProblem;
-
-  EncodeResult withFrameProblem(String? problem) => EncodeResult(
-    exitCode: exitCode,
-    cancelled: cancelled,
-    expectedFrames: expectedFrames,
-    lastFrame: lastFrame,
-    lastFrameIsFinal: lastFrameIsFinal,
-    allowedMissing: allowedMissing,
-    suspectLine: suspectLine,
-    encoderLine: encoderLine,
-    frameProblem: problem,
-  );
-
-  /// Frames the file must hold to be complete; 0 if unknown.
-  int get requiredFrames =>
-      expectedFrames > allowedMissing ? expectedFrames - allowedMissing : 0;
-
-  /// Pictures a decoder must find in the file.
-  int get decodableFrames => lastFrameIsFinal && lastFrame > requiredFrames
-      ? lastFrame
-      : requiredFrames;
-
-  bool get _isShort {
-    if (lastFrameIsFinal) return lastFrame < requiredFrames;
-    if (lastFrame <= 0) return false;
-    // Without the closing report the last progress line trails the end, and
-    // very short encodes may not report a count at all.
-    return expectedFrames >= 30 && lastFrame < requiredFrames * 0.9;
-  }
-
-  /// Whether the encoder is to blame for a failed encode, so that encoding
-  /// again can help. False for a full disk, a missing photo and the like.
-  bool get isEncoderFailure =>
-      !cancelled &&
-      (encoderLine != null ||
-          frameProblem != null ||
-          (exitCode == 0 && suspectLine == null && _isShort));
+  /// Whether FFmpeg reported far fewer frames than expected. The last
+  /// progress line can trail the end slightly, and very short encodes may not
+  /// report a count at all.
+  bool get isFarTooShort =>
+      expectedFrames >= 30 && lastFrame > 0 && lastFrame < expectedFrames * 0.9;
 
   /// Why [output] must not be published, or null if it can be.
   Future<String?> problemWith(File output) async {
-    if (exitCode != 0) {
-      return 'FFmpeg exited with $exitCode'
-          '${encoderLine != null ? ': $encoderLine' : ''}';
-    }
+    if (exitCode != 0) return 'FFmpeg exited with $exitCode';
     if (suspectLine != null) return 'FFmpeg reported: $suspectLine';
     if (!await output.exists() || await output.length() == 0) {
       return 'no output file';
     }
-    if (_isShort) return 'encoded $lastFrame of $expectedFrames frames';
-    return frameProblem;
+    if (isFarTooShort) return 'encoded $lastFrame of $expectedFrames frames';
+    return null;
   }
 }
 
@@ -155,65 +117,35 @@ class EncodeResult {
 /// that make the output untrustworthy even when FFmpeg exits with 0.
 @visibleForTesting
 class EncodeMonitor {
-  EncodeMonitor({
-    required int inputFrames,
-    required int inputFps,
-    required this.isVideoToolbox,
-  }) : expectedFrames = inputFps > 0
-           ? inputFrames * VideoUtils.outputFps(inputFps) ~/ inputFps
-           : 0,
-       _framesPerPhoto = inputFps > 0
-           ? (VideoUtils.outputFps(inputFps) / inputFps).ceil()
-           : 1;
+  EncodeMonitor({required int inputFrames, required int inputFps})
+    : expectedFrames = inputFps > 0
+          ? inputFrames * VideoUtils.outputFps(inputFps) ~/ inputFps
+          : 0;
 
-  final bool isVideoToolbox;
   final int expectedFrames;
-  final int _framesPerPhoto;
   int lastFrame = 0;
-  int unreadablePhotos = 0;
+  int? framesWritten;
   String? suspectLine;
-  String? encoderLine;
-  bool _sawFinalReport = false;
-  bool _lastLineWasUnreadablePhoto = false;
   DateTime _lastLineAt = DateTime.now();
 
   static final RegExp _frame = RegExp(r'frame=\s*(\d+)');
-  static final RegExp _repeated = RegExp(r'Last message repeated (\d+) times');
 
-  // A VideoToolbox line that ends an encode or loses a frame, such as
-  // "[h264_videotoolbox @ 0x7f..] Cannot create compression session: -12915".
-  // The encoder also reports settings it does not support ("Error setting",
-  // "Could not set"), which do no harm.
-  static final RegExp _encoderFailure = RegExp(
-    r'\[\w+_videotoolbox @ [^\]]*\] .*'
-    r'(Error (?!setting)|Cannot |Could not (?!set )|popping:|dropped'
-    r'|is invalid|session restarted)',
-  );
+  // A frame disappeared while the concat demuxer was reading it.
+  static const missingPhoto = 'Impossible to open';
+
+  // drawtext rejected a date stamp command from sendcmd and kept drawing the
+  // previous date.
+  static const rejectedStamp = 'Failed to process command';
 
   static const List<String> _suspectMessages = [
     // iOS invalidated the VideoToolbox session mid-encode (the app went to
     // the background) and FFmpeg restarted it; timestamps after a restart
     // have been seen going backwards.
     'VT session restarted',
-    // VideoToolbox lost a frame. When that is one of the last frames, FFmpeg
-    // hears of it only while closing the encoder and still exits with 0.
-    'Error encoding frame',
     'Non-monotonous DTS',
     'Non-monotonic DTS',
-    // A frame disappeared while the concat demuxer was reading it.
-    'Impossible to open',
-    // drawtext rejected a date stamp command from sendcmd and kept drawing
-    // the previous date.
-    'Failed to process command',
-  ];
-
-  // FFmpeg leaves out a photo it cannot decode and goes on. It uses the first
-  // or the second wording depending on when a decoder thread hits the damage
-  // (the second for the first and last photos), and the third up to 6.0.
-  static const List<String> _unreadablePhotoMessages = [
-    'Error submitting packet to decoder',
-    'Decoding error: ',
-    'Error while decoding stream',
+    missingPhoto,
+    rejectedStamp,
   ];
 
   void onLine(String line) {
@@ -222,52 +154,75 @@ class EncodeMonitor {
     if (match != null) {
       final frame = int.tryParse(match.group(1)!);
       if (frame != null && frame > lastFrame) lastFrame = frame;
-      // Every FFmpeg since 4.4 marks the closing report with this L.
-      if (line.contains('Lsize=')) _sawFinalReport = true;
+      // Every FFmpeg since 4.4 marks its closing report with this L.
+      if (line.contains('Lsize=')) framesWritten = frame;
     }
-    if (suspectLine == null && _suspectMessages.any(line.contains)) {
-      suspectLine = line.trim();
-    }
-    if (encoderLine == null && _encoderFailure.hasMatch(line)) {
-      encoderLine = line.trim();
-    }
-    // FFmpeg prints equal lines in a row once, then how often they repeated.
-    final repeated = _repeated.firstMatch(line);
-    if (repeated != null) {
-      if (_lastLineWasUnreadablePhoto) {
-        unreadablePhotos += int.parse(repeated.group(1)!);
+    if (suspectLine == null) {
+      for (final message in _suspectMessages) {
+        if (line.contains(message)) {
+          suspectLine = line.trim();
+          break;
+        }
       }
-    } else if (line.trim().isNotEmpty) {
-      _lastLineWasUnreadablePhoto = _unreadablePhotoMessages.any(line.contains);
-      if (_lastLineWasUnreadablePhoto) unreadablePhotos++;
     }
   }
 
   /// Waits for FFmpeg's closing report, which FFmpegKit can deliver after the
   /// session's return code. Gives up when no line arrives for [quiet].
-  Future<void> waitForFinalReport({
+  Future<int?> waitForClosingReport({
     Duration quiet = const Duration(seconds: 2),
   }) async {
     _lastLineAt = DateTime.now();
-    while (!_sawFinalReport && DateTime.now().difference(_lastLineAt) < quiet) {
+    while (framesWritten == null &&
+        DateTime.now().difference(_lastLineAt) < quiet) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
+    return framesWritten;
   }
 
-  EncodeResult result({required int exitCode, required bool cancelled}) =>
-      EncodeResult(
-        exitCode: exitCode,
-        cancelled: cancelled,
-        expectedFrames: expectedFrames,
-        lastFrame: lastFrame,
-        lastFrameIsFinal: _sawFinalReport,
-        allowedMissing:
-            unreadablePhotos * _framesPerPhoto +
-            (isVideoToolbox ? 0 : _framesPerPhoto - 1),
-        suspectLine: suspectLine,
-        encoderLine: encoderLine,
-      );
+  EncodeResult result({
+    required int exitCode,
+    required bool cancelled,
+    Future<int?> Function()? framesWritten,
+  }) => EncodeResult(
+    exitCode: exitCode,
+    cancelled: cancelled,
+    expectedFrames: expectedFrames,
+    lastFrame: lastFrame,
+    framesWritten: framesWritten ?? EncodeResult._unknown,
+    suspectLine: suspectLine,
+  );
 }
+
+/// One finished encode and what is needed to judge the encoder's work.
+class _EncodeTry {
+  _EncodeTry(this.result, {required this.handed, required this.time});
+
+  final EncodeResult result;
+
+  /// Frames FFmpeg handed to the encoder; null if it did not say.
+  final int? handed;
+
+  final Duration time;
+
+  late final Future<int?> framesWritten = result.framesWritten();
+
+  /// Frames the encoder was given and did not return; null if unknown. No
+  /// encoder returns more than it was given, so then [handed] is wrong.
+  late final Future<int?> lostFrames = framesWritten.then(
+    (written) => written == null || handed == null || written > handed!
+        ? null
+        : handed! - written,
+  );
+}
+
+/// The frames of one encode, and what is wrong with them, if anything.
+typedef _FrameCounts = ({
+  int? handed,
+  int? written,
+  int? pictures,
+  String? fault,
+});
 
 /// Result of building an FFmpeg filter chain for video compilation.
 class FilterChainResult {
@@ -1665,7 +1620,7 @@ class VideoUtils {
         codec: effectiveCodec,
       );
       // FFmpeg writes here; the result is moved over videoOutputPath only
-      // once it is complete (see _finishEncode).
+      // once it is complete (see encodeAndPublish).
       privateOutputPath = privateOutputPathFor(videoOutputPath, job.id);
       LogService.instance.log("[VIDEO] orientation: $projectOrientation");
       LogService.instance.log("[VIDEO] stabilizedDirPath: $stabilizedDirPath");
@@ -1840,15 +1795,33 @@ class VideoUtils {
             projectId.toString(),
           );
 
-          Future<EncodeResult> encodeWith(DateStampOverlayInfo? overlay) async {
+          final String encodedPath = privateOutputPath;
+          Future<({CompileOutcome outcome, String? problem})> encodeWith(
+            DateStampOverlayInfo? overlay,
+          ) async {
             await debugBeforeDesktopEncode?.call(overlay, job);
             final result = await _encodeDesktop(
               job: job,
+              publishPath: videoOutputPath,
+              publish: () => _publishAndRecord(
+                job: job,
+                privatePath: encodedPath,
+                publishPath: videoOutputPath,
+                newVideoNeededAtStart: newVideoNeededAtStart,
+                addRecord: () => DB.instance.addVideo(
+                  projectId,
+                  resolution,
+                  wmSettings.enabled.toString(),
+                  wmSettings.pos,
+                  totalPhotoCount,
+                  framerate,
+                ),
+              ),
               onRetry: () => setCurrentFrame?.call(0),
               ffmpegExe: ffmpegExe,
               isMacOS: Platform.isMacOS,
               framesDir: framesDir,
-              outputPath: privateOutputPath!,
+              outputPath: encodedPath,
               fps: framerate,
               projectId: projectId,
               orientation: projectOrientation,
@@ -1869,7 +1842,7 @@ class VideoUtils {
               hasDisplayP3Frames: hasDisplayP3Frames,
             );
             LogService.instance.log(
-              "[VIDEO] _encodeDesktop exited with ${result.exitCode}",
+              "[VIDEO] _encodeDesktop: ${result.outcome.name}",
             );
             return result;
           }
@@ -1884,44 +1857,26 @@ class VideoUtils {
           // chain, which is far slower for large libraries, while a sendcmd
           // that cannot work (a commands file it cannot open or parse)
           // fails as ffmpeg starts, so the retry costs little.
-          // A VideoToolbox failure (macOS) has nothing to do with sendcmd,
-          // and [encodeWithFallback] has already dealt with it.
           if (dateStampOverlay?.commandsFilePath != null &&
-              !encode.cancelled &&
-              !(Platform.isMacOS && encode.isEncoderFailure) &&
+              encode.problem != null &&
               !job.isCancelled) {
-            final problem = await encode.problemWith(File(privateOutputPath));
-            if (problem != null) {
-              LogService.instance.log(
-                "[VIDEO] Date stamp through sendcmd failed ($problem); "
-                "encoding once more with the drawtext chain",
-              );
-              await _cleanupDateStampTemp(dateStampOverlay);
-              dateStampOverlay = null;
-              dateStampOverlay = await dateStamp(sendcmd: false);
-              // No stamp now (turned off meanwhile): keep the failure
-              // rather than publish a video without the stamp.
-              if (dateStampOverlay != null && !job.isCancelled) {
-                setCurrentFrame?.call(0);
-                encode = await encodeWith(dateStampOverlay);
-              }
+            LogService.instance.log(
+              "[VIDEO] Date stamp through sendcmd failed (${encode.problem}); "
+              "encoding once more with the drawtext chain",
+            );
+            await _cleanupDateStampTemp(dateStampOverlay);
+            dateStampOverlay = null;
+            dateStampOverlay = await dateStamp(sendcmd: false);
+            // No stamp now (turned off meanwhile): keep the failure
+            // rather than publish a video without the stamp.
+            if (dateStampOverlay != null && !job.isCancelled) {
+              setCurrentFrame?.call(0);
+              encode = await encodeWith(dateStampOverlay);
             }
           }
-          return await _finishEncode(
-            job: job,
-            encode: encode,
-            privatePath: privateOutputPath,
-            publishPath: videoOutputPath,
-            newVideoNeededAtStart: newVideoNeededAtStart,
-            addRecord: () => DB.instance.addVideo(
-              projectId,
-              resolution,
-              wmSettings.enabled.toString(),
-              wmSettings.pos,
-              totalPhotoCount,
-              framerate,
-            ),
-          );
+          return job.isCancelled && encode.outcome == CompileOutcome.failed
+              ? CompileOutcome.cancelled
+              : encode.outcome;
         } catch (e, stackTrace) {
           LogService.instance.log(
             "[VIDEO] ERROR in $platformName encoding: $e",
@@ -2104,7 +2059,7 @@ class VideoUtils {
       // makes the pacing uneven below 10, and lands frames in the wrong
       // date-stamp window. -fps_mode is the current spelling of -vsync,
       // which FFmpeg 9 no longer accepts.
-      String commandFor(String encoder) =>
+      String commandFor(String encoder, String? handedLog) =>
           "-y "
           "$colorSourceInput"
           "-r $framerate -f concat -safe 0 "
@@ -2115,6 +2070,7 @@ class VideoUtils {
           '-filter_complex "${filterResult.filterComplex}" '
           '-map "${filterResult.mapLabel}" '
           "-c:v $encoder $rateControl "
+          "${handedLog != null ? '-stats_enc_pre \"$handedLog\" ' : ''}"
           "${videoHasAlpha ? '' : '-g 240 '}$movFlags $codecTag "
           "${_videoColourArgs.join(' ')} "
           "-pix_fmt $pixFmt "
@@ -2150,8 +2106,11 @@ class VideoUtils {
           );
         }
 
-        Future<EncodeResult> encodeWith(String encoder) async {
-          final String ffmpegCommand = commandFor(encoder);
+        Future<EncodeResult> encodeWith(
+          String encoder,
+          String? handedLog,
+        ) async {
+          final String ffmpegCommand = commandFor(encoder, handedLog);
           LogService.instance.log(
             "[VIDEO] Executing ffmpeg command: $ffmpegCommand",
           );
@@ -2163,7 +2122,6 @@ class VideoUtils {
           final monitor = EncodeMonitor(
             inputFrames: inputFrames,
             inputFps: framerate,
-            isVideoToolbox: VideoCodec.isVideoToolbox(encoder),
           );
 
           // This session's logs only: progress from another session must never
@@ -2203,39 +2161,41 @@ class VideoUtils {
           }
           LogService.instance.log("[VIDEO] FFmpegKit return code: $exitCode");
 
-          if (exitCode == 0) await monitor.waitForFinalReport();
           return monitor.result(
             exitCode: exitCode,
             cancelled: run.cancelRequested,
+            framesWritten: monitor.waitForClosingReport,
           );
         }
 
-        final encode = await encodeWithFallback(
+        final String encodedPath = privateOutputPath;
+        final (:outcome, problem: _) = await encodeAndPublish(
+          job: job,
           encoders: encoders,
-          output: File(privateOutputPath),
-          token: job.token,
+          output: File(encodedPath),
+          published: File(videoOutputPath),
           encode: encodeWith,
+          publish: () => _publishAndRecord(
+            job: job,
+            privatePath: encodedPath,
+            publishPath: videoOutputPath,
+            newVideoNeededAtStart: newVideoNeededAtStart,
+            addRecord: () => DB.instance.addVideo(
+              projectId,
+              resolution,
+              wmSettingsMobile.enabled.toString(),
+              wmSettingsMobile.pos,
+              totalPhotoCount,
+              framerate,
+            ),
+          ),
+          replace: () => _publishVideo(job, encodedPath, videoOutputPath),
           onRetry: () => setCurrentFrame?.call(0),
         );
 
         await _cleanupDateStampTemp(dateStampOverlay);
         await _deleteQuietly(listPath);
-
-        return await _finishEncode(
-          job: job,
-          encode: encode,
-          privatePath: privateOutputPath,
-          publishPath: videoOutputPath,
-          newVideoNeededAtStart: newVideoNeededAtStart,
-          addRecord: () => DB.instance.addVideo(
-            projectId,
-            resolution,
-            wmSettingsMobile.enabled.toString(),
-            wmSettingsMobile.pos,
-            totalPhotoCount,
-            framerate,
-          ),
-        );
+        return outcome;
       } catch (e, stackTrace) {
         LogService.instance.log("[VIDEO] ERROR in video compilation: $e");
         LogService.instance.log("[VIDEO] Stack trace: $stackTrace");
@@ -2267,82 +2227,269 @@ class VideoUtils {
         '$_privateOutputPrefix$jobId${path.extension(videoOutputPath)}',
       );
 
-  /// Encodes with each of [encoders] in turn until one gives a video that
-  /// holds every frame, and returns the last encode.
+  /// FFmpeg's exit code for "No space left on device".
+  static const int _diskFull = 228;
+
+  /// Encodes into [output] with each of [encoders] in turn until one gives a
+  /// video that may be published, and publishes it.
   ///
-  /// VideoToolbox can lose a frame, write one without a picture, or give the
-  /// file a header that does not fit its frames, all with exit code 0. So its
-  /// videos are also decoded once ([checkFrames]), and if anything the
-  /// encoder did makes the result unusable, the next encoder gets a try. Any
-  /// other failure is returned at once: another encoder cannot help it.
+  /// [EncodeResult.problemWith] alone decides what may be published. Only
+  /// then, with the video in place, is VideoToolbox's work checked and, if it
+  /// damaged frames, done again (see [_repairPublished]), unless there is no
+  /// other encoder left. Whatever interrupts that, the user has the video.
+  ///
+  /// [encode] gets the encoder and, except where a failure would refuse the
+  /// video, a file for FFmpeg to list the frames it hands to that encoder.
+  /// [publish] moves [output] to [published] and records it; [replace] only
+  /// moves it. [problem] in the answer says why nothing could be published;
+  /// it is null if the encode was not to blame.
   @visibleForTesting
-  static Future<EncodeResult> encodeWithFallback({
+  static Future<({CompileOutcome outcome, String? problem})> encodeAndPublish({
+    required CompileJob job,
     required List<String> encoders,
     required File output,
-    required CancellationToken token,
-    required Future<EncodeResult> Function(String encoder) encode,
-    Future<String?> Function(File output, int frames, CancellationToken token)
+    required File published,
+    required Future<EncodeResult> Function(String encoder, String? handedLog)
+    encode,
+    required Future<CompileOutcome> Function() publish,
+    required Future<bool> Function() replace,
+    Future<FrameCheck> Function(
+          File output,
+          int? frames,
+          CancellationToken token,
+          Duration encodeTime,
+        )
         checkFrames =
-        VideoFrameCheck.problemWith,
+        VideoFrameCheck.check,
     void Function()? onRetry,
   }) async {
-    for (var i = 0; ; i++) {
-      final String encoder = encoders[i];
-      var result = await encode(encoder);
-      if (result.cancelled || token.isCancelled) return result;
-      await debugAfterEncode?.call(encoder, output);
-      String? problem = await result.problemWith(output);
-      if (problem == null && VideoCodec.isVideoToolbox(encoder)) {
-        problem = await checkFrames(output, result.decodableFrames, token);
-        result = result.withFrameProblem(problem);
-        if (token.isCancelled) return result;
+    Future<_EncodeTry> tryEncoder(int index, {required bool countHanded}) =>
+        _tryEncoder(
+          encoders[index],
+          output: output,
+          // A new name every time: inside the app (iOS), FFmpeg keeps these
+          // files by name, and one left by a broken session would be reused.
+          handedLog: countHanded ? File('${output.path}.$index.frames') : null,
+          encode: encode,
+        );
+
+    final int last = encoders.length - 1;
+    var index = 0;
+    late _EncodeTry encoded;
+    while (true) {
+      encoded = await tryEncoder(index, countHanded: index < last);
+      final EncodeResult result = encoded.result;
+      if (result.cancelled || job.isCancelled) {
+        LogService.instance.log(
+          "[VIDEO] Job ${job.id} was cancelled; discarding its output",
+        );
+        return (outcome: CompileOutcome.cancelled, problem: null);
       }
-      if (problem == null) {
-        if (result.lastFrameIsFinal &&
-            result.lastFrame < result.expectedFrames) {
-          LogService.instance.log(
-            "[VIDEO] WARNING: ${result.lastFrame} of ${result.expectedFrames} "
-            "frames; FFmpeg could not read a photo or cut one short",
-          );
-        }
-        return result;
+      final String? problem = await result.problemWith(output);
+      if (problem == null) break;
+      if (index == last ||
+          result.failedOnInput ||
+          // Another encoder would get the same photos.
+          (result.isFarTooShort && await encoded.lostFrames == 0)) {
+        LogService.instance.log(
+          "[VIDEO] Job ${job.id} rejected ($problem); keeping the previous video",
+        );
+        return (outcome: CompileOutcome.failed, problem: problem);
       }
-      if (!result.isEncoderFailure || i == encoders.length - 1) return result;
+      // Room will not come from another encoder, so only the last is tried.
+      final int next = result.exitCode == _diskFull ? last : index + 1;
       LogService.instance.log(
-        "[VIDEO] Encoder '$encoder' failed ($problem); "
-        "encoding again with '${encoders[i + 1]}'",
+        "[VIDEO] Encoder '${encoders[index]}' failed ($problem); "
+        "encoding again with '${encoders[next]}'",
       );
-      // The time left is worked out from this encode's own speed.
-      _encodingStopwatch
-        ..stop()
-        ..reset();
-      onRetry?.call();
+      index = next;
+      _restartProgress(onRetry);
+    }
+
+    final CompileOutcome outcome = await publish();
+    if (outcome == CompileOutcome.published &&
+        index < last &&
+        VideoCodec.isVideoToolbox(encoders[index])) {
+      await CrashLoopGuard.instance.runVideoCheck(
+        job.projectId,
+        () => _repairPublished(
+          job: job,
+          encoded: encoded,
+          published: published,
+          output: output,
+          retries: [
+            for (var i = index + 1; i < encoders.length; i++)
+              () {
+                _restartProgress(onRetry);
+                return tryEncoder(i, countHanded: true);
+              },
+          ],
+          replace: replace,
+          checkFrames: checkFrames,
+        ),
+      );
+    }
+    return (outcome: outcome, problem: null);
+  }
+
+  /// Checks the video just published, and if VideoToolbox damaged it, encodes
+  /// again and replaces it with the first video that is whole.
+  ///
+  /// VideoToolbox can lose a frame, write one without a picture, or give the
+  /// file a header that does not fit its frames, all with exit code 0. Only
+  /// counts prove it: fewer frames written than FFmpeg handed over, or fewer
+  /// pictures decoded than written. Never throws.
+  static Future<void> _repairPublished({
+    required CompileJob job,
+    required _EncodeTry encoded,
+    required File published,
+    required File output,
+    required List<Future<_EncodeTry> Function()> retries,
+    required Future<bool> Function() replace,
+    required Future<FrameCheck> Function(
+      File output,
+      int? frames,
+      CancellationToken token,
+      Duration encodeTime,
+    )
+    checkFrames,
+  }) async {
+    Future<_FrameCounts> count(_EncodeTry encoded, File video) async {
+      final int? written = await encoded.framesWritten;
+      final int? lost = await encoded.lostFrames;
+      final check = (lost ?? 0) > 0 || written == 0
+          ? const FrameCheck()
+          : await checkFrames(video, written, job.token, encoded.time);
+      return (
+        handed: lost == null ? null : encoded.handed,
+        written: written,
+        pictures: check.pictures,
+        fault: (lost ?? 0) > 0
+            ? 'wrote $written of ${encoded.handed} frames'
+            : check.problem,
+      );
+    }
+
+    var isDamaged = false;
+    try {
+      final _FrameCounts first = await count(encoded, published);
+      if (first.fault == null || job.isCancelled) return;
+      isDamaged = true;
+      var fault = first.fault;
+      final seen = {(first.handed, first.written, first.pictures)};
+      for (final retry in retries) {
+        LogService.instance.log(
+          "[VIDEO] Published video is damaged ($fault); encoding again",
+        );
+        final again = await retry();
+        if (again.result.cancelled || job.isCancelled) return;
+        fault = await again.result.problemWith(output);
+        if (fault != null) {
+          await _deleteQuietly(output.path);
+          if (again.result.exitCode == _diskFull ||
+              again.result.failedOnInput) {
+            break;
+          }
+          continue;
+        }
+        final counts = await count(again, output);
+        if (job.isCancelled) return;
+        fault = counts.fault;
+        if (fault == null) {
+          final int whole = counts.pictures ?? counts.written ?? 0;
+          if (whole < (first.pictures ?? first.written ?? 0)) {
+            // Undamaged but shorter: photos have gone since.
+            fault = 'only $whole frames';
+            break;
+          }
+          if (await replace()) {
+            isDamaged = false;
+            LogService.instance.log(
+              "[VIDEO] Job ${job.id} replaced its damaged video",
+            );
+          }
+          return;
+        }
+        // The same twice is not chance: another encode will not help.
+        if (!seen.add((counts.handed, counts.written, counts.pictures))) break;
+      }
+      LogService.instance.log(
+        "[VIDEO] WARNING: the published video has damaged frames "
+        "(${first.fault}), and no other encode was better ($fault)",
+      );
+    } catch (e, stackTrace) {
+      LogService.instance.log(
+        "[VIDEO] Checking the published video failed: $e\n$stackTrace",
+      );
+    } finally {
+      // First, so that there is room for the note.
+      await _deleteQuietly(output.path);
+      // The user left the app, or asked for something else: next time.
+      if (isDamaged && job.isCancelled) await _askForNewVideo(job.projectId);
     }
   }
 
-  /// Decides what to do with a finished encode: discard it (cancelled or
-  /// failed) or publish it over the project's video and record it.
-  static Future<CompileOutcome> _finishEncode({
+  static Future<void> _askForNewVideo(int projectId) async {
+    try {
+      await DB.instance.setNewVideoNeeded(projectId);
+    } catch (e) {
+      LogService.instance.log("[VIDEO] Could not ask for a new video: $e");
+    }
+  }
+
+  /// The time left is worked out from the speed of the encode that runs.
+  static void _restartProgress(void Function()? onRetry) {
+    _encodingStopwatch
+      ..stop()
+      ..reset();
+    onRetry?.call();
+  }
+
+  static Future<_EncodeTry> _tryEncoder(
+    String encoder, {
+    required File output,
+    required File? handedLog,
+    required Future<EncodeResult> Function(String encoder, String? handedLog)
+    encode,
+  }) async {
+    final watch = Stopwatch()..start();
+    try {
+      final result = await encode(encoder, handedLog?.path);
+      watch.stop();
+      await debugAfterEncode?.call(encoder, output);
+      return _EncodeTry(
+        result,
+        handed: handedLog == null ? null : await _countLines(handedLog),
+        time: watch.elapsed,
+      );
+    } finally {
+      if (handedLog != null) await _deleteQuietly(handedLog.path);
+    }
+  }
+
+  /// Lines in [file], or null if it cannot be read.
+  static Future<int?> _countLines(File file) async {
+    try {
+      var lines = 0;
+      await for (final chunk in file.openRead()) {
+        for (final byte in chunk) {
+          if (byte == 0x0A) lines++;
+        }
+      }
+      return lines;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Moves a finished encode over the project's video and records it.
+  static Future<CompileOutcome> _publishAndRecord({
     required CompileJob job,
-    required EncodeResult encode,
     required String privatePath,
     required String publishPath,
     required int newVideoNeededAtStart,
     required Future<void> Function() addRecord,
   }) async {
-    if (encode.cancelled || job.isCancelled) {
-      LogService.instance.log(
-        "[VIDEO] Job ${job.id} was cancelled; discarding its output",
-      );
-      return CompileOutcome.cancelled;
-    }
-    final String? problem = await encode.problemWith(File(privatePath));
-    if (problem != null) {
-      LogService.instance.log(
-        "[VIDEO] Job ${job.id} rejected ($problem); keeping the previous video",
-      );
-      return CompileOutcome.failed;
-    }
     if (!await _publishVideo(job, privatePath, publishPath)) {
       return job.isCancelled ? CompileOutcome.cancelled : CompileOutcome.failed;
     }
@@ -3004,8 +3151,12 @@ class VideoUtils {
     return ('main', '4.1');
   }
 
-  static Future<EncodeResult> _encodeDesktop({
+  /// Encodes with FFmpeg's executable and publishes the result; see
+  /// [encodeAndPublish] for what it returns.
+  static Future<({CompileOutcome outcome, String? problem})> _encodeDesktop({
     required CompileJob job,
+    required String publishPath,
+    required Future<CompileOutcome> Function() publish,
     required String ffmpegExe,
     required bool isMacOS,
     required String framesDir,
@@ -3175,7 +3326,7 @@ class VideoUtils {
     args.addAll(_videoColourArgs);
 
     // The encoder itself (e.g. h264_videotoolbox, prores_ks, libx264) goes in
-    // here; see [encodeWithFallback].
+    // here; see [encodeAndPublish].
     final int encoderIndex = args.length;
 
     // macOS uses VideoToolbox hardware encoders which auto-negotiate
@@ -3228,24 +3379,27 @@ class VideoUtils {
 
     final int inputFrames = await _countConcatFrames(listPath);
     try {
-      return await encodeWithFallback(
+      return await encodeAndPublish(
+        job: job,
         encoders: codec.encoders,
         output: File(outputPath),
-        token: job.token,
+        published: File(publishPath),
+        publish: publish,
+        replace: () => _publishVideo(job, outputPath, publishPath),
         onRetry: onRetry,
-        encode: (encoder) => _runDesktopEncode(
+        encode: (encoder, handedLog) => _runDesktopEncode(
           job: job,
           ffmpegExe: ffmpegExe,
           args: [
             ...args.take(encoderIndex),
             '-c:v',
             ...encoder.split(' '),
+            if (handedLog != null) ...['-stats_enc_pre', handedLog],
             ...args.skip(encoderIndex),
           ],
           outputPath: outputPath,
           fps: fps,
           inputFrames: inputFrames,
-          isVideoToolbox: VideoCodec.isVideoToolbox(encoder),
           workingDirectory: dateStampOverlay?.workingDirectory,
           onLog: onLog,
           onProgress: onProgress,
@@ -3266,7 +3420,6 @@ class VideoUtils {
     required String outputPath,
     required int fps,
     required int inputFrames,
-    required bool isVideoToolbox,
     String? workingDirectory,
     void Function(String line)? onLog,
     void Function(int frameIndex)? onProgress,
@@ -3274,11 +3427,7 @@ class VideoUtils {
     LogService.instance.log("[VIDEO] ffmpeg arguments: ${args.join(' ')}");
     LogService.instance.log("[VIDEO] Starting ffmpeg process...");
 
-    final monitor = EncodeMonitor(
-      inputFrames: inputFrames,
-      inputFps: fps,
-      isVideoToolbox: isVideoToolbox,
-    );
+    final monitor = EncodeMonitor(inputFrames: inputFrames, inputFps: fps);
     try {
       final run = await FFmpegProcessManager.instance.startProcess(
         ffmpegExe,
@@ -3294,10 +3443,8 @@ class VideoUtils {
       Stream<String> linesOf(Stream<List<int>> stream) => stream
           .transform(const Utf8Decoder(allowMalformed: true))
           .transform(const LineSplitter());
-      final stdoutDone = linesOf(
-        proc.stdout,
-      ).listen((line) => onLog?.call(line)).asFuture<void>();
-      final stderrDone = linesOf(proc.stderr).listen((line) {
+      linesOf(proc.stdout).listen((line) => onLog?.call(line));
+      linesOf(proc.stderr).listen((line) {
         onLog?.call(line);
         monitor.onLine(line);
         final m = RegExp(r'frame=\s*(\d+)').firstMatch(line);
@@ -3309,7 +3456,7 @@ class VideoUtils {
             onProgress(f);
           }
         }
-      }).asFuture<void>();
+      });
 
       void cancelRun() => unawaited(run.cancel());
       job.token.addListener(cancelRun);
@@ -3319,15 +3466,6 @@ class VideoUtils {
       } finally {
         job.token.removeListener(cancelRun);
       }
-      // The exit code can arrive before the last lines, and those hold the
-      // final frame count and any late encoder error.
-      await Future.wait([stdoutDone, stderrDone]).timeout(
-        const Duration(seconds: 5),
-        onTimeout: () {
-          LogService.instance.log("[VIDEO] ffmpeg output did not close");
-          return const [];
-        },
-      );
       LogService.instance.log("[VIDEO] ffmpeg process exited with code: $code");
 
       // Check if output file was created
@@ -3343,7 +3481,11 @@ class VideoUtils {
         );
       }
 
-      return monitor.result(exitCode: code, cancelled: run.cancelRequested);
+      return monitor.result(
+        exitCode: code,
+        cancelled: run.cancelRequested,
+        framesWritten: monitor.waitForClosingReport,
+      );
     } catch (e, stackTrace) {
       LogService.instance.log("[VIDEO] ERROR starting ffmpeg process: $e");
       LogService.instance.log("[VIDEO] Stack trace: $stackTrace");

@@ -43,6 +43,8 @@ abstract class CrashGuardStore {
 ///   video page says why and still offers Compile Video. Only on Android and
 ///   iOS, where FFmpeg runs inside the app. On desktop it is a separate
 ///   process, so a compile can fail without taking the app down.
+/// - Checks of a finished video: skipped for the project until the app is
+///   updated. The video was already published, so nothing else changes.
 /// - Photos: the photo is marked as failed, like any photo stabilization
 ///   gives up on, and the rest carry on. Once the app has died on a photo,
 ///   that photo is never stabilized alongside others in the parallel fast
@@ -148,6 +150,13 @@ class CrashLoopGuard {
       notes.compileAppVersion = null;
       changed = true;
     }
+    if (notes.checksUnfinished > 0 &&
+        _currentVersion != null &&
+        notes.checkAppVersion != _currentVersion) {
+      notes.checksUnfinished = 0;
+      notes.checkAppVersion = null;
+      changed = true;
+    }
     if (notes.compilesUnfinished >= deathsBeforeStopping) {
       _pausedCompiles.add(projectId);
       _log(
@@ -212,13 +221,50 @@ class CrashLoopGuard {
     try {
       return await compile();
     } finally {
-      final notes = _notesFor(projectId);
-      notes.compilesUnfinished = 0;
-      notes.compileAppVersion = null;
+      _compileEnded(projectId);
       _dropIfEmpty(projectId);
-      if (_pausedCompiles.remove(projectId)) {
-        _log('Project $projectId: a compile finished; auto-compile resumed');
-      }
+      await _persist();
+    }
+  }
+
+  void _compileEnded(int projectId) {
+    final notes = _notesFor(projectId);
+    notes.compilesUnfinished = 0;
+    notes.compileAppVersion = null;
+    if (_pausedCompiles.remove(projectId)) {
+      _log('Project $projectId: a compile finished; auto-compile resumed');
+    }
+  }
+
+  /// Runs [check] on the video a compile of [projectId] just published. The
+  /// video is safe by then, so the app closing during [check] does not count
+  /// against the compile. After [deathsBeforeStopping] times in a row, videos
+  /// of this project go unchecked until the app is updated.
+  Future<void> runVideoCheck(
+    int projectId,
+    Future<void> Function() check,
+  ) async {
+    if (!_active) return check();
+    await start();
+    final notes = _notesFor(projectId);
+    _compileEnded(projectId);
+    if (notes.checksUnfinished >= deathsBeforeStopping) {
+      _log(
+        'Project $projectId: the app closed during its last '
+        '${notes.checksUnfinished} video checks; not checking',
+      );
+      return;
+    }
+    notes.checksUnfinished++;
+    notes.checkAppVersion = _currentVersion;
+    await _persist();
+    try {
+      await check();
+    } finally {
+      final notes = _notesFor(projectId);
+      notes.checksUnfinished = 0;
+      notes.checkAppVersion = null;
+      _dropIfEmpty(projectId);
       await _persist();
     }
   }
@@ -348,6 +394,12 @@ class _ProjectNotes {
   /// The app version that started those compiles.
   String? compileAppVersion;
 
+  /// Checks of a published video started and never finished, in a row.
+  int checksUnfinished = 0;
+
+  /// The app version that started those checks.
+  String? checkAppVersion;
+
   /// Photos being stabilized right now, with how many runs have each.
   final Map<String, int> photosInFlight = {};
 
@@ -357,12 +409,16 @@ class _ProjectNotes {
   bool get isEmpty =>
       compilesUnfinished == 0 &&
       compileAppVersion == null &&
+      checksUnfinished == 0 &&
+      checkAppVersion == null &&
       photosInFlight.isEmpty &&
       photoDeaths.isEmpty;
 
   Map<String, Object?> toJson() => {
     if (compilesUnfinished > 0) 'compilesUnfinished': compilesUnfinished,
     if (compileAppVersion != null) 'compileAppVersion': compileAppVersion,
+    if (checksUnfinished > 0) 'checksUnfinished': checksUnfinished,
+    if (checkAppVersion != null) 'checkAppVersion': checkAppVersion,
     if (photosInFlight.isNotEmpty)
       'photosInFlight': photosInFlight.keys.toList(),
     if (photoDeaths.isNotEmpty) 'photoDeaths': photoDeaths,
@@ -377,6 +433,10 @@ class _ProjectNotes {
     }
     final version = json['compileAppVersion'];
     if (version is String) notes.compileAppVersion = version;
+    final checks = json['checksUnfinished'];
+    if (checks is int && checks > 0) notes.checksUnfinished = checks;
+    final checkVersion = json['checkAppVersion'];
+    if (checkVersion is String) notes.checkAppVersion = checkVersion;
     final inFlight = json['photosInFlight'];
     if (inFlight is List) {
       for (final timestamp in inFlight) {
