@@ -44,7 +44,7 @@ desktop) # the old FFmpeg first: the export falls back, and only the chart is of
   if [ "$2" = macos ]; then find build/macos -name ffmpeg -type f -exec shasum -a 256 {} \; ; fi;;
 linux)
   bash tool/check_format.sh || { echo NOT FORMATTED; bad=1; }
-  flutter analyze --fatal-infos . || { echo NOT ANALYSED; exit 1; }
+  flutter analyze --fatal-infos . || { echo NOT ANALYSED; bad=1; }
   run unit pass xvfb-run flutter test --reporter expanded
   for t in frame_colour_test mixed_frames_test exact_long_test exact_measure_test; do run new-$t pass xvfb-run flutter test integration_test/$t.dart -d linux --reporter expanded; done;;
 ios)
