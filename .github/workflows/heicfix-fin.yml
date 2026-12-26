@@ -1,0 +1,38 @@
+name: Finalizers
+
+on:
+  push:
+    branches: [ci/heicfix-fin]
+
+permissions:
+  contents: read
+
+jobs:
+  kill:
+    name: Fin ${{ matrix.os }} ${{ matrix.how }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+        how: [jit, aot]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.4
+          cache: true
+      - name: Loop
+        run: |
+          cp -r die "$RUNNER_TEMP/die"; cd "$RUNNER_TEMP/die"; set +e
+          dart --version
+          if [ ${{ matrix.how }} = aot ]; then
+            dart compile exe fin.dart -o kill.exe && sh loop.sh ${{ matrix.os }}-aot 240 ./kill.exe
+          else
+            sh loop.sh ${{ matrix.os }}-jit 240 dart fin.dart
+          fi
