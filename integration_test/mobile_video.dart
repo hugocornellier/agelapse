@@ -5,6 +5,7 @@
 /// integration_test/` won't auto-discover it.
 ///
 /// Run with: `flutter test integration_test/mobile_video.dart -d <device>`
+/// and the decoder that video_decoder.dart describes.
 library;
 
 import 'package:integration_test/integration_test.dart';
@@ -18,6 +19,7 @@ import 'e2e_pipeline_test.dart' as e2e_pipeline_tests;
 import 'video_frame_timing_test.dart' as video_frame_timing_tests;
 import 'crash_loop_guard_test.dart' as crash_loop_guard_tests;
 import 'frame_colour_test.dart' as frame_colour_tests;
+import 'mixed_frames_test.dart' as mixed_frames_tests;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -31,4 +33,5 @@ void main() {
   video_frame_timing_tests.main();
   crash_loop_guard_tests.main();
   frame_colour_tests.main();
+  mixed_frames_tests.main();
 }
