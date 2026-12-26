@@ -14,6 +14,7 @@ import 'package:file_selector/file_selector.dart';
 import '../services/database_helper.dart';
 import '../services/face_stabilizer.dart';
 import '../services/image_processor.dart';
+import '../services/isolate_manager.dart';
 import '../services/log_service.dart';
 import '../services/thumbnail_service.dart';
 import '../services/user_data_jobs.dart';
@@ -1512,7 +1513,7 @@ class GalleryUtils {
             LogService.instance.log(
               '[zip] Isolate killed: no progress for $inactivityLimit',
             );
-            isolate?.kill(priority: Isolate.immediate);
+            if (isolate != null) endIsolate(isolate);
             completer.complete('error');
             cleanup();
           }

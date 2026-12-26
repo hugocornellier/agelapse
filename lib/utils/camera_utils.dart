@@ -10,6 +10,7 @@ import 'package:vibration/vibration.dart';
 
 import '../services/async_mutex.dart';
 import '../services/database_helper.dart';
+import '../services/isolate_manager.dart';
 import '../services/log_service.dart';
 import '../services/shared_photo_storage.dart';
 import '../services/thumbnail_service.dart';
@@ -26,7 +27,7 @@ class CameraUtils {
   static final AsyncMutex _savePhotoMutex = AsyncMutex();
 
   /// Runs [entryPoint] in a new isolate, passes [params] (plus a SendPort),
-  /// waits for the single reply, then kills the isolate and returns the result.
+  /// waits for the single reply, then ends the isolate and returns the result.
   static Future<T?> _executeInIsolate<T>(
     Future<void> Function(Map<String, dynamic>) entryPoint,
     Map<String, dynamic> params,
@@ -39,7 +40,7 @@ class CameraUtils {
       });
       final result = await receivePort.first as T?;
       receivePort.close();
-      isolate.kill(priority: Isolate.immediate);
+      endIsolate(isolate);
       return result;
     } catch (_) {
       receivePort.close();
