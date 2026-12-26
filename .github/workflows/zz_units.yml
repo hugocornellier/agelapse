@@ -1,0 +1,97 @@
+name: Killed workers
+
+on:
+  push:
+    branches: [ci/heicfix-units]
+
+permissions:
+  contents: read
+
+jobs:
+  units:
+    name: Units ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/install-linux-deps
+        with:
+          packages: libgtk-3-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.4
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - name: Prewarm unit test build
+        run: |
+          for attempt in 1 2 3; do
+            flutter test test/utils/test_mode_test.dart && exit 0
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+      - name: New tests alone, ten times
+        run: |
+          bad=0
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            flutter test -r expanded test/services/cancelled_file_work_test.dart test/services/frame_colour_service_test.dart > new.log 2>&1 && r=green || { r=RED; bad=1; tail -n 200 new.log; }
+            echo "NEW ROUND $i $r $(tr '\r' '\n' < new.log | grep -E '^[0-9:]+ \+' | tail -n 1 | cut -c1-120 || true)"
+          done
+          exit $bad
+      - name: Whole suite, ten times
+        if: ${{ !cancelled() }}
+        run: |
+          bad=0
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            flutter test -r expanded > all.log 2>&1 && r=green || { r=RED; bad=1; [ $i = 1 ] && { grep -F '[E]' -A 25 all.log | head -n 250 || true; }; tail -n 5 all.log; }
+            tr -d '\r' < all.log | sed -n 's/^.* -[0-9]*: \(.*\) \[E\]$/\1/p' | sed "s|.*/test/|test/|; s|.*\\\\test\\\\|test/|; s|^|WHOLE FAILED $i |" | sort -u || true
+            echo "WHOLE ROUND $i $r $(tr '\r' '\n' < all.log | grep -E '^[0-9:]+ \+' | tail -n 1 | cut -c1-120 || true)"
+          done
+          exit $bad
+
+  baseline:
+    name: Baseline ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: main, sha: 4ae05b62813c7cc86430a9c9dec2a6265cb54277}
+          - {name: before, sha: e48fe74dd5d1cfe99f103394e5ba4170919cd02c}
+          - {name: after, sha: 774b18e8f8a37afcf79fc147c9c3c173f4f8da45}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.sha }}
+          fetch-depth: 0
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.4
+          cache: true
+      - run: flutter pub get --enforce-lockfile
+      - name: The six files
+        run: |
+          git log --oneline -1
+          files="test/assets/bundled_face_models_test.dart test/models/video_codec_test.dart test/services/face_stabilizer_no_composite_test.dart test/services/shared_photo_storage_test.dart test/utils/settings_utils_test.dart"
+          echo "BASE ${{ matrix.name }} CR in face_stabilizer.dart: $(grep -c $'\r' lib/services/face_stabilizer.dart || true)"
+          flutter test -r expanded $files > six.log 2>&1 || true
+          grep -F '[E]' -A 12 six.log | head -n 150 || true
+          tr -d '\r' < six.log | sed -n 's/^.* -[0-9]*: \(.*\) \[E\]$/BASE ${{ matrix.name }} FAILED \1/p'
+          echo "BASE ${{ matrix.name }} $(tail -n 1 six.log)"
+          find lib test pubspec.yaml -type f \( -name '*.dart' -o -name pubspec.yaml \) -print0 | xargs -0 sed -i 's/\r$//'
+          flutter test -r expanded test/services/face_stabilizer_no_composite_test.dart test/assets/bundled_face_models_test.dart > lf.log 2>&1 || true
+          echo "BASE ${{ matrix.name }} with LF line endings: $(grep -E '^[0-9:]+ \+' lf.log | tail -n 1)"
