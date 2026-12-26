@@ -16,6 +16,7 @@ import '../utils/atomic_file.dart';
 import '../utils/camera_utils.dart';
 import '../utils/colour_profile.dart';
 import '../utils/dir_utils.dart';
+import '../utils/disk_full.dart';
 import '../utils/format_decode_utils.dart';
 import '../utils/settings_utils.dart';
 import '../utils/stabilizer_utils/stabilizer_utils.dart';
@@ -349,6 +350,11 @@ class FaceStabilizer {
         'phase=stabilize_entry '
         'error=${e.runtimeType}: $e\n$stackTrace',
       );
+      // The turned photos are files too.
+      if (isDiskFull(e)) {
+        userRanOutOfSpaceCallbackIn();
+        return StabilizationResult.cancelled();
+      }
       try {
         final String timestamp = path.basenameWithoutExtension(rawPhotoPath);
         await DB.instance.setPhotoStabFailed(timestamp, projectId);
@@ -3546,8 +3552,7 @@ class FaceStabilizer {
       return 'success';
     } catch (e) {
       LogService.instance.log('Could not save a frame: $e');
-      final isDiskFull = e is FileSystemException && e.osError?.errorCode == 28;
-      return isDiskFull ? 'NoSpaceLeftError' : 'Error';
+      return isDiskFull(e) ? 'NoSpaceLeftError' : 'Error';
     }
   }
 

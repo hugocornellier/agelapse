@@ -24,6 +24,7 @@ import 'video_compile_coordinator.dart';
 import '../models/video_background.dart';
 import '../models/video_codec.dart';
 import '../utils/dir_utils.dart';
+import '../utils/disk_full.dart';
 import '../utils/platform_utils.dart';
 import '../utils/settings_utils.dart';
 import '../utils/stabilizer_utils/stabilizer_utils.dart';
@@ -411,6 +412,14 @@ class StabilizationService {
       return false;
     } catch (e) {
       LogService.instance.log('StabilizationService: Error: $e');
+      if (isDiskFull(e)) {
+        _handleUserRanOutOfSpace();
+        _emitIfCurrent(
+          myGen,
+          StabilizationProgress.cancelled(projectId: projectId),
+        );
+        return false;
+      }
       _emitIfCurrent(
         myGen,
         StabilizationProgress.error(e.toString(), projectId: projectId),
