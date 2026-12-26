@@ -135,7 +135,7 @@ void main() {
     final colorInput = layout == _Layout.color;
     final String? background = switch (layout) {
       _Layout.plain => null,
-      _Layout.blur => VideoUtils.buildBlurFilter(64),
+      _Layout.blur => VideoUtils.buildBlurFilter(64, 64),
       _Layout.color => '[0:v][1:v]overlay=shortest=1:format=gbrp[base]',
     };
     final chain = VideoUtils.buildFilterChain(
