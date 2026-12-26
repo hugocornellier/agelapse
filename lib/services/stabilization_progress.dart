@@ -59,6 +59,27 @@ class StabilizationProgress {
         projectId: projectId,
       );
 
+  /// The frames of an older project get their colours back, before anything
+  /// else is done.
+  factory StabilizationProgress.correctingColours({
+    required int done,
+    required int total,
+    int? projectId,
+  }) => StabilizationProgress(
+    state: StabilizationState.preparing,
+    currentPhoto: done,
+    totalPhotos: total,
+    progressPercent: done * 100 / total,
+    projectId: projectId,
+  );
+
+  /// How far [StabilizationProgress.correctingColours] is ("12 of 340"), or
+  /// null in any other state.
+  String? get colourProgress =>
+      state == StabilizationState.preparing && totalPhotos > 0
+      ? '$currentPhoto of $totalPhotos'
+      : null;
+
   /// Creates a stabilizing state with progress info.
   factory StabilizationProgress.stabilizing({
     required int currentPhoto,

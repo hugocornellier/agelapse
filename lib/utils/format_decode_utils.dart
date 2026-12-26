@@ -7,6 +7,7 @@ import 'package:path/path.dart' as path;
 
 import '../services/log_service.dart';
 import '../services/raw_decoder.dart';
+import 'colour_profile.dart';
 import 'gallery_utils.dart';
 
 /// Centralized utility for decoding HEIC/AVIF/RAW bytes into cv-compatible
@@ -93,10 +94,13 @@ class FormatDecodeUtils {
     String tempDir,
   ) async {
     try {
-      return await HeicNative.convertToBytes(
+      final png = await HeicNative.convertToBytes(
         inputPath,
         preserveMetadata: false,
       );
+      if (hasColourProfile(png)) return png;
+      // The pixels come out as they are in the file, without its profile.
+      return embedColourProfile(png, await readFileColourProfile(inputPath));
     } catch (e) {
       LogService.instance.log('[FormatDecode] HEIC decode error: $e');
       return null;

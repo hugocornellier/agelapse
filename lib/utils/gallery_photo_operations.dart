@@ -189,6 +189,7 @@ class GalleryPhotoOperations {
       renames.add((from: oldRawThumbPath, to: newRawThumbPath));
     }
 
+    await ThumbnailService.instance.waitForWrites();
     for (final orientation in DirUtils.orientations) {
       final String oldStabPath =
           await DirUtils.getStabilizedImagePathFromRawPathAndProjectOrientation(

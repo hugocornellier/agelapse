@@ -9,6 +9,7 @@ import 'cancellation_token.dart';
 import 'crash_loop_guard.dart';
 import 'database_helper.dart';
 import 'face_stabilizer.dart';
+import 'frame_colour_service.dart';
 import 'isolate_manager.dart';
 import 'isolate_pool.dart';
 import 'log_service.dart';
@@ -189,6 +190,27 @@ class StabilizationService {
       // Normally already done at launch. It must come before the query below,
       // because it marks photos the app kept dying on as failed.
       await CrashLoopGuard.instance.start();
+      final token = _currentToken!;
+      var isCorrecting = false;
+      final hasSpace = await FrameColourService.instance.repairProject(
+        projectId,
+        isCancelled: () => token.isCancelled,
+        onProgress: (done, total) {
+          if (token.isCancelled) return;
+          if (!isCorrecting) unawaited(setWakelock(true));
+          isCorrecting = true;
+          _emitIfCurrent(
+            myGen,
+            StabilizationProgress.correctingColours(
+              done: done,
+              total: total,
+              projectId: projectId,
+            ),
+          );
+        },
+      );
+      token.throwIfCancelled();
+      if (!hasSpace) _stopWithoutSpace();
       final unstabilizedPhotos = await StabUtils.getUnstabilizedPhotos(
         projectId,
       );
@@ -280,7 +302,7 @@ class StabilizationService {
         StabilizationProgress.preparing(projectId: projectId),
       );
 
-      await _setWakelock(true);
+      await setWakelock(true);
 
       await IsolatePool.instance.initialize();
       _currentSettings = await StabilizationSettings.load(projectId);
@@ -1077,6 +1099,8 @@ class StabilizationService {
             break;
           case CompileOutcome.cancelled:
             throw const CancelledException('Video compile was cancelled');
+          case CompileOutcome.diskFull:
+            _stopWithoutSpace();
           case CompileOutcome.failed:
             return _VideoCompileResult.failed('the video could not be encoded');
         }
@@ -1094,6 +1118,11 @@ class StabilizationService {
     LogService.instance.log('StabilizationService: User ran out of space');
     userRanOutOfSpaceCallback?.call();
     cancel();
+  }
+
+  Never _stopWithoutSpace() {
+    _handleUserRanOutOfSpace();
+    throw const CancelledException('No storage space');
   }
 
   void _emitProgress(StabilizationProgress progress) {
@@ -1124,7 +1153,7 @@ class StabilizationService {
   /// portal (a bare window manager, or CI under xvfb) answers with a D-Bus
   /// error. Not keeping the screen awake must not fail the stabilization, so
   /// the error is logged and the run goes on.
-  Future<void> _setWakelock(bool enabled) async {
+  Future<void> setWakelock(bool enabled) async {
     try {
       if (enabled) {
         await WakelockPlus.enable();
@@ -1153,13 +1182,15 @@ class StabilizationService {
     _currentStabilizer = null;
     _currentToken = null;
     _currentSettings = null;
-    await _setWakelock(false);
+    await setWakelock(false);
     if (myGen != _currentGen) return;
 
     // Reset to idle after a short delay to allow UI to update
     await Future.delayed(const Duration(milliseconds: 100));
     if (myGen != _currentGen) return;
-    if (_state == StabilizationState.completed ||
+    // Still preparing: only colours were corrected, and nothing came after.
+    if (_state == StabilizationState.preparing ||
+        _state == StabilizationState.completed ||
         _state == StabilizationState.cancelled ||
         _state == StabilizationState.error) {
       _state = StabilizationState.idle;

@@ -21,8 +21,11 @@ import '../../services/isolate_manager.dart';
 import '../../services/isolate_pool.dart';
 import '../../services/log_service.dart';
 import '../../services/model_loading/model_service.dart';
+import '../atomic_file.dart';
 import '../camera_utils.dart';
+import '../colour_profile.dart';
 import '../dir_utils.dart';
+import '../frame_encoder.dart';
 import '../photo_fingerprint.dart';
 import '../settings_utils.dart';
 
@@ -1076,71 +1079,10 @@ class StabUtils {
     Map<String, dynamic> params,
   ) async {
     SendPort sendPort = params['sendPort'];
-    String? filePath = params['filePath'];
     var operation = params['operation'];
     var bytes = params['bytes'];
 
     switch (operation) {
-      case 'writePngFromBytes':
-        // Write bytes atomically: temp file + rename to prevent partial writes
-        if (bytes == null) {
-          sendPort.send('Bytes are null');
-          break;
-        }
-        // Use unique temp name to prevent collision with concurrent writers
-        final tempPath =
-            '$filePath.${DateTime.now().microsecondsSinceEpoch}.tmp';
-        final tempFile = File(tempPath);
-        try {
-          await tempFile.writeAsBytes(bytes as Uint8List, flush: true);
-          // Delete target first for Windows compatibility (rename fails if exists)
-          final targetFile = File(filePath!);
-          if (await targetFile.exists()) {
-            await targetFile.delete();
-          }
-          await tempFile.rename(filePath);
-          sendPort.send('File written successfully');
-        } catch (e) {
-          // Clean up temp file on any failure
-          try {
-            if (await tempFile.exists()) await tempFile.delete();
-          } catch (_) {}
-          sendPort.send('Error writing PNG: $e');
-        }
-        break;
-      case 'writeJpg':
-        // Convert PNG bytes to JPG and write
-        try {
-          if (bytes != null) {
-            final mat = cv.imdecode(bytes as Uint8List, cv.IMREAD_COLOR);
-            if (mat.isEmpty) {
-              mat.dispose();
-              sendPort.send('Decoded mat is empty');
-              return;
-            }
-            final (success, jpgBytes) = cv.imencode(
-              '.jpg',
-              mat,
-              params: cv.VecI32.fromList([cv.IMWRITE_JPEG_QUALITY, 90]),
-            );
-            mat.dispose();
-            if (success) {
-              await File(filePath!).writeAsBytes(jpgBytes);
-              sendPort.send('File written successfully');
-            } else {
-              sendPort.send('Failed to encode JPG');
-            }
-          } else {
-            sendPort.send('Bytes are null');
-          }
-        } catch (e) {
-          if (e is FileSystemException && e.osError?.errorCode == 28) {
-            sendPort.send('NoSpaceLeftError');
-          } else {
-            sendPort.send('Error writing JPG: $e');
-          }
-        }
-        break;
       case 'compositeBlackPng':
         // Composite PNG on black background
         try {
@@ -1182,7 +1124,9 @@ class StabUtils {
           );
           result.dispose();
           sendPort.send(
-            success ? pngBytes : 'Error compositeBlackPng: encode failed',
+            success
+                ? carryColourProfile(input, pngBytes)
+                : 'Error compositeBlackPng: encode failed',
           );
         } catch (e) {
           sendPort.send('Error compositeBlackPng: $e');
@@ -1245,7 +1189,9 @@ class StabUtils {
           );
           thumb.dispose();
           sendPort.send(
-            success ? jpgBytes : 'Error thumbnailFromPng: encode failed',
+            success
+                ? carryColourProfile(input, jpgBytes)
+                : 'Error thumbnailFromPng: encode failed',
           );
         } catch (e) {
           sendPort.send('Error thumbnailFromPng: $e');
@@ -1279,7 +1225,7 @@ class StabUtils {
           thumb.dispose();
           sendPort.send(
             success
-                ? pngBytes
+                ? carryColourProfile(input, pngBytes)
                 : 'Error thumbnailFromPngKeepAlpha: encode failed',
           );
         } catch (e) {
@@ -1289,44 +1235,37 @@ class StabUtils {
     }
   }
 
-  /// Write PNG bytes to file
-  /// Uses persistent isolate pool to avoid spawn/kill overhead.
-  static Future<void> writePngBytesToFileInIsolate(
-    String filepath,
-    Uint8List pngBytes, {
-    CancellationToken? token,
+  /// What [work] sends back from an isolate of its own, or null when a
+  /// cancellation has killed it.
+  static Future<Object?> _runInIsolate(
+    void Function(Map<String, dynamic>) work,
+    Map<String, dynamic> params, {
+    Duration? timeout,
   }) async {
-    token?.throwIfCancelled();
-
-    if (IsolatePool.instance.isInitialized) {
-      await IsolatePool.instance.execute('writePngFromBytes', {
-        'filePath': filepath,
-        'bytes': pngBytes,
-      });
-      return;
-    }
-
-    // Fallback to individual isolate if pool not initialized
-    ReceivePort receivePort = ReceivePort();
-    var params = {
-      'sendPort': receivePort.sendPort,
-      'filePath': filepath,
-      'bytes': pngBytes,
-      'operation': 'writePngFromBytes',
-    };
-
-    final isolate = await Isolate.spawn(
-      performFileOperationInBackground,
-      params,
-    );
-    IsolateManager.instance.register(isolate);
-
+    final port = ReceivePort();
+    final isolate = await Isolate.spawn(work, {
+      ...params,
+      'sendPort': port.sendPort,
+    });
+    IsolateManager.instance.register(isolate, receivePort: port);
     try {
-      await receivePort.first;
+      return await (timeout == null ? port.first : port.first.timeout(timeout));
+    } on StateError {
+      return null;
     } finally {
-      receivePort.close();
+      port.close();
       IsolateManager.instance.unregister(isolate);
       isolate.kill(priority: Isolate.immediate);
+    }
+  }
+
+  /// Writes [bytes] to [filePath]. Not in an isolate that a cancellation can
+  /// kill, see [IsolatePool].
+  static Future<void> writeImage(String filePath, Uint8List bytes) async {
+    try {
+      await replaceFile(filePath, bytes, mayOverwrite: true);
+    } on FileSystemException catch (e) {
+      LogService.instance.log('Could not write an image: $e');
     }
   }
 
@@ -1347,27 +1286,11 @@ class StabUtils {
     }
 
     // Fallback to individual isolate if pool not initialized
-    ReceivePort receivePort = ReceivePort();
-    var params = {
-      'sendPort': receivePort.sendPort,
+    final result = await _runInIsolate(performFileOperationInBackground, {
       'bytes': pngBytes,
       'operation': 'compositeBlackPng',
-    };
-
-    final isolate = await Isolate.spawn(
-      performFileOperationInBackground,
-      params,
-    );
-    IsolateManager.instance.register(isolate);
-
-    try {
-      final result = await receivePort.first as Uint8List;
-      return result;
-    } finally {
-      receivePort.close();
-      IsolateManager.instance.unregister(isolate);
-      isolate.kill(priority: Isolate.immediate);
-    }
+    });
+    return result is Uint8List ? result : pngBytes;
   }
 
   /// Create thumbnail JPG from PNG bytes.
@@ -1387,27 +1310,11 @@ class StabUtils {
     }
 
     // Fallback to individual isolate if pool not initialized
-    ReceivePort receivePort = ReceivePort();
-    var params = {
-      'sendPort': receivePort.sendPort,
+    final result = await _runInIsolate(performFileOperationInBackground, {
       'bytes': pngBytes,
       'operation': 'thumbnailFromPng',
-    };
-
-    final isolate = await Isolate.spawn(
-      performFileOperationInBackground,
-      params,
-    );
-    IsolateManager.instance.register(isolate);
-
-    try {
-      final result = await receivePort.first as Uint8List;
-      return result;
-    } finally {
-      receivePort.close();
-      IsolateManager.instance.unregister(isolate);
-      isolate.kill(priority: Isolate.immediate);
-    }
+    });
+    return result is Uint8List ? result : pngBytes;
   }
 
   /// Create thumbnail PNG from PNG bytes, preserving alpha channel.
@@ -1427,71 +1334,11 @@ class StabUtils {
     }
 
     // Fallback to individual isolate if pool not initialized
-    ReceivePort receivePort = ReceivePort();
-    var params = {
-      'sendPort': receivePort.sendPort,
+    final result = await _runInIsolate(performFileOperationInBackground, {
       'bytes': pngBytes,
       'operation': 'thumbnailFromPngKeepAlpha',
-    };
-
-    final isolate = await Isolate.spawn(
-      performFileOperationInBackground,
-      params,
-    );
-    IsolateManager.instance.register(isolate);
-
-    try {
-      final result = await receivePort.first as Uint8List;
-      return result;
-    } finally {
-      receivePort.close();
-      IsolateManager.instance.unregister(isolate);
-      isolate.kill(priority: Isolate.immediate);
-    }
-  }
-
-  /// Write bytes to JPG file.
-  /// Uses persistent isolate pool to avoid spawn/kill overhead.
-  static Future<void> writeBytesToJpgFileInIsolate(
-    String filePath,
-    List<int> bytes, {
-    CancellationToken? token,
-  }) async {
-    token?.throwIfCancelled();
-
-    if (IsolatePool.instance.isInitialized) {
-      await IsolatePool.instance.execute('writeJpg', {
-        'filePath': filePath,
-        'bytes': Uint8List.fromList(bytes),
-      });
-      return;
-    }
-
-    // Fallback to individual isolate if pool not initialized
-    ReceivePort receivePort = ReceivePort();
-    var params = {
-      'sendPort': receivePort.sendPort,
-      'filePath': filePath,
-      'bytes': bytes,
-      'operation': 'writeJpg',
-    };
-
-    final isolate = await Isolate.spawn(
-      performFileOperationInBackground,
-      params,
-    );
-    IsolateManager.instance.register(isolate);
-
-    try {
-      final result = await receivePort.first;
-      if (result == 'NoSpaceLeftError') {
-        throw const FileSystemException('NoSpaceLeftError');
-      }
-    } finally {
-      receivePort.close();
-      IsolateManager.instance.unregister(isolate);
-      isolate.kill(priority: Isolate.immediate);
-    }
+    });
+    return result is Uint8List ? result : pngBytes;
   }
 
   static Future<bool> writeImagesBytesToJpgFile(
@@ -1499,7 +1346,12 @@ class StabUtils {
     String imagePath,
   ) async {
     await DirUtils.createDirectoryIfNotExists(imagePath);
-    await writeBytesToJpgFileInIsolate(imagePath, bytes);
+    final jpg = IsolatePool.instance.isInitialized
+        ? await IsolatePool.instance.execute<Uint8List>('encodeJpg', {
+            'bytes': bytes,
+          })
+        : await Isolate.run(() => encodeJpg(bytes));
+    if (jpg != null) await writeImage(imagePath, jpg);
     return true;
   }
 
@@ -1544,19 +1396,11 @@ class StabUtils {
   static Future<void> performImageProcessingInBackground(
     Map<String, dynamic> params,
   ) async {
-    final rootIsolateToken = params['rootIsolateToken'] as RootIsolateToken;
-    BackgroundIsolateBinaryMessenger.ensureInitialized(rootIsolateToken);
-
     SendPort sendPort = params['sendPort'];
-    String filePath = params['filePath'];
-    String suffix = params['suffix'];
+    Uint8List imageBytes = params['bytes'];
     String operation = params['operation'];
 
     try {
-      final Uint8List? preDecodedBytes =
-          params['preDecodedBytes'] as Uint8List?;
-      final Uint8List imageBytes =
-          preDecodedBytes ?? await File(filePath).readAsBytes();
       final mat = cv.imdecode(imageBytes, cv.IMREAD_COLOR);
 
       if (mat.isEmpty) {
@@ -1580,18 +1424,6 @@ class StabUtils {
       }
       mat.dispose();
 
-      final Directory tempDir = await getTemporaryDirectory();
-      // macOS sandboxed apps can have their Caches subdirectory pruned by the OS;
-      // writeAsBytes throws PathNotFoundException if the directory no longer exists.
-      if (!await tempDir.exists()) {
-        await tempDir.create(recursive: true);
-      }
-      final String name = path.basenameWithoutExtension(filePath);
-
-      final String newName = '$name$suffix';
-      final String newPath = path.join(tempDir.path, newName);
-      final File processedImageFile = File(newPath);
-
       final (success, pngBytes) = cv.imencode(
         '.png',
         processedMat,
@@ -1603,8 +1435,7 @@ class StabUtils {
         throw Exception('Failed to encode PNG');
       }
 
-      await processedImageFile.writeAsBytes(pngBytes);
-      sendPort.send(processedImageFile);
+      sendPort.send(carryColourProfile(imageBytes, pngBytes));
     } catch (e) {
       sendPort.send(e);
     }
@@ -1619,40 +1450,25 @@ class StabUtils {
   }) async {
     token?.throwIfCancelled();
 
-    ReceivePort receivePort = ReceivePort();
-    final rootIsolateToken = RootIsolateToken.instance;
-    var params = {
-      'sendPort': receivePort.sendPort,
-      'filePath': imagePath,
+    // Not in the isolate, which a cancellation can kill: see [IsolatePool].
+    final bytes = preDecodedBytes ?? await File(imagePath).readAsBytes();
+    final result = await _runInIsolate(performImageProcessingInBackground, {
+      'bytes': bytes,
       'operation': operation,
-      'suffix': suffix,
-      'rootIsolateToken': rootIsolateToken,
-      'preDecodedBytes': ?preDecodedBytes,
-    };
+    }, timeout: const Duration(seconds: 60));
+    if (result == null) throw const CancelledException();
+    if (result is! Uint8List) throw result;
 
-    final isolate = await Isolate.spawn(
-      performImageProcessingInBackground,
-      params,
-    );
-    IsolateManager.instance.register(isolate, receivePort: receivePort);
-
-    try {
-      final result = await receivePort.first.timeout(
-        const Duration(seconds: 60),
-        onTimeout: () => throw TimeoutException(
-          'processImageInIsolate timed out after 60 seconds',
-        ),
-      );
-      if (result is File) {
-        return result;
-      } else {
-        throw result;
-      }
-    } finally {
-      receivePort.close();
-      IsolateManager.instance.unregister(isolate);
-      isolate.kill(priority: Isolate.immediate);
+    final Directory tempDir = await getTemporaryDirectory();
+    // macOS sandboxed apps can have their Caches subdirectory pruned by the OS;
+    // writeAsBytes throws PathNotFoundException if the directory no longer exists.
+    if (!await tempDir.exists()) {
+      await tempDir.create(recursive: true);
     }
+    final name = path.basenameWithoutExtension(imagePath);
+    return await File(
+      path.join(tempDir.path, '$name$suffix'),
+    ).writeAsBytes(result);
   }
 
   static Future<String> getStabilizedImagePath(
@@ -1740,20 +1556,8 @@ class StabUtils {
     }
 
     // Fallback to individual isolate if pool not initialized
-    final ReceivePort receivePort = ReceivePort();
-    final params = {'sendPort': receivePort.sendPort, 'bytes': bytes};
-
-    final isolate = await Isolate.spawn(_getImageDimensionsIsolate, params);
-    IsolateManager.instance.register(isolate);
-
-    try {
-      final result = await receivePort.first;
-      return result as (int, int)?;
-    } finally {
-      receivePort.close();
-      IsolateManager.instance.unregister(isolate);
-      isolate.kill(priority: Isolate.immediate);
-    }
+    return await _runInIsolate(_getImageDimensionsIsolate, {'bytes': bytes})
+        as (int, int)?;
   }
 
   /// Decodes the source once on the sticky worker for [srcId], caching the
@@ -1796,6 +1600,7 @@ class StabUtils {
     final bool isTransparent = backgroundColorBGR == null;
 
     try {
+      final profile = readColourProfile(srcBytes);
       final decodeFlag = preserveBitDepth
           ? (cv.IMREAD_ANYDEPTH | cv.IMREAD_COLOR)
           : cv.IMREAD_COLOR;
@@ -1830,34 +1635,16 @@ class StabUtils {
       rotMat.set<double>(0, 2, rotMat.at<double>(0, 2) + offsetX);
       rotMat.set<double>(1, 2, rotMat.at<double>(1, 2) + offsetY);
 
-      // Create border color scalar
-      final cv.Scalar borderValue;
-      if (isTransparent) {
-        borderValue = cv.Scalar(0.0, 0.0, 0.0, 0.0); // Fully transparent
-      } else {
-        // backgroundColorBGR is non-null when not transparent (promoted by isTransparent check)
-        borderValue = cv.Scalar(
-          backgroundColorBGR[0].toDouble(),
-          backgroundColorBGR[1].toDouble(),
-          backgroundColorBGR[2].toDouble(),
-          255.0,
-        );
-      }
-
       final cv.Mat dst = cv.warpAffine(
         srcMatForWarp,
         rotMat,
         (canvasWidth, canvasHeight),
         flags: cv.INTER_CUBIC,
         borderMode: cv.BORDER_CONSTANT,
-        borderValue: borderValue,
+        borderValue: frameBorder(srcMatForWarp, backgroundColorBGR, profile),
       );
 
-      final (bool success, Uint8List bytes) = cv.imencode(
-        '.png',
-        dst,
-        params: cv.VecI32.fromList([cv.IMWRITE_PNG_COMPRESSION, 3]),
-      );
+      final bytes = encodeFrame(dst, profile, compression: 3);
 
       rotMat.dispose();
       dst.dispose();
@@ -1866,7 +1653,7 @@ class StabUtils {
       }
       srcMat.dispose();
 
-      sendPort.send(success ? bytes : null);
+      sendPort.send(bytes);
     } catch (e) {
       sendPort.send(null);
     }
@@ -1950,6 +1737,7 @@ class StabUtils {
         'backgroundColorBGR': backgroundColorBGR,
         'preserveBitDepth': preserveBitDepth,
         'pngCompression': pngCompression,
+        'profile': readColourProfile(srcBytes),
       };
       // When useCachedSrc is true and sticky routing guarantees the same
       // worker, skip sending the large srcBytes across the isolate boundary.
@@ -1973,38 +1761,26 @@ class StabUtils {
     }
 
     // Fallback to individual isolate if pool not initialized
-    final ReceivePort receivePort = ReceivePort();
-    final params = {
-      'sendPort': receivePort.sendPort,
-      'srcBytes': srcBytes,
-      'rotationDegrees': rotationDegrees,
-      'scaleFactor': scaleFactor,
-      'translateX': translateX,
-      'translateY': translateY,
-      'canvasWidth': canvasWidth,
-      'canvasHeight': canvasHeight,
-      'backgroundColorBGR': backgroundColorBGR,
-      'preserveBitDepth': preserveBitDepth,
-    };
-
-    final isolate = await Isolate.spawn(_stabilizeCVIsolate, params);
-    IsolateManager.instance.register(isolate);
-
-    try {
-      final result = await receivePort.first;
-      return result as Uint8List?;
-    } finally {
-      receivePort.close();
-      IsolateManager.instance.unregister(isolate);
-      isolate.kill(priority: Isolate.immediate);
-    }
+    return await _runInIsolate(_stabilizeCVIsolate, {
+          'srcBytes': srcBytes,
+          'rotationDegrees': rotationDegrees,
+          'scaleFactor': scaleFactor,
+          'translateX': translateX,
+          'translateY': translateY,
+          'canvasWidth': canvasWidth,
+          'canvasHeight': canvasHeight,
+          'backgroundColorBGR': backgroundColorBGR,
+          'preserveBitDepth': preserveBitDepth,
+        })
+        as Uint8List?;
   }
 
   /// Like [generateStabilizedImageBytesCVAsync] but returns raw Mat bytes
   /// instead of encoding to PNG. Passes 2-4 use this to skip the PNG
   /// encode/decode cycle for intermediate face detection.
   ///
-  /// Returns a Map with keys: 'data' (Uint8List), 'width', 'height', 'matType'.
+  /// Returns a Map with keys: 'data' (Uint8List), 'width', 'height', 'matType'
+  /// and 'profile' (the [ColourProfile] of the pixels).
   /// Returns null on failure.
   static Future<Map<String, dynamic>?> generateStabilizedRawCVAsync(
     Uint8List srcBytes,
@@ -2034,6 +1810,7 @@ class StabUtils {
         'srcId': srcId,
         'backgroundColorBGR': backgroundColorBGR,
         'preserveBitDepth': preserveBitDepth,
+        'profile': readColourProfile(srcBytes),
       };
       if (!useCachedSrc) {
         params['srcBytes'] = srcBytes;
@@ -2066,13 +1843,15 @@ class StabUtils {
   }
 
   /// Encodes raw Mat bytes to PNG. Used to persist the best pass result
-  /// after skipping PNG encoding in intermediate passes.
+  /// after skipping PNG encoding in intermediate passes. [profile] says what the
+  /// pixels mean.
   static Future<Uint8List?> encodeRawToPngAsync(
     Uint8List data,
     int width,
     int height,
     int matType, {
     int pngCompression = 3,
+    ColourProfile profile = ColourProfile.srgb,
   }) async {
     opPngEncodes++;
     if (IsolatePool.instance.isInitialized) {
@@ -2082,6 +1861,7 @@ class StabUtils {
         'height': height,
         'matType': matType,
         'pngCompression': pngCompression,
+        'profile': profile,
       });
     }
     return null;

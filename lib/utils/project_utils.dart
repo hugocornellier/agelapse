@@ -107,6 +107,7 @@ class ProjectUtils {
     // Orphaned files are less problematic than orphaned DB records.
     final String projectDirPath = await DirUtils.getProjectDirPath(projectId);
     try {
+      await ThumbnailService.instance.waitForWrites();
       await DirUtils.deleteDirectoryContents(Directory(projectDirPath));
       final projectDir = Directory(projectDirPath);
       if (await projectDir.exists()) {
@@ -454,6 +455,8 @@ class ProjectUtils {
     // action. Thumbnail/stabilized leftovers are recoverable garbage and
     // do NOT taint the outcome (they get cleaned up during video export).
     bool sensitiveFilesAllGone = true;
+
+    await ThumbnailService.instance.waitForWrites();
 
     try {
       final String thumbnailDir = await DirUtils.getThumbnailDirPath(projectId);
