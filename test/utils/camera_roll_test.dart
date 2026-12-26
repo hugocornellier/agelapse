@@ -83,6 +83,8 @@ void main() {
       expect(await save(tester), CameraRollResult.saved);
       expect(phone.asked, [storage]);
       expect(phone.albums, ['AgeLapse Exports']);
+      expect(phone.copies.single['fileName'], '1.jpg');
+      expect(phone.copies.single['skipIfExists'], isFalse);
     }, variant: android);
 
     testWidgets('Android 9, refused: nothing is copied', (tester) async {
