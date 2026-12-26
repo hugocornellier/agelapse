@@ -19,6 +19,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
+import '../utils/bundled_ffmpeg.dart';
 import '../utils/platform_utils.dart';
 import '../utils/settings_utils.dart';
 import '../utils/utils.dart';
@@ -327,8 +328,9 @@ class FfmpegIssue {
 /// What the ffmpeg executable of a desktop encode can do, read from the
 /// executable itself.
 ///
-/// macOS, Windows and the Flatpak have one known ffmpeg. The other Linux
-/// packages use the system's, which can be any version.
+/// The ffmpeg the app comes with is known. On Linux the app uses the system's
+/// when its own is missing (ARM) or does not start, and that one can be any
+/// version.
 class FfmpegCapabilities {
   const FfmpegCapabilities({
     this.version,
@@ -1214,8 +1216,9 @@ class VideoUtils {
   /// [systemFfmpeg] is whether the graph is for the FFmpeg installed on the
   /// system, as on Linux. That one has every filter, but may be too old for
   /// `out_primaries`. The bundled builds are recent, but only have the filters
-  /// listed in `.github/workflows/build-ffmpeg-*.yml`. The Flatpak's own build
-  /// can run both graphs and gets the same one as the rest of Linux.
+  /// listed in `.github/workflows/build-ffmpeg-*.yml`. Those for Linux
+  /// (`tool/ffmpeg_linux`) and the Flatpak can run both graphs and get the same
+  /// one as the system's.
   ///
   /// Pure function; all async work (loading settings, generating PNGs) must
   /// be done by the caller before invoking this.
@@ -2041,7 +2044,7 @@ class VideoUtils {
             );
             ffmpegExe = path.join(resourcesDir, 'ffmpeg');
           } else {
-            ffmpegExe = await _resolveFfmpegPath();
+            ffmpegExe = await resolveFfmpegPath();
             final exeFile = File(ffmpegExe);
             if (!ffmpegExe.contains(path.separator) ||
                 !await exeFile.exists()) {
@@ -3245,7 +3248,9 @@ class VideoUtils {
     return '';
   }
 
-  static Future<String> _resolveFfmpegPath() async {
+  /// The ffmpeg that makes the videos on Windows and Linux.
+  @visibleForTesting
+  static Future<String> resolveFfmpegPath() async {
     LogService.instance.log("[VIDEO] Resolving ffmpeg path...");
     if (Platform.isWindows) {
       try {
@@ -3269,6 +3274,12 @@ class VideoUtils {
     } else {
       // Linux/macOS path resolution
       if (Platform.isLinux) {
+        final bundled = bundledLinuxFfmpeg();
+        if (bundled != null) {
+          LogService.instance.log("[VIDEO] Using bundled ffmpeg: $bundled");
+          return bundled;
+        }
+
         // The Flatpak has its own (flatpak/ffmpeg.yaml). The runtime's
         // ffmpeg, also on PATH there, cannot draw date stamps.
         const flatpakBundled = '/app/bin/ffmpeg';
@@ -3280,7 +3291,7 @@ class VideoUtils {
         }
       }
 
-      // Standard PATH lookup for .deb installations and macOS
+      // Standard PATH lookup for macOS and Linux without the bundled ffmpeg
       final onPath = await _findFfmpegOnPath();
       if (onPath.isNotEmpty) return onPath;
 
@@ -3748,7 +3759,7 @@ class VideoUtils {
     final monitor = EncodeMonitor(
       inputFrames: inputFrames,
       inputFps: fps,
-      systemFfmpeg: Platform.isLinux && !isFlatpak,
+      systemFfmpeg: usesSystemFfmpeg(),
       ffmpegVersion: ffmpegVersion,
     );
     try {

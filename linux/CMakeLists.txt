@@ -66,6 +66,22 @@ foreach(bundled_library ${PLUGIN_BUNDLED_LIBRARIES})
   install(FILES "${bundled_library}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
 endforeach()
 
+# The app's own FFmpeg (lib/utils/bundled_ffmpeg.dart), made by
+# .github/workflows/build-ffmpeg-linux.yml. It is for x86-64: on other
+# processors the app uses the system's. It goes in data/ because the updater only
+# updates a folder that holds nothing but agelapse, data and lib
+# (kLinuxBundleEntries in install_kind.dart).
+if(FLUTTER_TARGET_PLATFORM STREQUAL "linux-x64")
+  set(_FFMPEG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../assets/ffmpeg/linux")
+  if(NOT EXISTS "${_FFMPEG_DIR}/ffmpeg")
+    message(FATAL_ERROR "assets/ffmpeg/linux/ffmpeg is missing. It is part of the "
+      "repository; to build it yourself run "
+      "tool/ffmpeg_linux/build.sh assets/ffmpeg/linux/ffmpeg")
+  endif()
+  install(PROGRAMS "${_FFMPEG_DIR}/ffmpeg" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}/ffmpeg" COMPONENT Runtime)
+  install(FILES "${_FFMPEG_DIR}/LICENSE" "${_FFMPEG_DIR}/THIRD-PARTY-LICENSES.txt" "${_FFMPEG_DIR}/SOURCES.md" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}/ffmpeg" COMPONENT Runtime)
+endif()
+
 set(NATIVE_ASSETS_DIR "${PROJECT_BUILD_DIR}/native_assets/linux/")
 install(DIRECTORY "${NATIVE_ASSETS_DIR}" DESTINATION "${INSTALL_BUNDLE_LIB_DIR}" COMPONENT Runtime)
 

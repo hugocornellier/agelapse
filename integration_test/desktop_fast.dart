@@ -18,6 +18,7 @@ import 'window_test.dart' as window_tests;
 import 'database_test.dart' as database_tests;
 import 'error_handling_test.dart' as error_handling_tests;
 import 'image_format_test.dart' as image_format_tests;
+import 'linux_bundled_ffmpeg_test.dart' as linux_bundled_ffmpeg_tests;
 import 'stabilization_test.dart' as stabilization_tests;
 import 'cat_stabilization_test.dart' as cat_stabilization_tests;
 import 'dog_stabilization_test.dart' as dog_stabilization_tests;
@@ -56,6 +57,7 @@ void main() {
   manual_face_pick_tests.main();
   manual_edit_reprojection_tests.main();
   gallery_tests.main();
+  linux_bundled_ffmpeg_tests.main();
   // image_format_test runs last: libheif DLL teardown can crash the process
   // on Windows, so all other tests must complete first.
   image_format_tests.main();

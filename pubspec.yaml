@@ -150,8 +150,9 @@ flutter:
     - assets/face_detection_tflite/models/
     - assets/ghost-custom.svg
     - assets/ghost-solid.svg
-    # ffmpeg.exe is only needed on Windows (Android uses FFmpegKit, macOS/Linux
-    # use system ffmpeg). The platforms: key ensures it's only bundled for Windows.
+    # ffmpeg.exe is only needed on Windows (Android uses FFmpegKit, Linux gets
+    # assets/ffmpeg/linux/ffmpeg through linux/CMakeLists.txt, macOS gets its own
+    # through Xcode). The platforms: key ensures it's only bundled for Windows.
     - path: assets/ffmpeg/windows/ffmpeg.exe
       platforms:
         - windows

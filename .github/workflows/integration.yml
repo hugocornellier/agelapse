@@ -430,9 +430,16 @@ jobs:
       - name: Run integration tests
         run: xvfb-run flutter test "integration_test/desktop_${{ matrix.group }}.dart" -d linux --reporter expanded
 
-      # The .deb and the tarball run the system's FFmpeg. The tests above use
-      # the runner's; this is the oldest one that is supported, from the image
-      # of Ubuntu 22.04.
+      - name: Check the bundled FFmpeg
+        if: matrix.group == 'fast'
+        run: |
+          tool/ffmpeg_linux/check.sh assets/ffmpeg/linux/ffmpeg
+          cd assets/ffmpeg/linux
+          sed -n 's/^SHA-256: //p' SOURCES.md | sha256sum -c
+
+      # On ARM, and when its own FFmpeg does not start, the app runs the
+      # system's. This is the oldest one that is supported, from the image of
+      # Ubuntu 22.04.
       - name: Run the frame timing test with FFmpeg 4.4
         if: matrix.group == 'video'
         run: |
@@ -447,12 +454,15 @@ jobs:
           mkdir "$RUNNER_TEMP/ffmpeg-4.4"
           cat > "$RUNNER_TEMP/ffmpeg-4.4/ffmpeg" <<'EOF'
           #!/bin/sh
+          echo "$*" >> /tmp/ffmpeg-4.4.log
           exec docker exec -i -e HOME=/tmp -u "$(id -u):$(id -g)" -w "$PWD" ffmpeg-4.4 ffmpeg "$@"
           EOF
           chmod +x "$RUNNER_TEMP/ffmpeg-4.4/ffmpeg"
           export PATH="$RUNNER_TEMP/ffmpeg-4.4:$PATH"
           ffmpeg -version | grep '^ffmpeg version 4\.4'
+          : > assets/ffmpeg/linux/ffmpeg
           xvfb-run flutter test integration_test/video_frame_timing_test.dart -d linux --reporter expanded
+          grep -q libx264 /tmp/ffmpeg-4.4.log
 
       # A bare xvfb screen cannot maximize windows; that takes a window manager.
       - name: Run window test with a window manager

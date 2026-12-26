@@ -390,13 +390,9 @@ void main() {
                 'Bundled ffmpeg.exe should be >1MB (got ${bytes.lengthInBytes})',
           );
         } else if (Platform.isLinux) {
-          // Linux uses system ffmpeg; verify it's on PATH
-          final result = await Process.run('which', ['ffmpeg']);
-          expect(
-            result.exitCode,
-            equals(0),
-            reason: 'ffmpeg should be available on PATH',
-          );
+          final ffmpeg = await VideoUtils.resolveFfmpegPath();
+          final result = await Process.run(ffmpeg, ['-version']);
+          expect(result.exitCode, 0, reason: '$ffmpeg should start');
         } else {
           // iOS/Android use FFmpegKit; no binary to check directly.
           // The compilation tests themselves verify FFmpegKit works.

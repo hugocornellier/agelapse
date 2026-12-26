@@ -7,8 +7,8 @@ import 'package:agelapse/utils/video_utils.dart';
 
 /// Unit tests for how the desktop encode adapts to the ffmpeg it runs.
 ///
-/// On Linux outside the Flatpak that is the system's ffmpeg, which can be any
-/// version from 4.4 (Ubuntu 22.04) up.
+/// On Linux without a usable ffmpeg of the app's own that is the system's,
+/// which can be any version from 4.4 (Ubuntu 22.04) up.
 void main() {
   /// What the app learns from an ffmpeg with [lavfi] as its libavfilter.
   FfmpegCapabilities ffmpeg(String version, String lavfi, {String? longHelp}) =>

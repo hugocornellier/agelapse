@@ -76,7 +76,7 @@ void main() {
       });
 
       test('only uses filters that the bundled FFmpegs have', () {
-        final used = {
+        Set<String> used({required bool linux}) => {
           for (final background in [solid, blur])
             for (final step in chain(
               frames: p3,
@@ -85,20 +85,26 @@ void main() {
               dateStamp: stamp('base'),
               mark: watermark,
               markInput: 2,
+              systemFfmpeg: linux,
             ).split(RegExp(r'[;,](?=[\[a-z])')))
               RegExp(r'^(?:\[[^\]]*\])*([a-z]+)').firstMatch(step)!.group(1)!,
         };
-        expect(used, containsAll(['scale', 'format', 'overlay', 'gblur']));
-        for (final platform in ['android', 'ios', 'macos', 'windows']) {
-          final build = File(
-            '.github/workflows/build-ffmpeg-$platform.yml',
-          ).readAsStringSync();
+        expect(
+          used(linux: false),
+          containsAll(['scale', 'format', 'overlay', 'gblur']),
+        );
+        expect(used(linux: true), contains('setparams'));
+        for (final (recipe, linux) in [
+          for (final platform in ['android', 'ios', 'macos', 'windows'])
+            ('.github/workflows/build-ffmpeg-$platform.yml', false),
+          ('tool/ffmpeg_linux/build.sh', true),
+        ]) {
           expect(
-            RegExp(
-              r'--enable-filter=([a-z]+)',
-            ).allMatches(build).map((m) => m.group(1)),
-            containsAll(used),
-            reason: platform,
+            RegExp(r'--enable-filter=([a-z,]+)')
+                .allMatches(File(recipe).readAsStringSync())
+                .expand((m) => m.group(1)!.split(',')),
+            containsAll(used(linux: linux)),
+            reason: recipe,
           );
         }
       });

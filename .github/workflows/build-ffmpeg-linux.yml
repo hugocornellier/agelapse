@@ -1,0 +1,37 @@
+name: Build FFmpeg (Linux)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build static ffmpeg
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build tools
+        timeout-minutes: 30
+        uses: ./.github/actions/install-linux-deps
+        with:
+          packages: build-essential cmake ninja-build nasm pkg-config ffmpeg
+
+      - name: Build ffmpeg
+        run: tool/ffmpeg_linux/build.sh assets/ffmpeg/linux/ffmpeg
+
+      - name: Check ffmpeg
+        run: |
+          tool/ffmpeg_linux/check.sh assets/ffmpeg/linux/ffmpeg
+          sha256sum assets/ffmpeg/linux/ffmpeg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-linux
+          path: |
+            assets/ffmpeg/linux/ffmpeg
+            assets/ffmpeg/linux/THIRD-PARTY-LICENSES.txt
+          if-no-files-found: error

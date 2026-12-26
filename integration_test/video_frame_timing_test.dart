@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:agelapse/models/video_codec.dart';
 import 'package:agelapse/services/database_helper.dart';
 import 'package:agelapse/services/database_import_ffi.dart';
+import 'package:agelapse/utils/bundled_ffmpeg.dart';
 import 'package:agelapse/utils/dir_utils.dart';
 import 'package:agelapse/utils/test_mode.dart' as test_config;
 import 'package:agelapse/utils/video_utils.dart';
@@ -243,12 +244,12 @@ void main() {
     // samples at 3 photos/s: 80 samples of 1024 at a timescale of 12288, but an
     // mdhd duration of 82944. Ubuntu 26.04's system FFmpeg does this. The
     // samples are exact, and the declared length is exact with FFmpeg 6.1.1 on
-    // Ubuntu 24.04 and with the FFmpeg 9.1 we bundle everywhere else, so only
-    // Linux gets one frame of slack.
+    // Ubuntu 24.04 and with the FFmpeg 9.1 we bundle, so only a system's gets
+    // one frame of slack.
     final int samplesLength = timing.sampleCount * delta;
     expect(
       timing.duration,
-      Platform.isLinux
+      usesSystemFfmpeg()
           ? anyOf(samplesLength, samplesLength + delta)
           : samplesLength,
       reason:
