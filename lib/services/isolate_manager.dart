@@ -1,9 +1,18 @@
 import 'dart:isolate';
 
-/// Manages active isolates and provides instant kill capability.
+/// Ends [isolate] as soon as it has finished what it is doing.
+///
+/// Not with [Isolate.immediate]: that can stop it while it creates an object
+/// with a native finalizer, such as a cv.Mat, and then Dart can crash the whole
+/// app when it cleans up after the isolate.
+void endIsolate(Isolate isolate) =>
+    isolate.kill(priority: Isolate.beforeNextEvent);
+
+/// Manages active isolates, so that nobody has to wait for them any longer.
 ///
 /// This singleton tracks all spawned isolates for stabilization operations,
-/// allowing them to be terminated instantly when cancellation is requested.
+/// allowing whoever waits for them to go on at once when cancellation is
+/// requested.
 ///
 /// Usage:
 /// ```dart
@@ -15,7 +24,7 @@ import 'dart:isolate';
 ///   return result;
 /// } finally {
 ///   IsolateManager.instance.unregister(isolate);
-///   isolate.kill(priority: Isolate.immediate);
+///   endIsolate(isolate);
 /// }
 /// ```
 class IsolateManager {
@@ -49,10 +58,10 @@ class IsolateManager {
     _activeIsolates.remove(isolate);
   }
 
-  /// Kill ALL active isolates instantly.
+  /// Give up ALL active isolates.
   ///
-  /// This terminates all tracked isolates immediately with [Isolate.immediate]
-  /// priority, which is the fastest way to stop them.
+  /// Whoever waits for one goes on at once. The isolate itself finishes what it
+  /// is doing, for nobody, and ends, see [endIsolate].
   ///
   /// After calling this, [activeCount] will be 0.
   void killAll() {
@@ -71,7 +80,7 @@ class IsolateManager {
         // Ignore errors when closing receive ports
       }
       try {
-        entry.key.kill(priority: Isolate.immediate);
+        endIsolate(entry.key);
       } catch (_) {
         // Ignore errors when killing isolates
       }

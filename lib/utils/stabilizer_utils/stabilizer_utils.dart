@@ -1255,7 +1255,7 @@ class StabUtils {
     } finally {
       port.close();
       IsolateManager.instance.unregister(isolate);
-      isolate.kill(priority: Isolate.immediate);
+      endIsolate(isolate);
     }
   }
 

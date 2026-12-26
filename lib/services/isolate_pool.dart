@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:opencv_dart/opencv_dart.dart' as cv;
 
+import 'isolate_manager.dart';
 import 'log_service.dart';
 import '../utils/colour_profile.dart';
 import '../utils/face_box_transform.dart';
@@ -31,7 +32,7 @@ class _Worker {
 
   Future<void> dispose() async {
     receivePort.close();
-    isolate.kill(priority: Isolate.immediate);
+    endIsolate(isolate);
   }
 }
 
@@ -102,9 +103,9 @@ class IsolatePool {
       final worker = await _spawnWorker();
       // killAll() was called while we were spawning; discard everything.
       if (gen != _generation) {
-        worker.isolate.kill(priority: Isolate.immediate);
+        endIsolate(worker.isolate);
         for (final w in workers) {
-          w.isolate.kill(priority: Isolate.immediate);
+          endIsolate(w.isolate);
         }
         return;
       }
@@ -1088,7 +1089,8 @@ class IsolatePool {
     await Future.wait(futures);
   }
 
-  /// Kill all workers instantly (for cancellation).
+  /// Give up all workers (for cancellation). Whoever waits for one goes on at
+  /// once; the worker finishes what it is doing, for nobody, and ends.
   void killAll() {
     LogService.instance.log('IsolatePool: Killing all workers');
     _generation++;
@@ -1102,7 +1104,7 @@ class IsolatePool {
     }
 
     for (final worker in _workers) {
-      worker.isolate.kill(priority: Isolate.immediate);
+      endIsolate(worker.isolate);
     }
     _workers.clear();
     _initialized = false;

@@ -4,6 +4,8 @@ import 'dart:isolate';
 
 import 'package:archive/archive_io.dart';
 
+import '../services/isolate_manager.dart';
+
 /// Metadata describing a single entry inside a Zip archive.
 typedef ZipEntryInfo = ({String name, int size, bool isDir});
 
@@ -86,7 +88,7 @@ class IsolateZipReader {
       } catch (_) {
         // Best-effort: the worker may already be gone.
       }
-      _isolate?.kill(priority: Isolate.immediate);
+      endIsolate(_isolate!);
       _isolate = null;
     }
     _failPending(ZipReaderException('reader closed'));
