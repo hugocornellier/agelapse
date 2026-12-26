@@ -24,6 +24,9 @@ import UserNotifications
     VideoDiagnosticsPlugin.register(
       with: engineBridge.pluginRegistry.registrar(forPlugin: "VideoDiagnosticsPlugin")!
     )
+    VideoFrameCheckPlugin.register(
+      with: engineBridge.pluginRegistry.registrar(forPlugin: "VideoFrameCheckPlugin")!
+    )
     BackupExclusionPlugin.register(
       with: engineBridge.pluginRegistry.registrar(forPlugin: "BackupExclusionPlugin")!
     )

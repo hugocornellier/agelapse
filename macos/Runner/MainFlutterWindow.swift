@@ -33,6 +33,10 @@ class MainFlutterWindow: NSWindow {
     let editMenuRegistrar = flutterViewController.registrar(forPlugin: "EditMenuPlugin")
     EditMenuPlugin.register(with: editMenuRegistrar)
 
+    VideoFrameCheckPlugin.register(
+      with: flutterViewController.registrar(forPlugin: "VideoFrameCheckPlugin")
+    )
+
     super.awakeFromNib()
 
     // Re-center on every window signal that can follow an AppKit titlebar

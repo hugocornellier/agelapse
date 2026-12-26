@@ -141,6 +141,22 @@ jobs:
         if: matrix.group == 'video'
         uses: ./.github/actions/video-decoder
 
+      # As in the unit test job: the first run builds OpenCV from a download.
+      - name: Prewarm unit test build
+        if: matrix.group == 'video'
+        run: |
+          for attempt in 1 2 3; do
+            flutter test test/utils/test_mode_test.dart && exit 0
+            echo "unit test build attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+
+      # These skip tests on Linux, where the unit tests run.
+      - name: Run the unit tests that need macOS
+        if: matrix.group == 'video'
+        run: flutter test test/widgets/create_page_replacement_test.dart test/services/stabilization_check_test.dart test/services/video_frames_test.dart --concurrency=1 --reporter expanded
+
       # Aggregator files run all tests in a single build+launch, avoiding
       # the per-file rebuild overhead and the "debug connection" bug.
       - name: Run integration tests

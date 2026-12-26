@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui';
 
 /// Exception thrown when an operation is cancelled via [CancellationToken].
@@ -62,6 +63,15 @@ class CancellationToken {
   /// Remove a previously registered callback.
   void removeListener(VoidCallback callback) {
     _listeners.remove(callback);
+  }
+
+  /// Completes when cancellation is requested.
+  Future<void> get whenCancelled {
+    final cancelled = Completer<void>();
+    addListener(() {
+      if (!cancelled.isCompleted) cancelled.complete();
+    });
+    return cancelled.future;
   }
 
   /// Throws [CancelledException] if cancellation has been requested.

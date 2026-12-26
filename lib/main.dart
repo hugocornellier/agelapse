@@ -128,6 +128,7 @@ Future<void> _main() async {
     await RawPhotoExtensionRepair.repairAllProjects();
     await CrashLoopGuard.instance.start();
     await VideoCompileCoordinator.instance.runStartupMaintenance();
+    VideoCompileCoordinator.instance.followAppLifecycle();
   }
 
   runApp(AgeLapse(homePage: await _getHomePage()));
