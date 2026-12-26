@@ -581,6 +581,29 @@ void main() {
     });
   });
 
+  group('solidColorSource', () {
+    test('has one picture per photo, also below the 10 fps floor', () {
+      for (final fps in [1, 2, 3, 7, 9, 10, 14, 60, 120]) {
+        expect(
+          VideoUtils.solidColorSource('#1A2B3C', 1920, 1080, fps),
+          'color=c=0x1A2B3C:s=1920x1080:r=$fps',
+        );
+      }
+    });
+
+    test('is the only colour source of both encoding paths', () {
+      final code = File('lib/utils/video_utils.dart').readAsStringSync();
+      expect('color=c='.allMatches(code), hasLength(1));
+      expect(
+        RegExp(
+          r'solidColorSource\(\s*videoBg\.solidColorHex!,\s*videoWidth,\s*'
+          r'videoHeight,\s*(\w+),?\s*\)',
+        ).allMatches(code).map((m) => m.group(1)),
+        ['framerate', 'fps'],
+      );
+    });
+  });
+
   group('outputFps', () {
     test('keeps the setting from 10 photos/s up', () {
       for (final fps in [10, 11, 14, 24, 25, 30, 60, 120]) {
