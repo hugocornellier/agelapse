@@ -136,6 +136,9 @@ jobs:
             sleep $((attempt * 30))
           done
 
+      - name: Set up the video decoder
+        uses: ./.github/actions/video-decoder
+
       - name: Run integration test
         run: flutter test "integration_test/${{ inputs.test_file }}" -d macos --reporter expanded
 
@@ -206,10 +209,15 @@ jobs:
             sleep $((attempt * 30))
           done
 
+      - name: Set up the video decoder
+        uses: ./.github/actions/video-decoder
+        with:
+          phone-address: localhost
+
       - name: Run integration test
         run: |
           set -o pipefail
-          flutter test "integration_test/${{ inputs.test_file }}" -d "$SIMULATOR_UDID" --reporter expanded 2>&1 | tee test-results.log
+          flutter test "integration_test/${{ inputs.test_file }}" -d "$SIMULATOR_UDID" --dart-define=VIDEO_DECODER="$VIDEO_DECODER" --reporter expanded 2>&1 | tee test-results.log
 
       - name: Upload test logs
         if: failure()
@@ -284,6 +292,11 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+
+      - name: Set up the video decoder
+        uses: ./.github/actions/video-decoder
+        with:
+          phone-address: 10.0.2.2
 
       # The emulator and the script of integration.yml. The script retries a
       # launch that hangs before any test starts, and keeps the device log.
@@ -383,6 +396,9 @@ jobs:
             [ "$attempt" -eq 3 ] && exit 1
             sleep $((attempt * 30))
           done
+
+      - name: Set up the video decoder
+        uses: ./.github/actions/video-decoder
 
       - name: Run integration test
         shell: bash

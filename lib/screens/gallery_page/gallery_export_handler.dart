@@ -9,6 +9,7 @@ import '../../services/database_helper.dart';
 import '../../services/log_service.dart';
 import '../../services/user_data_jobs.dart';
 import '../../styles/styles.dart';
+import '../../utils/atomic_file.dart';
 import '../../utils/capture_timezone.dart';
 import '../../utils/date_stamp_utils.dart';
 import '../../utils/dir_utils.dart';
@@ -661,13 +662,13 @@ class GalleryExportHandler {
     }
   }
 
-  /// Lists all files in a directory.
+  /// Lists all files in a directory, except unfinished frames.
   static Future<List<String>> listFilesInDirectory(String dirPath) async {
     Directory directory = Directory(dirPath);
     List<String> filePaths = [];
     if (await directory.exists()) {
       await for (final file in directory.list()) {
-        if (file is File) {
+        if (file is File && !isUnfinishedFrame(file.path)) {
           filePaths.add(file.path);
         }
       }

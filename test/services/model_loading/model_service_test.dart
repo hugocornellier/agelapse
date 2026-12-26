@@ -301,7 +301,14 @@ void main() {
       ]) {
         expect(ModelService.isDiskFull(text), isTrue, reason: text);
       }
-      expect(ModelService.isDiskFull('Permission denied, errno = 13'), isFalse);
+      for (final text in [
+        'Permission denied, errno = 13',
+        'Access to the cloud file is denied.\n, errno = 395',
+        'OS Error: unknown, errno = 1120',
+        'OS Error: unknown, errno = 280',
+      ]) {
+        expect(ModelService.isDiskFull(text), isFalse, reason: text);
+      }
     });
   });
 

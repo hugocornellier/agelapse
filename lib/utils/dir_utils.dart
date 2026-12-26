@@ -255,18 +255,42 @@ class DirUtils {
     }
   }
 
+  /// Empties [directory], also while something else makes, renames or deletes
+  /// files in it. A file that is gone already is no error. Whoever writes there
+  /// has to be done or stopped before, this is only for what still slips in.
   static Future<void> deleteDirectoryContents(Directory directory) async {
-    if (await directory.exists()) {
-      await for (var entity in directory.list(recursive: false)) {
-        if (entity is File) {
+    final List<FileSystemEntity> entities;
+    try {
+      entities = await directory.list().toList();
+    } on PathNotFoundException {
+      return;
+    }
+    for (final entity in entities) {
+      if (entity is File) {
+        try {
           await entity.delete();
-        } else if (entity is Directory) {
-          await deleteDirectoryContents(entity);
-          await entity.delete(recursive: true);
+        } on PathNotFoundException {
+          continue;
+        }
+      } else if (entity is Directory) {
+        for (var triesLeft = 9; ; triesLeft--) {
+          try {
+            await entity.delete(recursive: true);
+            break;
+          } on FileSystemException catch (e) {
+            if (!_hasChanged(e) || triesLeft == 0) rethrow;
+            if (!await entity.exists()) break;
+          }
         }
       }
     }
   }
+
+  /// Whether a folder could not be deleted because a file in it was deleted or
+  /// made meanwhile: not found, or not empty on Linux, macOS or Windows.
+  static bool _hasChanged(FileSystemException e) =>
+      e is PathNotFoundException ||
+      const {39, 66, 145}.contains(e.osError?.errorCode);
 
   /// Clears temporary files created during stabilization.
   /// Safe to call on app startup; all temp files are regenerable.

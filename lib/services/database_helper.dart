@@ -16,6 +16,7 @@ import '../utils/settings_utils.dart';
 import '../utils/stabilizer_utils/stabilizer_utils.dart';
 import '../utils/test_mode.dart' as test_config;
 import 'log_service.dart';
+import 'thumbnail_service.dart';
 
 class DB {
   static final DB _instance = DB._internal();
@@ -621,6 +622,9 @@ class DB {
     // Global: move or copy gallery imports into shared projects
     // ('ask', 'move', 'copy').
     'import_move_choice': 'ask',
+    // Whether the frames stabilized before they were marked with their
+    // colour space have been repaired (per project).
+    'frame_colours_repaired': 'false',
     // Desktop updater (global): whether to check, the last newer release
     // found ("none" or JSON), and the version whose banner was dismissed.
     'check_for_updates': 'true',
@@ -2196,6 +2200,7 @@ class DB {
       projectId,
     );
     final Directory stabilizedDir = Directory(stabilizedDirPath);
+    await ThumbnailService.instance.waitForWrites();
     await DirUtils.deleteDirectoryContents(stabilizedDir);
   }
 

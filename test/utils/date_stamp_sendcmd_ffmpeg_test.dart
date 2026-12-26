@@ -128,18 +128,18 @@ void main() {
     final String? background = switch (layout) {
       _Layout.plain => null,
       _Layout.blur => VideoUtils.buildBlurFilter(64),
-      _Layout.color => '[0:v][1:v]overlay=shortest=1,format=yuv420p[base]',
+      _Layout.color => '[0:v][1:v]overlay=shortest=1:format=gbrp[base]',
     };
     final chain = VideoUtils.buildFilterChain(
       colorOverlayFilter: background,
       dateStampOverlay: stamp,
       watermarkFilterPart: null,
       watermarkInputIndex: 0,
-      needsColorOverlay: layout != _Layout.plain,
       pixelFormat: 'yuv420p',
+      framesInput: colorInput ? 1 : 0,
     );
-    final graph = chain.filterComplex ?? '[0:v]null[v]';
-    final map = chain.mapLabel ?? '[v]';
+    final graph = chain.filterComplex;
+    final map = chain.mapLabel;
     final outPath = p.join(dir.path, 'out.${hashing.ext}');
     String? graphFile;
     if (graphOption != FilterGraphOption.inline) {
@@ -191,7 +191,7 @@ void main() {
     final where =
         '$count photos at $fps/s, ${layout.name} layout'
         '${commandsDir == null ? '' : ', commands in ${jsonEncode(commandsDir)}'}';
-    final inputLabel = layout == _Layout.plain ? '0' : 'base';
+    final inputLabel = layout == _Layout.plain ? '0:v' : 'base';
     const fontSize = 14;
     const xExpr = 'W-tw-4';
     const yExpr = 'H-th-4';

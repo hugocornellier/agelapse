@@ -72,6 +72,17 @@ void main() {
       );
     });
 
+    test('skips unfinished frames, which 2.8.0 exported', () {
+      expect(
+        GalleryUtils.isImportableZipEntry(
+          'Stabilized/1700.png.1700000000000000.tmp',
+          big,
+          false,
+        ),
+        isFalse,
+      );
+    });
+
     test('skips folders, junk and hidden entries', () {
       expect(GalleryUtils.isImportableZipEntry('trip/', 0, true), isFalse);
       expect(GalleryUtils.isImportableZipEntry('trip.jpg', big, true), isFalse);

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:agelapse/screens/gallery_page/gallery_export_handler.dart';
 import 'package:agelapse/utils/dir_utils.dart';
 
@@ -47,6 +48,14 @@ void main() {
       expect(result.any((p) => p.endsWith('file1.txt')), isTrue);
       expect(result.any((p) => p.endsWith('file2.txt')), isTrue);
       expect(result.any((p) => p.endsWith('file3.png')), isTrue);
+    });
+
+    test('leaves out files that are not finished', () async {
+      await File('${tempDir.path}/1.png').writeAsString('content');
+      await File('${tempDir.path}/1.png.17.tmp').writeAsString('cont');
+      expect(await GalleryExportHandler.listFilesInDirectory(tempDir.path), [
+        p.join(tempDir.path, '1.png'),
+      ]);
     });
 
     test('filters out directories (only returns files)', () async {
