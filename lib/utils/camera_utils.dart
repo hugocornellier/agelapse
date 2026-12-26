@@ -18,6 +18,7 @@ import 'format_decode_utils.dart';
 import 'image_processing_isolate.dart';
 import 'linked_source_utils.dart';
 import 'photo_fingerprint.dart';
+import 'platform_utils.dart';
 import 'settings_utils.dart';
 import 'windows_file_time.dart';
 
@@ -370,8 +371,11 @@ class CameraUtils {
             ),
           );
 
-          // A shared project's photos are already in the gallery.
-          if (!sharedProject && await SettingsUtil.loadSaveToCameraRoll()) {
+          // A shared project's photos are already in the gallery. Computers
+          // have none, but up to 2.4.0 they could turn the setting on.
+          if (isMobile &&
+              !sharedProject &&
+              await SettingsUtil.loadSaveToCameraRoll()) {
             CameraUtils.saveImageToGallery(rawPhotoPath);
           }
 

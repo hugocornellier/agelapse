@@ -4,6 +4,7 @@ import 'package:agelapse/services/database_helper.dart';
 import 'package:agelapse/services/shared_photo_storage.dart';
 import 'package:agelapse/utils/camera_utils.dart';
 import 'package:agelapse/utils/dir_utils.dart';
+import 'package:agelapse/utils/platform_utils.dart';
 import 'package:agelapse/utils/test_mode.dart' as test_config;
 import 'package:camera/camera.dart' show XFile;
 import 'package:flutter/services.dart';
@@ -21,11 +22,13 @@ void main() {
 
   const gallery = MethodChannel('com.fluttercandies/saver_gallery');
   const thumbnail = MethodChannel('fast_thumbnail');
+  const paths = MethodChannel('plugins.flutter.io/path_provider');
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   late Database db;
   late Directory shots;
+  late String testDocs;
   late List<String> copied;
 
   setUpAll(() async {
@@ -35,6 +38,7 @@ void main() {
     final docs = await DirUtils.getAppDocumentsDirPath();
     // Never anywhere near the user's real data.
     expect(p.isWithin(Directory.systemTemp.path, docs), isTrue);
+    testDocs = docs;
     await createDatabase2_8_0(p.join(docs, 'Settings_test.db'), {
       'save_to_camera_roll': 'true',
     });
@@ -54,6 +58,10 @@ void main() {
 
   setUp(() async {
     copied = [];
+    // As on a phone, in the same test folder.
+    messenger.setMockMethodCallHandler(paths, (call) async => testDocs);
+    debugIsMobileOverride = true;
+    expect(await DirUtils.getAppDocumentsDirPath(), testDocs);
     messenger.setMockMethodCallHandler(gallery, (call) async {
       if (call.method == 'saveFileToGallery') {
         copied.add((call.arguments as Map)['filePath'] as String);
@@ -68,6 +76,8 @@ void main() {
   });
 
   tearDown(() {
+    debugIsMobileOverride = null;
+    messenger.setMockMethodCallHandler(paths, null);
     messenger.setMockMethodCallHandler(gallery, null);
     messenger.setMockMethodCallHandler(thumbnail, null);
   });
@@ -109,6 +119,13 @@ void main() {
     final raw = await DirUtils.getRawPhotoDirPath(projectId);
     expect(copied, hasLength(1));
     expect(p.dirname(copied.single), raw);
+  });
+
+  test('on, on a computer: there is no gallery to copy to', () async {
+    debugIsMobileOverride = null;
+    await stored('true');
+    await capture();
+    expect(copied, isEmpty);
   });
 
   test('off: nothing is copied', () async {
