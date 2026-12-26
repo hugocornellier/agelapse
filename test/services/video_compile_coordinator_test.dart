@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show AppExitResponse, AppLifecycleState;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:agelapse/services/crash_loop_guard.dart';
+import 'package:agelapse/services/updater/update_controller.dart';
 import 'package:agelapse/services/video_compile_coordinator.dart';
 import 'package:agelapse/utils/video_utils.dart';
 
@@ -108,6 +110,111 @@ void main() {
     expect(coordinator.activeProjectId, isNull);
   });
 
+  group('once the video is in place', () {
+    Future<(CompileOutcome, List<int>)> publishOne() async {
+      final frames = <int>[];
+      final compile = coordinator.compile(
+        1,
+        reason: 'job',
+        onProgress: frames.add,
+      );
+      await _until(() => runner.started.contains(1));
+      runner.progress[1]!(5);
+      runner.jobs[1]!.announcePublished();
+      return (await compile, frames);
+    }
+
+    test('the compile is over while its video is checked', () async {
+      final (outcome, frames) = await publishOne();
+      expect(outcome, CompileOutcome.published);
+      expect(coordinator.isBusy, isFalse);
+      expect(coordinator.isChecking, isTrue);
+      expect(UpdateController.appBusy(), isFalse);
+
+      runner.progress[1]!(6);
+      expect(frames, [5], reason: 'nobody waits for it any more');
+
+      runner.finish(1, CompileOutcome.published);
+      await coordinator.settled;
+      expect(coordinator.isChecking, isFalse);
+    });
+
+    test('a check that throws changes nothing', () async {
+      await publishOne();
+      runner.fail(1);
+      await coordinator.settled;
+      expect(coordinator.isChecking, isFalse);
+    });
+
+    test('a new compile stops the check, then runs', () async {
+      runner.stopDelay = const Duration(milliseconds: 50);
+      await publishOne();
+      final next = coordinator.compile(2, reason: 'next');
+      expect(runner.jobs[1]!.isCancelled, isTrue);
+      expect(coordinator.isBusy, isTrue);
+      await _until(() => runner.started.contains(2));
+      expect(runner.events, ['start 1', 'stop 1', 'start 2']);
+      runner.finish(2, CompileOutcome.published);
+      expect(await next, CompileOutcome.published);
+    });
+
+    test('cancelAll waits for the check to stop', () async {
+      runner.stopDelay = const Duration(milliseconds: 50);
+      await publishOne();
+      await coordinator.cancelAll('photos are moved');
+      expect(runner.events.last, 'stop 1');
+      expect(coordinator.isChecking, isFalse);
+    });
+
+    test('stopCheck stops only a check', () async {
+      final compile = coordinator.compile(1, reason: 'job');
+      await _until(() => runner.started.contains(1));
+      coordinator.stopCheck('test');
+      expect(runner.jobs[1]!.isCancelled, isFalse);
+
+      runner.jobs[1]!.announcePublished();
+      await compile;
+      runner.stopDelay = const Duration(milliseconds: 50);
+      final waiting = coordinator.compile(2, reason: 'asked by the user');
+      coordinator.stopCheck('test');
+      await _until(() => runner.started.contains(2));
+      runner.finish(2, CompileOutcome.published);
+      expect(await waiting, CompileOutcome.published);
+    });
+
+    test('quitting stops the check but not a compile', () async {
+      final compile = coordinator.compile(1, reason: 'job');
+      await _until(() => runner.started.contains(1));
+      await coordinator.stopCheckForExit();
+      expect(runner.jobs[1]!.isCancelled, isFalse);
+
+      runner.jobs[1]!.announcePublished();
+      await compile;
+      await coordinator.stopCheckForExit();
+      expect(runner.events.last, 'stop 1');
+    });
+
+    test('an update stops the check before the app quits', () async {
+      await publishOne();
+      final events = <String>[];
+      await UpdateController.quitApp((code) {
+        events.addAll([...runner.events, 'exit $code']);
+      });
+      expect(events, ['start 1', 'stop 1', 'exit 0']);
+    });
+
+    test('a check that does not stop does not keep the app open', () async {
+      runner.stopDelay = const Duration(seconds: 30);
+      await publishOne();
+      final watch = Stopwatch()..start();
+      await coordinator.stopCheckForExit();
+      expect(watch.elapsed, lessThan(const Duration(seconds: 10)));
+      expect(coordinator.isChecking, isTrue);
+      runner.finish(1, CompileOutcome.published);
+      await coordinator.settled;
+    });
+  });
+
   group('crash guard', () {
     final original = CrashLoopGuard.instance;
     late _MemoryStore store;
@@ -135,6 +242,70 @@ void main() {
       runner.finish(7, CompileOutcome.failed);
       expect(await job, CompileOutcome.failed);
       expect(store.unfinishedCompiles(7), 0);
+    });
+
+    test('a check is noted until it ends or the app quits', () async {
+      final compile = coordinator.compile(7, reason: 'job');
+      await _until(() => runner.started.contains(7));
+      runner.jobs[7]!.announcePublished();
+      await compile;
+      expect(store.unfinishedCompiles(7), 1, reason: 'a decoder can crash');
+
+      await coordinator.stopCheckForExit();
+      expect(store.unfinishedCompiles(7), 0);
+    });
+
+    /// Publishes a video of project 7 and starts its check, which runs until
+    /// the job is cancelled.
+    Future<void> startCheck() async {
+      final checking = Completer<void>();
+      final original = coordinator.runJob;
+      coordinator.runJob = (job, _) async {
+        await CrashLoopGuard.instance.compileFinished(job.projectId);
+        job.announcePublished();
+        await CrashLoopGuard.instance.runVideoCheck(job.projectId, () {
+          checking.complete();
+          return job.token.whenCancelled;
+        });
+        return CompileOutcome.published;
+      };
+      addTearDown(() async {
+        await coordinator.cancelAll('test over');
+        coordinator.runJob = original;
+      });
+      await coordinator.compile(7, reason: 'job');
+      await checking.future;
+      expect(store.unfinishedChecks(7), 1);
+    }
+
+    final binding = TestWidgetsFlutterBinding.ensureInitialized();
+
+    test('macOS asks before it quits, which ends the check', () async {
+      coordinator.followAppLifecycle(isIOS: false);
+      await startCheck();
+      // Another app in front is no reason to stop, nor to stop counting.
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await pumpEventQueue();
+      expect(store.unfinishedChecks(7), 1);
+      expect(coordinator.isChecking, isTrue);
+
+      expect(await binding.handleRequestAppExit(), AppExitResponse.exit);
+      expect(store.unfinishedChecks(7), 0);
+      expect(coordinator.isChecking, isFalse);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    });
+
+    test('iOS closes it from the app switcher, out of sight', () async {
+      coordinator.followAppLifecycle(isIOS: true);
+      await startCheck();
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await pumpEventQueue();
+      expect(store.unfinishedChecks(7), 0);
+      expect(coordinator.isChecking, isTrue, reason: 'it may be a dialog');
+
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await pumpEventQueue();
+      expect(store.unfinishedChecks(7), 1);
     });
 
     test('a job dropped before it starts is never noted', () async {
@@ -184,10 +355,14 @@ void main() {
 class _MemoryStore implements CrashGuardStore {
   String? contents;
 
-  int unfinishedCompiles(int projectId) {
+  int unfinishedCompiles(int projectId) => _note(projectId, 'compiles');
+
+  int unfinishedChecks(int projectId) => _note(projectId, 'checks');
+
+  int _note(int projectId, String kind) {
     if (contents == null) return 0;
     final projects = (jsonDecode(contents!) as Map)['projects'] as Map;
-    return (projects['$projectId']?['compilesUnfinished'] as int?) ?? 0;
+    return (projects['$projectId']?['${kind}Unfinished'] as int?) ?? 0;
   }
 
   @override
@@ -206,6 +381,9 @@ class _FakeRunner {
   final List<int> started = [];
   final List<String> events = [];
   final Set<int> throwFor = {};
+  final Map<int, CompileJob> jobs = {};
+  final Map<int, void Function(int frame)> progress = {};
+
   final Map<int, String> failureMessages = {};
   final Map<int, Completer<CompileOutcome>> _running = {};
   Duration stopDelay = Duration.zero;
@@ -215,6 +393,8 @@ class _FakeRunner {
     void Function(int frame)? onProgress,
   ) async {
     final id = job.projectId;
+    jobs[id] = job;
+    if (onProgress != null) progress[id] = onProgress;
     started.add(id);
     events.add('start $id');
     if (throwFor.contains(id)) throw StateError('encode blew up');
@@ -232,6 +412,9 @@ class _FakeRunner {
 
   void finish(int projectId, CompileOutcome outcome) =>
       _running[projectId]!.complete(outcome);
+
+  void fail(int projectId) =>
+      _running[projectId]!.completeError(StateError('check blew up'));
 }
 
 Future<void> _until(bool Function() condition) async {

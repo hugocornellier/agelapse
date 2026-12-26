@@ -43,6 +43,11 @@ abstract class CrashGuardStore {
 ///   video page says why and still offers Compile Video. Only on Android and
 ///   iOS, where FFmpeg runs inside the app. On desktop it is a separate
 ///   process, so a compile can fail without taking the app down.
+/// - Checks of a finished video: skipped for the project until the app is
+///   updated. The video was already published, so nothing else changes. They
+///   run while the user does something else, so quitting then is normal and
+///   must not count: see [appInFront] and
+///   [VideoCompileCoordinator.followAppLifecycle].
 /// - Photos: the photo is marked as failed, like any photo stabilization
 ///   gives up on, and the rest carry on. Once the app has died on a photo,
 ///   that photo is never stabilized alongside others in the parallel fast
@@ -99,6 +104,13 @@ class CrashLoopGuard {
 
   final Map<int, _ProjectNotes> _notes = {};
   final Set<int> _pausedCompiles = {};
+
+  /// Projects whose video is being checked, with the deaths before that.
+  final Map<int, int> _checking = {};
+
+  /// Projects whose video in place was made because a check asked for it.
+  final Set<int> _madeOnRequest = {};
+  bool _appInFront = true;
   String? _currentVersion;
   Future<void>? _started;
 
@@ -146,6 +158,13 @@ class CrashLoopGuard {
       );
       notes.compilesUnfinished = 0;
       notes.compileAppVersion = null;
+      changed = true;
+    }
+    if (notes.checksUnfinished > 0 &&
+        _currentVersion != null &&
+        notes.checkAppVersion != _currentVersion) {
+      notes.checksUnfinished = 0;
+      notes.checkAppVersion = null;
       changed = true;
     }
     if (notes.compilesUnfinished >= deathsBeforeStopping) {
@@ -212,14 +231,108 @@ class CrashLoopGuard {
     try {
       return await compile();
     } finally {
-      final notes = _notesFor(projectId);
-      notes.compilesUnfinished = 0;
-      notes.compileAppVersion = null;
+      _compileEnded(projectId);
       _dropIfEmpty(projectId);
-      if (_pausedCompiles.remove(projectId)) {
-        _log('Project $projectId: a compile finished; auto-compile resumed');
-      }
       await _persist();
+    }
+  }
+
+  /// Removes the note of [projectId]'s running compile early: its video is in
+  /// place, and what the job does from here on is not the compile's. If a
+  /// check asked for that video, it has it now, checked or not.
+  Future<void> compileFinished(int projectId) async {
+    if (!_active) return;
+    await start();
+    final onRequest = _notes[projectId]?.videoAskedFor ?? false;
+    if (onRequest) {
+      _madeOnRequest.add(projectId);
+      _notesFor(projectId).videoAskedFor = false;
+    } else {
+      _madeOnRequest.remove(projectId);
+    }
+    if (_guardsCompiles) {
+      _compileEnded(projectId);
+    } else if (!onRequest) {
+      return;
+    }
+    _dropIfEmpty(projectId);
+    await _persist();
+  }
+
+  void _compileEnded(int projectId) {
+    final notes = _notesFor(projectId);
+    notes.compilesUnfinished = 0;
+    notes.compileAppVersion = null;
+    if (_pausedCompiles.remove(projectId)) {
+      _log('Project $projectId: a compile finished; auto-compile resumed');
+    }
+  }
+
+  /// Runs [check] on the video a compile of [projectId] just published (see
+  /// [compileFinished]). After the app died during [deathsBeforeStopping] of
+  /// them in a row, videos of this project go unchecked until it is updated.
+  Future<void> runVideoCheck(
+    int projectId,
+    Future<void> Function() check,
+  ) async {
+    if (!_active) return check();
+    await start();
+    final notes = _notesFor(projectId);
+    if (notes.checksUnfinished >= deathsBeforeStopping) {
+      _log(
+        'Project $projectId: the app closed during its last '
+        '${notes.checksUnfinished} video checks; not checking',
+      );
+      return;
+    }
+    _checking[projectId] = notes.checksUnfinished;
+    _noteChecks();
+    await _persist();
+    try {
+      await check();
+    } finally {
+      _checking.remove(projectId);
+      final notes = _notesFor(projectId);
+      notes.checksUnfinished = 0;
+      notes.checkAppVersion = null;
+      _dropIfEmpty(projectId);
+      await _persist();
+    }
+  }
+
+  /// Whether a check of [projectId]'s video that was cut short may have the
+  /// next launch make the video again. Not if this video was made for that
+  /// reason: where every encode has the same fault, and the user never stays
+  /// until the check is done, each launch would compile. Nor if the request
+  /// cannot be noted, as that would be forgotten.
+  Future<bool> mayAskForVideo(int projectId) async {
+    if (!_active) return true;
+    if (_madeOnRequest.contains(projectId)) return false;
+    final notes = _notesFor(projectId);
+    notes.videoAskedFor = true;
+    if (await _persist()) return true;
+    notes.videoAskedFor = false;
+    return false;
+  }
+
+  /// Whether the user has the app in front of them. While they do not, the
+  /// app can be closed without a word (iOS: swiped away in the app switcher),
+  /// so a running check has no note.
+  Future<void> appInFront(bool inFront) async {
+    if (!_active || inFront == _appInFront) return;
+    _appInFront = inFront;
+    if (_checking.isEmpty) return;
+    _noteChecks();
+    await _persist();
+  }
+
+  void _noteChecks() {
+    for (final MapEntry(key: projectId, value: deaths) in _checking.entries) {
+      final notes = _notesFor(projectId);
+      notes.checksUnfinished = _appInFront ? deaths + 1 : deaths;
+      notes.checkAppVersion = notes.checksUnfinished > 0
+          ? _currentVersion
+          : null;
     }
   }
 
@@ -281,9 +394,9 @@ class CrashLoopGuard {
   }
 
   /// Saves the notes. Returns once a write that includes every change made
-  /// before the call has finished. Writes run one at a time, and one write
+  /// before the call has finished, and whether it went well. Writes run one at a time, and one write
   /// covers every change made while it waited.
-  Future<void> _persist() async {
+  Future<bool> _persist() async {
     final wanted = ++_changes;
     await _writeLock.protect(() async {
       if (_changesWritten >= wanted) return;
@@ -295,6 +408,7 @@ class CrashLoopGuard {
         _log('Could not save notes: $e');
       }
     });
+    return _changesWritten >= wanted;
   }
 
   String _encode() => jsonEncode({
@@ -348,6 +462,16 @@ class _ProjectNotes {
   /// The app version that started those compiles.
   String? compileAppVersion;
 
+  /// Checks of a published video started and never finished, in a row.
+  int checksUnfinished = 0;
+
+  /// The app version that started those checks.
+  String? checkAppVersion;
+
+  /// Whether a check was cut short and asked for a video that has not been
+  /// made yet.
+  bool videoAskedFor = false;
+
   /// Photos being stabilized right now, with how many runs have each.
   final Map<String, int> photosInFlight = {};
 
@@ -357,12 +481,18 @@ class _ProjectNotes {
   bool get isEmpty =>
       compilesUnfinished == 0 &&
       compileAppVersion == null &&
+      checksUnfinished == 0 &&
+      checkAppVersion == null &&
+      !videoAskedFor &&
       photosInFlight.isEmpty &&
       photoDeaths.isEmpty;
 
   Map<String, Object?> toJson() => {
     if (compilesUnfinished > 0) 'compilesUnfinished': compilesUnfinished,
     if (compileAppVersion != null) 'compileAppVersion': compileAppVersion,
+    if (checksUnfinished > 0) 'checksUnfinished': checksUnfinished,
+    if (checkAppVersion != null) 'checkAppVersion': checkAppVersion,
+    if (videoAskedFor) 'videoAskedFor': true,
     if (photosInFlight.isNotEmpty)
       'photosInFlight': photosInFlight.keys.toList(),
     if (photoDeaths.isNotEmpty) 'photoDeaths': photoDeaths,
@@ -377,6 +507,11 @@ class _ProjectNotes {
     }
     final version = json['compileAppVersion'];
     if (version is String) notes.compileAppVersion = version;
+    final checks = json['checksUnfinished'];
+    if (checks is int && checks > 0) notes.checksUnfinished = checks;
+    final checkVersion = json['checkAppVersion'];
+    if (checkVersion is String) notes.checkAppVersion = checkVersion;
+    notes.videoAskedFor = json['videoAskedFor'] == true;
     final inFlight = json['photosInFlight'];
     if (inFlight is List) {
       for (final timestamp in inFlight) {

@@ -296,6 +296,8 @@ class StabilizationService {
         return false;
       }
 
+      VideoCompileCoordinator.instance.stopCheck('photos to stabilize');
+
       // Only emit preparing state if there's actual work to do
       _emitIfCurrent(
         myGen,
@@ -432,6 +434,8 @@ class StabilizationService {
     if (_state == StabilizationState.idle ||
         _state == StabilizationState.completed ||
         _state == StabilizationState.cancelled) {
+      // The video of a finished run may still be being checked.
+      VideoCompileCoordinator.instance.stopCheck('stabilization cancelled');
       return;
     }
 

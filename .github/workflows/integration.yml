@@ -141,6 +141,11 @@ jobs:
         if: matrix.group == 'video'
         uses: ./.github/actions/video-decoder
 
+      # These return at once on Linux, where the unit tests run.
+      - name: Run the unit tests that need macOS
+        if: matrix.group == 'fast'
+        run: flutter test test/widgets/create_page_replacement_test.dart test/services/stabilization_check_test.dart --concurrency=1 --reporter expanded
+
       # Aggregator files run all tests in a single build+launch, avoiding
       # the per-file rebuild overhead and the "debug connection" bug.
       - name: Run integration tests
