@@ -20,6 +20,9 @@ class ProgressWidget extends StatelessWidget {
   /// batches, where there's nothing to estimate).
   final int stabilizingBatchSize;
 
+  /// "12 of 340" while the colours of an older project are corrected.
+  final String? colourProgress;
+
   const ProgressWidget({
     super.key,
     required this.stabilizingRunningInMain,
@@ -32,6 +35,7 @@ class ProgressWidget extends StatelessWidget {
     this.minutesRemaining,
     required this.userRanOutOfSpace,
     this.stabilizingBatchSize = 0,
+    this.colourProgress,
   });
 
   @override
@@ -48,7 +52,9 @@ class ProgressWidget extends StatelessWidget {
     // average produces a real estimate, then swap in percent + ETA.
     final bool isSinglePhotoBatch = stabilizingBatchSize == 1;
     final String stabilizingMessage;
-    if (isSinglePhotoBatch) {
+    if (colourProgress != null) {
+      stabilizingMessage = "Correcting colors • $colourProgress";
+    } else if (isSinglePhotoBatch) {
       stabilizingMessage = "Stabilizing...";
     } else if (hasEta) {
       stabilizingMessage =

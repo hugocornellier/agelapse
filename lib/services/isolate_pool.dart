@@ -7,7 +7,10 @@ import 'package:flutter/foundation.dart';
 import 'package:opencv_dart/opencv_dart.dart' as cv;
 
 import 'log_service.dart';
+import '../utils/atomic_file.dart';
+import '../utils/colour_profile.dart';
 import '../utils/face_box_transform.dart';
+import '../utils/frame_encoder.dart';
 import '../utils/platform_utils.dart';
 
 /// A task to be executed by a worker isolate.
@@ -175,6 +178,68 @@ class IsolatePool {
     });
   }
 
+  static ColourProfile _profileFor(Map<String, dynamic> params) {
+    final srcBytes = params['srcBytes'];
+    return params['profile'] as ColourProfile? ??
+        (srcBytes is Uint8List
+            ? readColourProfile(srcBytes)
+            : ColourProfile.srgb);
+  }
+
+  static Uint8List? _thumbnailFromPng(Uint8List input) {
+    var mat = cv.imdecode(input, cv.IMREAD_UNCHANGED);
+    if (mat.isEmpty) {
+      mat.dispose();
+      return null;
+    }
+
+    // Thumbnails are always 8-bit JPEG: downcast 16-bit sources
+    if (mat.type.depth != 0) {
+      // depth 0 = CV_8U
+      final mat8 = mat.convertTo(
+        cv.MatType.CV_8UC(mat.channels),
+        alpha: 1.0 / 256.0,
+      );
+      mat.dispose();
+      mat = mat8;
+    }
+
+    cv.Mat composited;
+    if (mat.channels == 4) {
+      final bg = cv.Mat.zeros(mat.rows, mat.cols, cv.MatType.CV_8UC3);
+      final channels = cv.split(mat);
+      final bgr = cv.merge(
+        cv.VecMat.fromList([channels[0], channels[1], channels[2]]),
+      );
+      final alpha = channels[3];
+      bgr.copyTo(bg, mask: alpha);
+      for (final ch in channels) {
+        ch.dispose();
+      }
+      bgr.dispose();
+      composited = bg;
+    } else {
+      composited = mat.clone();
+    }
+    mat.dispose();
+
+    final aspectRatio = composited.rows / composited.cols;
+    final height = (800 * aspectRatio).round();
+    final thumb = cv.resize(composited, (
+      800,
+      height,
+    ), interpolation: cv.INTER_CUBIC);
+    composited.dispose();
+
+    final (success, jpgBytes) = cv.imencode(
+      '.jpg',
+      thumb,
+      params: cv.VecI32.fromList([cv.IMWRITE_JPEG_QUALITY, 90]),
+    );
+    thumb.dispose();
+    return success ? carryColourProfile(input, jpgBytes) : null;
+  }
+
   /// Execute an operation in the worker isolate.
   static Future<dynamic> _executeOperation(
     String operation,
@@ -225,7 +290,11 @@ class IsolatePool {
         );
         mat.dispose();
         if (success) {
-          await File(filePath).writeAsBytes(jpgBytes);
+          await replaceFile(
+            filePath,
+            carryColourProfile(bytes, jpgBytes),
+            mayOverwrite: true,
+          );
           return 'File written successfully';
         }
         return 'Failed to encode JPG';
@@ -268,61 +337,10 @@ class IsolatePool {
           params: cv.VecI32.fromList([cv.IMWRITE_PNG_COMPRESSION, 1]),
         );
         result.dispose();
-        return success ? pngBytes : null;
+        return success ? carryColourProfile(input, pngBytes) : null;
 
       case 'thumbnailFromPng':
-        final input = params['bytes'] as Uint8List;
-        var mat = cv.imdecode(input, cv.IMREAD_UNCHANGED);
-        if (mat.isEmpty) {
-          mat.dispose();
-          return null;
-        }
-
-        // Thumbnails are always 8-bit JPEG: downcast 16-bit sources
-        if (mat.type.depth != 0) {
-          // depth 0 = CV_8U
-          final mat8 = mat.convertTo(
-            cv.MatType.CV_8UC(mat.channels),
-            alpha: 1.0 / 256.0,
-          );
-          mat.dispose();
-          mat = mat8;
-        }
-
-        cv.Mat composited;
-        if (mat.channels == 4) {
-          final bg = cv.Mat.zeros(mat.rows, mat.cols, cv.MatType.CV_8UC3);
-          final channels = cv.split(mat);
-          final bgr = cv.merge(
-            cv.VecMat.fromList([channels[0], channels[1], channels[2]]),
-          );
-          final alpha = channels[3];
-          bgr.copyTo(bg, mask: alpha);
-          for (final ch in channels) {
-            ch.dispose();
-          }
-          bgr.dispose();
-          composited = bg;
-        } else {
-          composited = mat.clone();
-        }
-        mat.dispose();
-
-        final aspectRatio = composited.rows / composited.cols;
-        final height = (800 * aspectRatio).round();
-        final thumb = cv.resize(composited, (
-          800,
-          height,
-        ), interpolation: cv.INTER_CUBIC);
-        composited.dispose();
-
-        final (success, jpgBytes) = cv.imencode(
-          '.jpg',
-          thumb,
-          params: cv.VecI32.fromList([cv.IMWRITE_JPEG_QUALITY, 90]),
-        );
-        thumb.dispose();
-        return success ? jpgBytes : null;
+        return _thumbnailFromPng(params['bytes'] as Uint8List);
 
       case 'thumbnailFromPngKeepAlpha':
         final inputAlpha = params['bytes'] as Uint8List;
@@ -346,7 +364,9 @@ class IsolatePool {
           params: cv.VecI32.fromList([cv.IMWRITE_PNG_COMPRESSION, 1]),
         );
         thumbAlpha.dispose();
-        return successAlpha ? pngBytesAlpha : null;
+        return successAlpha
+            ? carryColourProfile(inputAlpha, pngBytesAlpha)
+            : null;
 
       case 'getImageDimensions':
         final bytes = params['bytes'] as Uint8List;
@@ -377,6 +397,7 @@ class IsolatePool {
           srcMat.dispose();
           return null;
         }
+        final cropProfile = readColourProfile(cropBytes);
         final int srcW = srcMat.cols;
         final int srcH = srcMat.rows;
         final List<Uint8List?> crops = [];
@@ -415,7 +436,7 @@ class IsolatePool {
               resized,
               params: cv.VecI32.fromList([cv.IMWRITE_JPEG_QUALITY, quality]),
             );
-            crops.add(ok ? jpg : null);
+            crops.add(ok ? embedColourProfile(jpg, cropProfile) : null);
           } catch (_) {
             crops.add(null);
           } finally {
@@ -464,6 +485,7 @@ class IsolatePool {
         final srcId = params['srcId'] as String?;
         final backgroundColorBGR = params['backgroundColorBGR'] as List<int>?;
         final preserveBitDepth = params['preserveBitDepth'] as bool? ?? false;
+        final profile = _profileFor(params);
         // null backgroundColorBGR means transparent background
         final isTransparent = backgroundColorBGR == null;
 
@@ -526,42 +548,21 @@ class IsolatePool {
           rotMat.set<double>(0, 2, rotMat.at<double>(0, 2) + offsetX);
           rotMat.set<double>(1, 2, rotMat.at<double>(1, 2) + offsetY);
 
-          // Create border color scalar
-          // For transparent: BGRA with alpha=0
-          // For solid color: BGR with alpha=255
-          final cv.Scalar borderValue;
-          if (isTransparent) {
-            borderValue = cv.Scalar(0.0, 0.0, 0.0, 0.0); // Fully transparent
-          } else {
-            // backgroundColorBGR is non-null when not transparent (promoted by isTransparent check)
-            borderValue = cv.Scalar(
-              backgroundColorBGR[0].toDouble(),
-              backgroundColorBGR[1].toDouble(),
-              backgroundColorBGR[2].toDouble(),
-              255.0,
-            );
-          }
-
           dst = cv.warpAffine(
             srcMatForWarp,
             rotMat,
             (canvasWidth, canvasHeight),
             flags: cv.INTER_CUBIC,
             borderMode: cv.BORDER_CONSTANT,
-            borderValue: borderValue,
+            borderValue: frameBorder(
+              srcMatForWarp,
+              backgroundColorBGR,
+              profile,
+            ),
           );
 
           final pngCompression = params['pngCompression'] as int? ?? 3;
-          final (success, bytes) = cv.imencode(
-            '.png',
-            dst,
-            params: cv.VecI32.fromList([
-              cv.IMWRITE_PNG_COMPRESSION,
-              pngCompression,
-            ]),
-          );
-
-          return success ? bytes : null;
+          return encodeFrame(dst, profile, compression: pngCompression);
         } finally {
           rotMat?.dispose();
           dst?.dispose();
@@ -588,6 +589,7 @@ class IsolatePool {
             params['backgroundColorBGR'] as List<int>?;
         final rawPreserveBitDepth =
             params['preserveBitDepth'] as bool? ?? false;
+        final rawProfile = _profileFor(params);
         final rawIsTransparent = rawBackgroundColorBGR == null;
 
         cv.Mat rawSrcMat;
@@ -643,25 +645,17 @@ class IsolatePool {
           rawRotMat.set<double>(0, 2, rawRotMat.at<double>(0, 2) + rawOffsetX);
           rawRotMat.set<double>(1, 2, rawRotMat.at<double>(1, 2) + rawOffsetY);
 
-          final cv.Scalar rawBorderValue;
-          if (rawIsTransparent) {
-            rawBorderValue = cv.Scalar(0.0, 0.0, 0.0, 0.0);
-          } else {
-            rawBorderValue = cv.Scalar(
-              rawBackgroundColorBGR[0].toDouble(),
-              rawBackgroundColorBGR[1].toDouble(),
-              rawBackgroundColorBGR[2].toDouble(),
-              255.0,
-            );
-          }
-
           rawDst = cv.warpAffine(
             rawSrcMatForWarp,
             rawRotMat,
             (rawCanvasWidth, rawCanvasHeight),
             flags: cv.INTER_CUBIC,
             borderMode: cv.BORDER_CONSTANT,
-            borderValue: rawBorderValue,
+            borderValue: frameBorder(
+              rawSrcMatForWarp,
+              rawBackgroundColorBGR,
+              rawProfile,
+            ),
           );
 
           // Return raw Mat data instead of encoding to PNG.
@@ -674,6 +668,7 @@ class IsolatePool {
             'width': rawDst.cols,
             'height': rawDst.rows,
             'matType': rawDst.type.value,
+            'profile': rawProfile,
           };
         } finally {
           rawRotMat?.dispose();
@@ -703,17 +698,30 @@ class IsolatePool {
         );
         encMat.data.setAll(0, encData);
         try {
-          final (encSuccess, encPngBytes) = cv.imencode(
-            '.png',
+          return encodeFrame(
             encMat,
-            params: cv.VecI32.fromList([
-              cv.IMWRITE_PNG_COMPRESSION,
-              encCompression,
-            ]),
+            _profileFor(params),
+            compression: encCompression,
           );
-          return encSuccess ? encPngBytes : null;
         } finally {
           encMat.dispose();
+        }
+
+      case 'repairFrameColour':
+        // The pool turns an error into null, which is also what a stopped pool
+        // gives. The caller has to know why a frame was not repaired.
+        try {
+          await repairFrameColour(
+            params['framePath'] as String,
+            params['profile'] as ColourProfile,
+            backgroundBgr: params['backgroundColorBGR'] as List<int>?,
+            ignoreMark: params['ignoreMark'] as bool? ?? false,
+            thumbnailPath: params['thumbnailPath'] as String?,
+            makeThumbnail: _thumbnailFromPng,
+          );
+          return (error: null);
+        } catch (e) {
+          return (error: e.toString());
         }
 
       case 'clearMatCache':

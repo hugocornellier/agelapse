@@ -21,8 +21,11 @@ import '../../services/isolate_manager.dart';
 import '../../services/isolate_pool.dart';
 import '../../services/log_service.dart';
 import '../../services/model_loading/model_service.dart';
+import '../atomic_file.dart';
 import '../camera_utils.dart';
+import '../colour_profile.dart';
 import '../dir_utils.dart';
+import '../frame_encoder.dart';
 import '../photo_fingerprint.dart';
 import '../settings_utils.dart';
 
@@ -1125,7 +1128,11 @@ class StabUtils {
             );
             mat.dispose();
             if (success) {
-              await File(filePath!).writeAsBytes(jpgBytes);
+              await replaceFile(
+                filePath!,
+                carryColourProfile(bytes, jpgBytes),
+                mayOverwrite: true,
+              );
               sendPort.send('File written successfully');
             } else {
               sendPort.send('Failed to encode JPG');
@@ -1182,7 +1189,9 @@ class StabUtils {
           );
           result.dispose();
           sendPort.send(
-            success ? pngBytes : 'Error compositeBlackPng: encode failed',
+            success
+                ? carryColourProfile(input, pngBytes)
+                : 'Error compositeBlackPng: encode failed',
           );
         } catch (e) {
           sendPort.send('Error compositeBlackPng: $e');
@@ -1245,7 +1254,9 @@ class StabUtils {
           );
           thumb.dispose();
           sendPort.send(
-            success ? jpgBytes : 'Error thumbnailFromPng: encode failed',
+            success
+                ? carryColourProfile(input, jpgBytes)
+                : 'Error thumbnailFromPng: encode failed',
           );
         } catch (e) {
           sendPort.send('Error thumbnailFromPng: $e');
@@ -1279,7 +1290,7 @@ class StabUtils {
           thumb.dispose();
           sendPort.send(
             success
-                ? pngBytes
+                ? carryColourProfile(input, pngBytes)
                 : 'Error thumbnailFromPngKeepAlpha: encode failed',
           );
         } catch (e) {
@@ -1603,7 +1614,9 @@ class StabUtils {
         throw Exception('Failed to encode PNG');
       }
 
-      await processedImageFile.writeAsBytes(pngBytes);
+      await processedImageFile.writeAsBytes(
+        carryColourProfile(imageBytes, pngBytes),
+      );
       sendPort.send(processedImageFile);
     } catch (e) {
       sendPort.send(e);
@@ -1796,6 +1809,7 @@ class StabUtils {
     final bool isTransparent = backgroundColorBGR == null;
 
     try {
+      final profile = readColourProfile(srcBytes);
       final decodeFlag = preserveBitDepth
           ? (cv.IMREAD_ANYDEPTH | cv.IMREAD_COLOR)
           : cv.IMREAD_COLOR;
@@ -1830,34 +1844,16 @@ class StabUtils {
       rotMat.set<double>(0, 2, rotMat.at<double>(0, 2) + offsetX);
       rotMat.set<double>(1, 2, rotMat.at<double>(1, 2) + offsetY);
 
-      // Create border color scalar
-      final cv.Scalar borderValue;
-      if (isTransparent) {
-        borderValue = cv.Scalar(0.0, 0.0, 0.0, 0.0); // Fully transparent
-      } else {
-        // backgroundColorBGR is non-null when not transparent (promoted by isTransparent check)
-        borderValue = cv.Scalar(
-          backgroundColorBGR[0].toDouble(),
-          backgroundColorBGR[1].toDouble(),
-          backgroundColorBGR[2].toDouble(),
-          255.0,
-        );
-      }
-
       final cv.Mat dst = cv.warpAffine(
         srcMatForWarp,
         rotMat,
         (canvasWidth, canvasHeight),
         flags: cv.INTER_CUBIC,
         borderMode: cv.BORDER_CONSTANT,
-        borderValue: borderValue,
+        borderValue: frameBorder(srcMatForWarp, backgroundColorBGR, profile),
       );
 
-      final (bool success, Uint8List bytes) = cv.imencode(
-        '.png',
-        dst,
-        params: cv.VecI32.fromList([cv.IMWRITE_PNG_COMPRESSION, 3]),
-      );
+      final bytes = encodeFrame(dst, profile, compression: 3);
 
       rotMat.dispose();
       dst.dispose();
@@ -1866,7 +1862,7 @@ class StabUtils {
       }
       srcMat.dispose();
 
-      sendPort.send(success ? bytes : null);
+      sendPort.send(bytes);
     } catch (e) {
       sendPort.send(null);
     }
@@ -1950,6 +1946,7 @@ class StabUtils {
         'backgroundColorBGR': backgroundColorBGR,
         'preserveBitDepth': preserveBitDepth,
         'pngCompression': pngCompression,
+        'profile': readColourProfile(srcBytes),
       };
       // When useCachedSrc is true and sticky routing guarantees the same
       // worker, skip sending the large srcBytes across the isolate boundary.
@@ -2004,7 +2001,8 @@ class StabUtils {
   /// instead of encoding to PNG. Passes 2-4 use this to skip the PNG
   /// encode/decode cycle for intermediate face detection.
   ///
-  /// Returns a Map with keys: 'data' (Uint8List), 'width', 'height', 'matType'.
+  /// Returns a Map with keys: 'data' (Uint8List), 'width', 'height', 'matType'
+  /// and 'profile' (the [ColourProfile] of the pixels).
   /// Returns null on failure.
   static Future<Map<String, dynamic>?> generateStabilizedRawCVAsync(
     Uint8List srcBytes,
@@ -2034,6 +2032,7 @@ class StabUtils {
         'srcId': srcId,
         'backgroundColorBGR': backgroundColorBGR,
         'preserveBitDepth': preserveBitDepth,
+        'profile': readColourProfile(srcBytes),
       };
       if (!useCachedSrc) {
         params['srcBytes'] = srcBytes;
@@ -2066,13 +2065,15 @@ class StabUtils {
   }
 
   /// Encodes raw Mat bytes to PNG. Used to persist the best pass result
-  /// after skipping PNG encoding in intermediate passes.
+  /// after skipping PNG encoding in intermediate passes. [profile] says what the
+  /// pixels mean.
   static Future<Uint8List?> encodeRawToPngAsync(
     Uint8List data,
     int width,
     int height,
     int matType, {
     int pngCompression = 3,
+    ColourProfile profile = ColourProfile.srgb,
   }) async {
     opPngEncodes++;
     if (IsolatePool.instance.isInitialized) {
@@ -2082,6 +2083,7 @@ class StabUtils {
         'height': height,
         'matType': matType,
         'pngCompression': pngCompression,
+        'profile': profile,
       });
     }
     return null;
