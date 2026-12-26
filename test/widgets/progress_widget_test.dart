@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/rendering.dart';
@@ -216,12 +217,24 @@ void main() {
       tester.view.devicePixelRatio = 2;
       tester.view.physicalSize = const Size(640, 1136);
       addTearDown(tester.view.reset);
-      for (final font in ['Inter', 'Roboto']) {
-        final file = File('assets/fonts/$font/$font-Medium.ttf');
-        await (FontLoader(font)..addFont(
-              Future.value(file.readAsBytesSync().buffer.asByteData()),
-            ))
-            .load();
+      const fonts = ['Inter', 'Roboto'];
+      // The news of a font lays the text out again. When it came after the last
+      // frame of the test, the test failed.
+      await tester.runAsync(() async {
+        for (final font in fonts) {
+          final file = File('assets/fonts/$font/$font-Medium.ttf');
+          final isKnown = Completer<void>();
+          final systemFonts = PaintingBinding.instance.systemFonts;
+          systemFonts.addListener(isKnown.complete);
+          await (FontLoader(font)..addFont(
+                Future.value(file.readAsBytesSync().buffer.asByteData()),
+              ))
+              .load();
+          await isKnown.future;
+          systemFonts.removeListener(isKnown.complete);
+        }
+      });
+      for (final font in fonts) {
         await tester.pumpWidget(
           MaterialApp(
             theme: ThemeData(fontFamily: font),

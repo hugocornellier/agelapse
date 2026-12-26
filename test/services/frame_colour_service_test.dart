@@ -238,6 +238,8 @@ void main() {
       'true',
       projectId.toString(),
     );
+    Future<bool> repair() =>
+        service.repairProject(projectId, isCancelled: () => false);
     final now = DateTime.now().microsecondsSinceEpoch;
     final paths = [frame(1000).path, thumbnail(1000).path, rawThumbnail];
     for (final path in paths) {
@@ -245,7 +247,7 @@ void main() {
       // Someone may still be writing this one.
       File('$path.$now.tmp').writeAsBytesSync([1]);
     }
-    await repair();
+    expect(await repair(), isTrue);
     for (final path in paths) {
       final leftover = File('$path.1700000000000000.tmp');
       expect(leftover.existsSync(), isFalse, reason: path);
@@ -253,7 +255,7 @@ void main() {
       // Once is enough: it lists every file of the project.
       leftover.writeAsBytesSync([1]);
     }
-    await repair();
+    expect(await repair(), isTrue);
     for (final path in paths) {
       final leftover = File('$path.1700000000000000.tmp');
       expect(leftover.existsSync(), isTrue, reason: path);

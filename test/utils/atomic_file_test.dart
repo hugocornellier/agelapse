@@ -18,7 +18,7 @@ void main() {
     file = File(p.join(dir.path, '1700.jpg'))..writeAsBytesSync(before);
   });
   tearDown(() {
-    isWindows = Platform.isWindows;
+    hasWindowsLocks = Platform.isWindows;
     dir.deleteSync(recursive: true);
   });
 
@@ -95,7 +95,7 @@ void main() {
   // What Windows does while a file is open.
   for (final error in [5, 32, 33, 1224]) {
     test('waits while the old file is in use ($error)', () async {
-      isWindows = true;
+      hasWindowsLocks = true;
       await withFilesInUse(
         error,
         times: 3,
@@ -107,7 +107,7 @@ void main() {
   }
 
   test('leaves a file that stays in use', () async {
-    isWindows = true;
+    hasWindowsLocks = true;
     await expectLater(
       withFilesInUse(32, () => replaceFile(file.path, after)),
       throwsA(isA<FileSystemException>()),
@@ -117,7 +117,7 @@ void main() {
   });
 
   test('writes into a file that stays in use when it may', () async {
-    isWindows = true;
+    hasWindowsLocks = true;
     final done = await withFilesInUse(
       32,
       () => replaceFile(file.path, after, mayOverwrite: true),
@@ -130,7 +130,7 @@ void main() {
   // 5 is a broken disk elsewhere, 395 is what OneDrive says.
   for (final (windows, error) in [(false, 5), (true, 1), (true, 395)]) {
     test('does not wait for another reason ($windows, $error)', () async {
-      isWindows = windows;
+      hasWindowsLocks = windows;
       var asked = 0;
       Future<bool> replace({required bool mayOverwrite}) => withFilesInUse(
         error,
@@ -158,7 +158,7 @@ void main() {
   }
 
   test('asks again whether it is obsolete after waiting', () async {
-    isWindows = true;
+    hasWindowsLocks = true;
     var asked = 0;
     final done = await withFilesInUse(
       32,

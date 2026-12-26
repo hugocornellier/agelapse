@@ -53,12 +53,12 @@ Future<bool> replaceFile(
 }
 
 @visibleForTesting
-bool isWindows = Platform.isWindows;
+bool hasWindowsLocks = Platform.isWindows;
 
 /// Whether Windows says that a file is open: access denied, sharing violation,
 /// lock violation or mapped into memory.
 bool _isInUse(FileSystemException e) =>
-    isWindows && const {5, 32, 33, 1224}.contains(e.osError?.errorCode);
+    hasWindowsLocks && const {5, 32, 33, 1224}.contains(e.osError?.errorCode);
 
 Future<void> _deleteQuietly(File file) async {
   try {
