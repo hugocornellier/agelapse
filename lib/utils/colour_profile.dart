@@ -26,9 +26,10 @@ enum FrameColour { srgb, displayP3 }
 /// The colour space for frames made from a photo with [profile].
 ///
 /// Display P3 frames keep every colour of an iPhone photo, but the export needs
-/// an FFmpeg that can convert them. The app ships one everywhere except on
-/// Linux, where only the Flatpak has one: elsewhere it uses the system FFmpeg,
-/// and no distribution has a recent enough one. Frames are therefore sRGB there.
+/// an FFmpeg that can convert them. The app ships one everywhere, but on Linux
+/// it uses the system's when its own does not start or there is none (ARM), and
+/// no distribution has a recent enough one. Frames are therefore sRGB there,
+/// except in the Flatpak.
 FrameColour frameColourFor(ColourProfile profile, {bool? systemFfmpeg}) =>
     (systemFfmpeg ?? Platform.isLinux && !isFlatpak) ||
         profile._hasSrgbPrimaries

@@ -1,9 +1,11 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as path;
 
 import 'log_service.dart';
+import '../utils/bundled_ffmpeg.dart';
 import '../utils/platform_utils.dart';
 
 /// Decodes RAW/DNG image files to standard formats (PNG/TIFF).
@@ -103,7 +105,7 @@ class RawDecoder {
     }
 
     try {
-      final ffmpegPath = await _resolveFfmpegPath();
+      final ffmpegPath = await resolveFfmpegPath();
       final result = await Process.run(ffmpegPath, args);
       if (result.exitCode == 0 && await File(outputPath).exists()) {
         LogService.instance.log('[RAW] FFmpeg decoded: $outputPath');
@@ -120,7 +122,10 @@ class RawDecoder {
   }
 
   /// Resolve FFmpeg binary path for desktop platforms.
-  static Future<String> _resolveFfmpegPath() async {
+  @visibleForTesting
+  static Future<String> resolveFfmpegPath() async {
+    final bundled = bundledLinuxFfmpeg();
+    if (bundled != null) return bundled;
     if (Platform.isMacOS || Platform.isLinux) {
       // Check common locations. In the Flatpak this is the runtime's ffmpeg:
       // the app's own only reads PNG frames.

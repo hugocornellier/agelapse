@@ -119,6 +119,8 @@ modules:
     build-commands:
       # Install the Flutter bundle
       - cp -r bundle/* /app/
+      # The Flatpak has an FFmpeg of its own.
+      - rm -rf /app/data/ffmpeg
       - chmod +x /app/agelapse
 
       # Install wrapper script

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:agelapse/utils/bundled_ffmpeg.dart';
 import 'package:agelapse/utils/test_mode.dart' as test_config;
 import 'package:agelapse/utils/video_utils.dart';
 import 'package:path/path.dart' as p;
@@ -262,8 +263,7 @@ void main() {
           }
         }
       } else {
-        final which = await Process.run('which', ['ffmpeg']);
-        ffmpeg = (which.stdout as String).trim();
+        ffmpeg = await VideoUtils.resolveFfmpegPath();
       }
       expect(await File(ffmpeg).exists(), isTrue, reason: 'ffmpeg: $ffmpeg');
 
@@ -290,7 +290,7 @@ void main() {
       final hasSendcmd = VideoUtils.ffmpegFiltersListSendcmd(
         filters.exitCode == 0 ? '${filters.stdout}' : null,
       );
-      if (!Platform.isLinux) {
+      if (!usesSystemFfmpeg()) {
         expect(hasSendcmd, isTrue, reason: 'the bundled ffmpeg has sendcmd');
       }
 
