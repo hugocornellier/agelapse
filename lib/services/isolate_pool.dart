@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:opencv_dart/opencv_dart.dart' as cv;
 
+import 'cancellation_token.dart';
 import 'isolate_manager.dart';
 import 'log_service.dart';
 import '../utils/colour_profile.dart';
@@ -939,7 +940,9 @@ class IsolatePool {
   }
 
   /// Execute an operation on a pooled worker.
-  /// Returns the result of the operation.
+  /// Returns the result of the operation, or null when it failed. Throws a
+  /// [CancelledException] when [killAll] has stopped it: that says nothing
+  /// about the photo it worked on.
   Future<T?> execute<T>(String operation, Map<String, dynamic> params) async {
     if (!_initialized) {
       await initialize();
@@ -1025,7 +1028,7 @@ class IsolatePool {
       }
     } on StateError {
       // Port was closed during killAll(), expected during cancellation.
-      return null;
+      throw const CancelledException();
     } finally {
       _activeResponsePorts.remove(responsePort);
       // Don't touch pool state if killAll() has reset it since we started.
@@ -1086,7 +1089,11 @@ class IsolatePool {
         futures.add(_executeOnWorker(worker, 'clearMatCache', {}));
       }
     }
-    await Future.wait(futures);
+    try {
+      await Future.wait(futures);
+    } on CancelledException {
+      // Gone together with the workers.
+    }
   }
 
   /// Give up all workers (for cancellation). Whoever waits for one goes on at
@@ -1095,30 +1102,32 @@ class IsolatePool {
     LogService.instance.log('IsolatePool: Killing all workers');
     _generation++;
 
-    // Close all active response ports first: this causes responsePort.first
-    // to throw StateError, unblocking any awaiting _executeOnWorker callers.
-    final ports = _activeResponsePorts.toList();
-    _activeResponsePorts.clear();
-    for (final port in ports) {
-      port.close();
-    }
-
     for (final worker in _workers) {
       endIsolate(worker.isolate);
     }
     _workers.clear();
     _initialized = false;
 
+    // Closing a response port causes responsePort.first to throw StateError,
+    // unblocking any awaiting _executeOnWorker callers. They go on right here,
+    // so the pool must be gone already: what they still sent to a worker would
+    // never be answered.
+    final ports = _activeResponsePorts.toList();
+    _activeResponsePorts.clear();
+    for (final port in ports) {
+      port.close();
+    }
+
     // Fail all queued tasks
     for (final task in _taskQueue) {
-      task.completer.completeError(StateError('Pool was killed'));
+      task.completer.completeError(const CancelledException());
     }
     _taskQueue.clear();
 
     // Fail all sticky-queued tasks
     for (final taskList in _stickyQueue.values) {
       for (final task in taskList) {
-        task.completer.completeError(StateError('Pool was killed'));
+        task.completer.completeError(const CancelledException());
       }
     }
     _stickyQueue.clear();

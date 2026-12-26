@@ -85,7 +85,7 @@ void main() {
       await pool.initialize();
       final work = [
         FaceStabilizer.saveBytesToPngFile(png, file('$i.png')),
-        StabUtils.writeImagesBytesToJpgFile(png, file('$i.jpg')),
+        _ignoreStop(StabUtils.writeImagesBytesToJpgFile(png, file('$i.jpg'))),
         _ignoreStop(StabUtils.flipImageHorizontally(photo)),
       ];
       await Future<void>.delayed(Duration(microseconds: i * 250));
@@ -116,10 +116,10 @@ void main() {
         80,
         60,
       ),
-      () => _ignoreStop(StabUtils.flipImageHorizontally(photo)),
+      () => StabUtils.flipImageHorizontally(photo),
     ]) {
       var isDone = false;
-      final result = work().whenComplete(() => isDone = true);
+      final result = _ignoreStop(work()).whenComplete(() => isDone = true);
       while (!isDone) {
         IsolateManager.instance.killAll();
         await Future<void>.delayed(Duration.zero);

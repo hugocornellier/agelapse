@@ -1235,8 +1235,8 @@ class StabUtils {
     }
   }
 
-  /// What [work] sends back from an isolate of its own, or null when a
-  /// cancellation has killed it.
+  /// What [work] sends back from an isolate of its own. Throws a
+  /// [CancelledException] when a cancellation has killed it.
   static Future<Object?> _runInIsolate(
     void Function(Map<String, dynamic>) work,
     Map<String, dynamic> params, {
@@ -1251,7 +1251,7 @@ class StabUtils {
     try {
       return await (timeout == null ? port.first : port.first.timeout(timeout));
     } on StateError {
-      return null;
+      throw const CancelledException();
     } finally {
       port.close();
       IsolateManager.instance.unregister(isolate);
@@ -1456,8 +1456,7 @@ class StabUtils {
       'bytes': bytes,
       'operation': operation,
     }, timeout: const Duration(seconds: 60));
-    if (result == null) throw const CancelledException();
-    if (result is! Uint8List) throw result;
+    if (result is! Uint8List) throw result!;
 
     final Directory tempDir = await getTemporaryDirectory();
     // macOS sandboxed apps can have their Caches subdirectory pruned by the OS;
@@ -1828,6 +1827,23 @@ class StabUtils {
           params,
         );
       }
+      // The worker no longer has the source: another photo, or the end of
+      // another one, has taken its place.
+      if (result == null && useCachedSrc) {
+        return await generateStabilizedRawCVAsync(
+          srcBytes,
+          rotationDegrees,
+          scaleFactor,
+          translateX,
+          translateY,
+          canvasWidth,
+          canvasHeight,
+          token: token,
+          srcId: srcId,
+          backgroundColorBGR: backgroundColorBGR,
+          preserveBitDepth: preserveBitDepth,
+        );
+      }
       // Materialize zero-copy TransferableTypedData into a plain Uint8List
       // so downstream code sees a normal Map<String, dynamic>.
       if (result != null && result['data'] is TransferableTypedData) {
@@ -1844,7 +1860,8 @@ class StabUtils {
 
   /// Encodes raw Mat bytes to PNG. Used to persist the best pass result
   /// after skipping PNG encoding in intermediate passes. [profile] says what the
-  /// pixels mean.
+  /// pixels mean. Raw bytes come from [IsolatePool], so without it a
+  /// cancellation has killed it since.
   static Future<Uint8List?> encodeRawToPngAsync(
     Uint8List data,
     int width,
@@ -1864,6 +1881,6 @@ class StabUtils {
         'profile': profile,
       });
     }
-    return null;
+    throw const CancelledException();
   }
 }

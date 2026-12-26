@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'dart:io';
+import '../services/cancellation_token.dart';
 import '../services/database_helper.dart';
 import '../services/face_stabilizer.dart';
 import '../services/thumbnail_service.dart';
@@ -102,7 +103,9 @@ class StabDiffFacePageState extends State<StabDiffFacePage> {
       return;
     }
 
-    final dims = await StabUtils.getImageDimensionsFromBytesAsync(bytes);
+    final dims = await StabUtils.getImageDimensionsFromBytesAsync(
+      bytes,
+    ).onError<CancelledException>((_, _) => null);
     if (!mounted) return;
     if (dims == null) {
       setState(() {
