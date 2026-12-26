@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
+import 'package:path/path.dart' as p;
 import '../services/custom_font_manager.dart';
 import '../services/log_service.dart';
 import '../styles/app_colors_data.dart';
@@ -491,7 +492,7 @@ Examples
 
   /// Parse timestamp from filename (format: {timestamp}.{ext})
   static int? parseTimestampFromFilename(String filename) {
-    final basename = filename.split('/').last.split('.').first;
+    final basename = p.basename(filename).split('.').first;
     return int.tryParse(basename);
   }
 
@@ -664,7 +665,7 @@ Examples
       final inputPath = inputPaths[i];
 
       // Parse timestamp from filename
-      final filename = inputPath.split('/').last;
+      final filename = p.basename(inputPath);
       final basename = filename.split('.').first;
       final timestampMs = int.tryParse(basename);
 

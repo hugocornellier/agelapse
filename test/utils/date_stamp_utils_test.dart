@@ -1,7 +1,11 @@
+import 'dart:io';
+import 'dart:ui' as ui;
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:agelapse/utils/date_stamp_utils.dart';
 import 'package:agelapse/services/custom_font_manager.dart';
+import 'package:path/path.dart' as p;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -658,12 +662,75 @@ void main() {
       );
     });
 
+    test("parses a path built with the system's own separator", () {
+      expect(
+        DateStampUtils.parseTimestampFromFilename(
+          p.join('path', 'to', '1705315200000.png'),
+        ),
+        equals(1705315200000),
+      );
+    });
+
     test('returns null for invalid timestamp', () {
       expect(DateStampUtils.parseTimestampFromFilename('invalid.jpg'), isNull);
       expect(
         DateStampUtils.parseTimestampFromFilename('not_a_number.png'),
         isNull,
       );
+    });
+  });
+
+  group('processBatchWithDateStamps', () {
+    testWidgets('stamps photos listed from a folder, as the export does', (
+      tester,
+    ) async {
+      await tester.runAsync(() async {
+        final tmp = await Directory.systemTemp.createTemp('date_stamp_batch_');
+        try {
+          final recorder = ui.PictureRecorder();
+          ui.Canvas(
+            recorder,
+          ).drawColor(const ui.Color(0xFF336699), ui.BlendMode.src);
+          final image = await recorder.endRecording().toImage(320, 240);
+          final png = await image.toByteData(format: ui.ImageByteFormat.png);
+          image.dispose();
+          final photos = Directory(p.join(tmp.path, 'stabilized', 'portrait'));
+          await photos.create(recursive: true);
+          await File(
+            p.join(photos.path, '1705315200000.png'),
+          ).writeAsBytes(png!.buffer.asUint8List());
+
+          final listed = [await for (final e in photos.list()) e.path];
+          final outDir = p.join(tmp.path, 'out');
+          final stamped = await DateStampUtils.processBatchWithDateStamps(
+            inputPaths: listed,
+            tempDir: outDir,
+            format: DateStampUtils.exportFormatISO,
+            position: DateStampUtils.positionLowerRight,
+            sizePercent: 5,
+            opacity: 1,
+          );
+
+          expect(stamped.keys, listed);
+          final output = File(p.join(outDir, '1705315200000.png'));
+          expect(p.equals(stamped[listed.single]!, output.path), isTrue);
+          final codec = await ui.instantiateImageCodec(
+            await output.readAsBytes(),
+          );
+          final result = (await codec.getNextFrame()).image;
+          final rgba = (await result.toByteData())!.buffer.asUint32List();
+          expect((result.width, result.height), (320, 240));
+          expect(
+            rgba.toSet().length,
+            greaterThan(1),
+            reason: 'the photo was one flat colour, so the date must show',
+          );
+          result.dispose();
+          codec.dispose();
+        } finally {
+          await tmp.delete(recursive: true);
+        }
+      });
     });
   });
 
