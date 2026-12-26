@@ -338,7 +338,15 @@ class FfmpegCapabilities {
     this.filterGraphOption = FilterGraphOption.inline,
     this.hasFpsMode = true,
     this.cutsFirstPhoto = false,
+    this.mixesIn10Bit = false,
+    this.unpremultiplies = false,
   });
+
+  /// The FFmpeg in the iOS app.
+  static const FfmpegCapabilities ios = FfmpegCapabilities(
+    mixesIn10Bit: true,
+    unpremultiplies: true,
+  );
 
   /// The oldest FFmpeg that the videos are checked with.
   static const String oldestTested = '4.4';
@@ -356,13 +364,29 @@ class FfmpegCapabilities {
   /// frames; see [withSecondInput].
   final bool cutsFirstPhoto;
 
+  /// Whether `overlay` can mix in 10 bit without halving the colours, its
+  /// `yuv444p10` mode. FFmpeg has it since 6.1.
+  final bool mixesIn10Bit;
+
+  /// Whether the colours of a transparent picture can be multiplied by its
+  /// transparency and divided by it again, with an `overlay` in between that
+  /// sees it on the frames. FFmpeg's does since 9.0, and has `unknown` as a
+  /// value of its `alpha` option since then.
+  final bool unpremultiplies;
+
   /// Reads the output of `ffmpeg -version` and, for [hasFpsMode], of
-  /// `ffmpeg -h long`. Either is null if ffmpeg could not be asked.
+  /// `ffmpeg -h long`; for the overlays, of `-h filter=overlay` and
+  /// `-h filter=unpremultiply`. Each is null if ffmpeg could not be asked.
   ///
   /// The library version decides where it can: every build prints it,
   /// including git builds that have no release number. With no version at all
   /// the ffmpeg is taken for a current one.
-  factory FfmpegCapabilities.from({String? versionOutput, String? longHelp}) {
+  factory FfmpegCapabilities.from({
+    String? versionOutput,
+    String? longHelp,
+    String? overlayHelp,
+    String? unpremultiplyHelp,
+  }) {
     final lavfi = _libavfilterVersion(versionOutput);
     final versionMatch = RegExp(
       r'^ffmpeg version (?:n?(\d+(?:\.\d+)+)|(\S+))',
@@ -377,6 +401,10 @@ class FfmpegCapabilities {
           : lavfi == null || !lavfi.isBefore(8, 44),
       // libavfilter 9 is FFmpeg 6.0.
       cutsFirstPhoto: lavfi != null && lavfi.isBefore(9, 0),
+      mixesIn10Bit: _hasOption(overlayHelp, 'yuv444p10'),
+      unpremultiplies:
+          _hasOption(overlayHelp, 'unknown') &&
+          _hasOption(unpremultiplyHelp, 'inplace'),
     );
   }
 
@@ -386,6 +414,10 @@ class FfmpegCapabilities {
     final lavfi = _libavfilterVersion(versionOutput);
     return lavfi == null || lavfi.isBefore(9, 0);
   }
+
+  /// Whether [help], what ffmpeg prints about a filter, lists [option].
+  static bool _hasOption(String? help, String option) =>
+      RegExp('^\\s+$option\\s', multiLine: true).hasMatch(help ?? '');
 
   static _LibraryVersion? _libavfilterVersion(String? versionOutput) {
     final match = RegExp(
@@ -587,12 +619,19 @@ class VideoUtils {
               FfmpegCapabilities.needsLongHelp(versionOutput)
           ? await _askFfmpeg(ffmpegExe, ['-h', 'long'])
           : null,
+      overlayHelp: await _askFfmpeg(ffmpegExe, ['-h', 'filter=overlay']),
+      unpremultiplyHelp: await _askFfmpeg(ffmpegExe, [
+        '-h',
+        'filter=unpremultiply',
+      ]),
     );
     LogService.instance.log(
       "[VIDEO] ${versionOutput?.split('\n').first.trim() ?? 'ffmpeg version unknown'}; "
       "filter graph passed as ${capabilities.filterGraphOption.name}, "
       "${capabilities.hasFpsMode ? '-fps_mode' : '-vsync'}"
-      "${capabilities.cutsFirstPhoto ? ', needs a second input' : ''}",
+      "${capabilities.cutsFirstPhoto ? ', needs a second input' : ''}, "
+      "overlays ${capabilities.mixesIn10Bit ? 'up to 10 bit' : 'in 8 bit'}"
+      "${capabilities.unpremultiplies ? ', also on transparent photos' : ''}",
     );
     // An unreadable probe is retried next compile.
     if (key != null &&
@@ -668,13 +707,22 @@ class VideoUtils {
   /// than photos, the video ended one output frame into the last photo below
   /// 10 photos/s. One picture per photo leaves the repeating to the output's
   /// `-fps_mode cfr`, as in a video without a background.
+  ///
+  /// With [in10Bit] the picture is small, as [buildSolidFilter] stretches it,
+  /// and in RGB. FFmpeg would hand over 8 bit YUV, where most colours are
+  /// already a little off.
   @visibleForTesting
   static String solidColorSource(
     String hexColor,
     int width,
     int height,
-    int fps,
-  ) => 'color=c=${hexColor.replaceFirst('#', '0x')}:s=${width}x$height:r=$fps';
+    int fps, {
+    bool in10Bit = false,
+  }) {
+    final size = in10Bit ? '64x64' : '${width}x$height';
+    return 'color=c=${hexColor.replaceFirst('#', '0x')}:s=$size:r=$fps'
+        '${in10Bit ? ',format=gbrp' : ''}';
+  }
 
   /// Formats [seconds] for an FFmpeg `enable` expression, truncated (not
   /// rounded) to microseconds. Frame timestamps are exact multiples of 1/fps;
@@ -1095,20 +1143,81 @@ class VideoUtils {
   ///
   /// FFmpeg gives both copies one format. Were it free to choose, as it is
   /// after another filter, the `rgb24` of the background would take the
-  /// transparency from the photo too. `gbrap` is what `overlay` works in.
+  /// transparency from the photo too. `gbrap` is what `overlay` works in, or
+  /// `yuva444p10` with [in10Bit]; see [mixesIn10Bit].
   @visibleForTesting
   static String buildBlurFilter(
     int videoWidth,
     int videoHeight, {
     double blurZoom = 3.0,
     double blurStrength = 1.0,
+    bool in10Bit = false,
   }) {
     final sigma = blurSigma(videoHeight, strength: blurStrength);
     final (cutWidth, zoomedWidth) = blurZoomSizes(videoWidth, blurZoom);
     final (cutHeight, zoomedHeight) = blurZoomSizes(videoHeight, blurZoom);
-    return '[0:v]format=gbrap,split=2[orig][bg];'
-        '[bg]format=rgb24,crop=$cutWidth:$cutHeight,scale=$zoomedWidth:$zoomedHeight,crop=$videoWidth:$videoHeight,gblur=sigma=$sigma[blurred];'
-        '[blurred][orig]overlay=0:0:format=gbrp[base]';
+    final (photo, opaque, mix) = in10Bit
+        ? (_to10Bit('yuva444p10'), 'yuv444p10', 'yuv444p10')
+        : ('format=gbrap', 'rgb24', 'gbrp');
+    return '[0:v]$photo,split=2[orig][bg];'
+        '[bg]format=$opaque,crop=$cutWidth:$cutHeight,scale=$zoomedWidth:$zoomedHeight,crop=$videoWidth:$videoHeight,gblur=sigma=$sigma[blurred];'
+        '[blurred][orig]overlay=0:0:format=$mix[base]';
+  }
+
+  /// Lays the photos, input 1, over the plain colour of input 0
+  /// ([solidColorSource]). With [in10Bit] that input can have any size:
+  /// stretching a small one takes less memory than a large one.
+  @visibleForTesting
+  static String buildSolidFilter(
+    int videoWidth,
+    int videoHeight, {
+    bool in10Bit = false,
+  }) {
+    if (!in10Bit) return '[0:v][1:v]overlay=shortest=1:format=gbrp[base]';
+    return '[0:v]${_to10Bit('yuv444p10')},'
+        'scale=$videoWidth:$videoHeight:flags=neighbor[colour];'
+        '[1:v]${_to10Bit('yuva444p10')}[front];'
+        '[colour][front]overlay=shortest=1:format=yuv444p10[base]';
+  }
+
+  /// Turns RGB into [format], a 10 bit one, as the video itself will have it.
+  static String _to10Bit(String format) =>
+      'scale=out_color_matrix=bt709:out_range=tv,format=$format';
+
+  /// Whether the background and the watermark of a video are mixed in 10 bit.
+  /// In RGB, `overlay` only has 8 bit, which leaves about 250 of the 880
+  /// shades that a 10 bit video gets from 16 bit frames.
+  ///
+  /// It has other 10 bit modes, but only `yuv444p10` gives every pixel its own
+  /// colour. The others move a watermark that starts at an odd pixel by one,
+  /// and mix the colours around the edge of a photo into it.
+  ///
+  /// A watermark on a transparent photo needs more. FFmpeg (9.1 too) works out
+  /// its share there with an 8 bit transparency, and the colours come out
+  /// wrong. With colours that are multiplied by the transparency beforehand
+  /// there is no share to work out.
+  ///
+  /// It takes up to a fifth more memory. iOS ends an app that takes too much,
+  /// and 8K is near that already, so an iPhone does it up to 4K.
+  @visibleForTesting
+  static bool mixesIn10Bit({
+    required FfmpegCapabilities ffmpeg,
+    required VideoFrames frames,
+    required String pixelFormat,
+    required bool hasBackground,
+    required bool hasWatermark,
+    required int videoWidth,
+    required int videoHeight,
+    bool? isPhone,
+  }) {
+    if (!ffmpeg.mixesIn10Bit) return false;
+    if (!frames.highBitDepth || !pixelFormat.contains('p10')) return false;
+    if (!hasBackground && !hasWatermark) return false;
+    if ((isPhone ?? Platform.isIOS || Platform.isAndroid) &&
+        videoWidth * videoHeight > 3840 * 2160) {
+      return false;
+    }
+    return hasBackground || !frames.hasAlpha || ffmpeg.unpremultiplies;
   }
 
   // Throttling for progress updates (max 10 updates/sec = 100ms interval)
@@ -1307,6 +1416,11 @@ class VideoUtils {
   /// (`tool/ffmpeg_linux`) and the Flatpak can run both graphs and get the same
   /// one as the system's.
   ///
+  /// With [in10Bit] (see [mixesIn10Bit]) the overlays work on 10 bit YUV
+  /// instead, and [colorOverlayFilter] has to be made for that too. The last
+  /// step then only makes fewer colour pixels of it, with the same average as
+  /// from RGB (`area`).
+  ///
   /// Pure function; all async work (loading settings, generating PNGs) must
   /// be done by the caller before invoking this.
   @visibleForTesting
@@ -1322,6 +1436,7 @@ class VideoUtils {
     bool hasLutrgb = true,
     int framesInput = 0,
     bool? systemFfmpeg,
+    bool in10Bit = false,
   }) {
     final String input = '[$framesInput:v]';
     String label = '[photo]';
@@ -1341,13 +1456,31 @@ class VideoUtils {
       final marked = watermarkFilterPart
           .replaceFirst('[0:v]', label)
           .replaceFirst('[1:v]', '[$watermarkInputIndex:v]');
+      final hasBackground = colorOverlayFilter?.isNotEmpty ?? false;
+      steps.add(
+        in10Bit
+            ? _markIn10Bit(
+                marked,
+                on: label,
+                isRgb: !hasBackground,
+                isTransparent: frames.hasAlpha && !hasBackground,
+              )
+            : '$marked:format=gbrp[marked]',
+      );
       label = '[marked]';
-      steps.add('$marked:format=gbrp$label');
     }
     // The encoder options alone don't tag the video: frames that carry no
     // colour space, like a solid background, override them. Naming the same
     // colour space for both sides changes what they say, not the pixels.
-    const toVideo = 'scale=out_color_matrix=bt709:out_range=tv';
+    var toVideo = 'scale=out_color_matrix=bt709:out_range=tv';
+    if (in10Bit) {
+      // Half as wide first, by averaging two pixels: how FFmpeg turns RGB into
+      // these formats. In one step it would blur the edges of colours.
+      if (!pixelFormat.startsWith('yuva')) {
+        label += 'scale=flags=area,format=yuv422p10le,';
+      }
+      toVideo += ':in_color_matrix=bt709:in_range=tv';
+    }
     steps.add(
       systemFfmpeg ?? Platform.isLinux
           ? '$label$toVideo,format=$pixelFormat,'
@@ -1361,6 +1494,28 @@ class VideoUtils {
       filterComplex: steps.join(';'),
       mapLabel: '[vout]',
     );
+  }
+
+  /// [marked] (see [getWatermarkFilter]) with its overlay in 10 bit; see
+  /// [mixesIn10Bit]. [on] is the label of the picture below the watermark.
+  static String _markIn10Bit(
+    String marked, {
+    required String on,
+    required bool isRgb,
+    required bool isTransparent,
+  }) {
+    final mark = '${_to10Bit('yuva444p10')}[watermark];';
+    if (isTransparent) {
+      return '${marked.replaceFirst('[watermark];$on', ',$mark'
+              '$on${_to10Bit('yuva444p10')},premultiply=inplace=1[unmarked];'
+              '[unmarked]')}'
+          ':format=yuv444p10:alpha=straight,unpremultiply=inplace=1[marked]';
+    }
+    final below = isRgb
+        ? '$on${_to10Bit('yuv444p10')}[unmarked];[unmarked]'
+        : on;
+    return '${marked.replaceFirst('[watermark];$on', ',$mark$below')}'
+        ':format=yuv444p10[marked]';
   }
 
   /// Calculates the ETA for video compilation based on frames processed.
@@ -2314,24 +2469,6 @@ class VideoUtils {
         }
       }
 
-      // Build color overlay filter prefix (transparent PNGs on solid video bg)
-      String backgroundFilter = "";
-      if (needsColorOverlay && videoBg.solidColorHex != null) {
-        // [0:v] = color source, [1:v] = concat frames → overlay → [base]
-        backgroundFilter = "[0:v][1:v]overlay=shortest=1:format=gbrp[base]";
-      } else if (needsBlurOverlay) {
-        final blurZoom = await SettingsUtil.loadBlurZoom(projectId.toString());
-        final blurStrength = await SettingsUtil.loadBlurStrength(
-          projectId.toString(),
-        );
-        backgroundFilter = buildBlurFilter(
-          videoWidth,
-          videoHeight,
-          blurZoom: blurZoom,
-          blurStrength: blurStrength,
-        );
-      }
-
       final resolution = await SettingsUtil.loadVideoResolution(
         projectId.toString(),
       );
@@ -2366,6 +2503,41 @@ class VideoUtils {
         projectOrientation,
       );
 
+      final bool in10Bit = mixesIn10Bit(
+        ffmpeg: Platform.isIOS
+            ? FfmpegCapabilities.ios
+            : const FfmpegCapabilities(),
+        frames: frames,
+        pixelFormat: pixFmt,
+        hasBackground: needsBackgroundComposite,
+        hasWatermark: watermarkFilterPart != null,
+        videoWidth: videoWidth,
+        videoHeight: videoHeight,
+      );
+
+      // Build color overlay filter prefix (transparent PNGs on solid video bg)
+      String backgroundFilter = "";
+      if (needsColorOverlay && videoBg.solidColorHex != null) {
+        // [0:v] = color source, [1:v] = concat frames → overlay → [base]
+        backgroundFilter = buildSolidFilter(
+          videoWidth,
+          videoHeight,
+          in10Bit: in10Bit,
+        );
+      } else if (needsBlurOverlay) {
+        final blurZoom = await SettingsUtil.loadBlurZoom(projectId.toString());
+        final blurStrength = await SettingsUtil.loadBlurStrength(
+          projectId.toString(),
+        );
+        backgroundFilter = buildBlurFilter(
+          videoWidth,
+          videoHeight,
+          blurZoom: blurZoom,
+          blurStrength: blurStrength,
+          in10Bit: in10Bit,
+        );
+      }
+
       // Build combined filter chain
       final filterResult = buildFilterChain(
         colorOverlayFilter: backgroundFilter.isNotEmpty
@@ -2379,9 +2551,11 @@ class VideoUtils {
         frames: frames.only(videoPaths),
         videoWidth: videoWidth,
         videoHeight: videoHeight,
+        in10Bit: in10Bit,
       );
       LogService.instance.log(
-        "[VIDEO] Filter chain length: ${filterResult.filterComplex.length}",
+        "[VIDEO] Filter chain length: ${filterResult.filterComplex.length}, "
+        "overlays in ${in10Bit ? '10' : '8'} bit",
       );
 
       final String listPath = await _writeConcatList(videoPaths, framerate);
@@ -2417,7 +2591,7 @@ class VideoUtils {
       final int outFps = outputFps(framerate);
       final String colorSourceInput =
           needsColorOverlay && videoBg.solidColorHex != null
-          ? '-f lavfi -i "${solidColorSource(videoBg.solidColorHex!, videoWidth, videoHeight, framerate)}" '
+          ? '-f lavfi -i "${solidColorSource(videoBg.solidColorHex!, videoWidth, videoHeight, framerate, in10Bit: in10Bit)}" '
           : '';
 
       // -fps_mode is the current spelling of -vsync, which FFmpeg 9 no longer
@@ -3631,6 +3805,23 @@ class VideoUtils {
       "[VIDEO] Resolution: $resolution, Codec: ${codec.name}, Bitrate: ${kbps}k",
     );
 
+    // Video encoding settings based on codec model
+    final pixFmt = codec.pixelFormatForSource(
+      highBitDepth: frames.highBitDepth,
+    );
+    final List<String> encoders = codec.encoders(pixFmt);
+
+    final ffmpeg = await _ffmpegCapabilitiesOf(ffmpegExe);
+    final bool in10Bit = mixesIn10Bit(
+      ffmpeg: ffmpeg,
+      frames: frames,
+      pixelFormat: pixFmt,
+      hasBackground: needsColorOverlay || needsBlurOverlay,
+      hasWatermark: watermarkFilterPart != null,
+      videoWidth: videoWidth,
+      videoHeight: videoHeight,
+    );
+
     // Build FFmpeg arguments
     final args = <String>['-y'];
 
@@ -3640,7 +3831,13 @@ class VideoUtils {
         '-f',
         'lavfi',
         '-i',
-        solidColorSource(videoBg.solidColorHex!, videoWidth, videoHeight, fps),
+        solidColorSource(
+          videoBg.solidColorHex!,
+          videoWidth,
+          videoHeight,
+          fps,
+          in10Bit: in10Bit,
+        ),
       ]);
     }
 
@@ -3662,7 +3859,11 @@ class VideoUtils {
     // Build filter_complex via shared filter chain builder
     final String? backgroundFilterStr;
     if (needsColorOverlay) {
-      backgroundFilterStr = '[0:v][1:v]overlay=shortest=1:format=gbrp[base]';
+      backgroundFilterStr = buildSolidFilter(
+        videoWidth,
+        videoHeight,
+        in10Bit: in10Bit,
+      );
     } else if (needsBlurOverlay) {
       final blurZoom = await SettingsUtil.loadBlurZoom(projectId.toString());
       final blurStrength = await SettingsUtil.loadBlurStrength(
@@ -3673,16 +3874,11 @@ class VideoUtils {
         videoHeight,
         blurZoom: blurZoom,
         blurStrength: blurStrength,
+        in10Bit: in10Bit,
       );
     } else {
       backgroundFilterStr = null;
     }
-
-    // Video encoding settings based on codec model
-    final pixFmt = codec.pixelFormatForSource(
-      highBitDepth: frames.highBitDepth,
-    );
-    final List<String> encoders = codec.encoders(pixFmt);
 
     final filterResult = buildFilterChain(
       colorOverlayFilter: backgroundFilterStr,
@@ -3696,6 +3892,7 @@ class VideoUtils {
       videoHeight: videoHeight,
       // On Windows any FFmpeg on the PATH stands in if ours cannot be used.
       hasLutrgb: !frames.hasDisplayP3 || await _ffmpegHas(ffmpegExe, 'lutrgb'),
+      in10Bit: in10Bit,
     );
     // The graph goes to ffmpeg in a file: with a date stamp it can be far
     // longer than the OS allows on a command line. Deleted with the concat
@@ -3704,7 +3901,6 @@ class VideoUtils {
     // builds) the simple-graph path gives the first photo one frame too few
     // below 10 photos/s.
     String? graphFile;
-    final ffmpeg = await _ffmpegCapabilitiesOf(ffmpegExe);
     final (:inputArgs, :graph) = ffmpeg.withSecondInput(
       filterResult.filterComplex,
       inputCount: args.where((arg) => arg == '-i').length,
@@ -3718,7 +3914,8 @@ class VideoUtils {
     args.addAll(filterGraphArgs(graph, option, graphFile));
     LogService.instance.log(
       "[VIDEO] Filter graph: ${graph.length} chars, "
-      "${graphFile != null ? 'passed in $graphFile' : 'passed inline'}",
+      "${graphFile != null ? 'passed in $graphFile' : 'passed inline'}, "
+      "overlays in ${in10Bit ? '10' : '8'} bit",
     );
     args.addAll(['-map', filterResult.mapLabel]);
 

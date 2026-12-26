@@ -30,8 +30,17 @@ Future<String?> videoPixelFormat(File video) async {
   return name == null ? null : String.fromCharCodes(name);
 }
 
-/// Asks the server for the pixel format instead of the pictures.
+/// The brightness and the transparency of every pixel of [video], picture after
+/// picture: first the Y values of one, then its alpha values. They have 16 bits,
+/// so the steps of a 10 bit video are 64 apart. Null as for [decodeVideo].
+Future<Uint16List?> decodeBrightness(File video) async {
+  final values = await _ask(video, _decodeBrightness, query: _brightnessQuery);
+  return values == null ? null : Uint16List.sublistView(values);
+}
+
+/// What the server is asked for instead of the pictures.
 const String _formatQuery = 'pixel-format';
+const String _brightnessQuery = 'brightness';
 
 Future<Uint8List?> _ask(
   File video,
@@ -54,15 +63,28 @@ String? get _ffmpeg =>
     Platform.environment['VIDEO_DECODER_FFMPEG'] ??
     (Platform.isLinux ? 'ffmpeg' : null);
 
-Future<Uint8List> _decode(String ffmpeg, File video) async {
+Future<Uint8List> _decode(String ffmpeg, File video) => _decodeWith(
+  ffmpeg,
+  video,
+  'scale=iw/4:ih/4:flags=area:in_color_matrix=bt709:in_range=tv,format=rgba',
+);
+
+/// yuva444p16 keeps the values of every format the app makes, moved up to 16
+/// bits. Its two colour planes are left out.
+Future<Uint8List> _decodeBrightness(String ffmpeg, File video) => _decodeWith(
+  ffmpeg,
+  video,
+  'format=yuva444p16le,split[a][b];[a]extractplanes=y[y];'
+  '[b]extractplanes=a[t];[y][t]vstack',
+);
+
+Future<Uint8List> _decodeWith(String ffmpeg, File video, String filters) async {
   Future<ProcessResult> decode(String modeOption) => Process.run(ffmpeg, [
     '-v', 'error', //
     // FFmpeg's own VP9 decoder leaves the transparency out.
     if (video.path.endsWith('.webm')) ...['-c:v', 'libvpx-vp9'],
     '-i', video.path, modeOption, 'passthrough', //
-    '-vf',
-    'scale=iw/4:ih/4:flags=area:in_color_matrix=bt709:in_range=tv,format=rgba',
-    '-f', 'rawvideo', '-', //
+    '-vf', filters, '-f', 'rawvideo', '-', //
   ], stdoutEncoding: null);
 
   var result = await decode('-fps_mode');
@@ -131,9 +153,11 @@ Future<void> main() async {
       final name = request.uri.pathSegments.last;
       final video = File.fromUri(dir.uri.resolve(name));
       await video.writeAsBytes(await _read(request));
-      final read = request.uri.query == _formatQuery
-          ? _readPixelFormat
-          : _decode;
+      final read = switch (request.uri.query) {
+        _formatQuery => _readPixelFormat,
+        _brightnessQuery => _decodeBrightness,
+        _ => _decode,
+      };
       response.add(await read(ffmpeg, video));
     } catch (e) {
       response.statusCode = HttpStatus.internalServerError;

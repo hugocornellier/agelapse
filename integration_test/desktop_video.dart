@@ -21,6 +21,7 @@ import 'video_frame_timing_test.dart' as video_frame_timing_tests;
 import 'crash_loop_guard_test.dart' as crash_loop_guard_tests;
 import 'frame_colour_test.dart' as frame_colour_tests;
 import 'mixed_frames_test.dart' as mixed_frames_tests;
+import 'overlay_precision_test.dart' as overlay_precision_tests;
 import 'date_stamp_large_library_test.dart' as date_stamp_large_library_tests;
 import 'linux_libmpv_test.dart' as linux_libmpv_tests;
 
@@ -39,6 +40,7 @@ void main() {
   crash_loop_guard_tests.main();
   frame_colour_tests.main();
   mixed_frames_tests.main();
+  overlay_precision_tests.main();
   date_stamp_large_library_tests.main();
   linux_libmpv_tests.main();
 }
