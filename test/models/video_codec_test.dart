@@ -331,7 +331,11 @@ void main() {
     });
 
     group('codecTag', () {
-      // codecTag is platform-dependent, so test the known values
+      test('HEVC is tagged hvc1 on every platform', () {
+        // Without a tag FFmpeg writes hev1, which Apple players refuse.
+        expect(VideoCodec.hevc.codecTag, '-tag:v hvc1');
+      });
+
       test('non-h264/hevc codecs have empty tag', () {
         expect(VideoCodec.prores422.codecTag, '');
         expect(VideoCodec.prores422hq.codecTag, '');
