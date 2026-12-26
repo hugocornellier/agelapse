@@ -110,7 +110,7 @@ For previous releases, see the [full changelog](https://agelapse.com/docs/change
 | iOS      |        | ✅    | App Store            |
 | Android  | ✅     | ✅    | `.apk`               |
 
-The `.deb` and `.tar.gz` need Ubuntu 24.04, Debian 13 or another system with glibc 2.38 and GLib 2.80 or newer. The `.flatpak` does not.
+The `.deb` and `.tar.gz` need Ubuntu 22.04, Debian 12 or another system with glibc 2.35 or newer. The `.flatpak` does not.
 
 ## Development Setup
 

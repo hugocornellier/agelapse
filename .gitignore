@@ -41,3 +41,6 @@ STABILIZATION_OPTIMIZATION_PLAN.md
 __MACOSX/
 **/__MACOSX/
 /temp/
+
+# Linux release build (tool/linux_build)
+/.linux_build/

@@ -182,17 +182,15 @@ jobs:
         uses: ./.github/actions/install-linux-deps
         with:
           packages: >-
-            clang cmake ninja-build pkg-config
-            libgtk-3-dev
-            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-            libmpv-dev libheif-dev libpng-dev libturbojpeg0-dev
-            flatpak flatpak-builder
+            flatpak flatpak-builder patchelf
 
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           flutter-version: 3.50.4
           cache: true
+          # Plugin libraries are replaced in it below.
+          pub-cache: false
 
       - name: Install dependencies
         run: flutter pub get --enforce-lockfile
@@ -203,17 +201,25 @@ jobs:
           platform: linux
           dest: build/linux/x64/release
 
+      # The app is built in the oldest system it supports, see
+      # tool/linux_build/Dockerfile.
+      - name: Cache rebuilt plugin libraries
+        uses: actions/cache@v6
+        with:
+          path: .linux_build/plugin_libs
+          key: linux-plugin-libs-${{ hashFiles('tool/linux_build/**', 'pubspec.lock') }}
+
+      - name: Rebuild plugin libraries that need a newer system
+        run: tool/linux_build/run.sh tool/linux_build/plugin_libs.sh
+
       - name: Build Linux release
         run: |
           for attempt in 1 2 3; do
-            flutter build linux --release --build-name=${{ needs.prepare.outputs.version }} --build-number=${{ needs.prepare.outputs.build_number }} && exit 0
+            tool/linux_build/run.sh flutter build linux --release --build-name=${{ needs.prepare.outputs.version }} --build-number=${{ needs.prepare.outputs.build_number }} && exit 0
             echo "flutter build linux attempt $attempt failed, retrying in $((attempt * 30))s..."
             [ "$attempt" -eq 3 ] && exit 1
             sleep $((attempt * 30))
           done
-
-      - name: Install patchelf
-        run: sudo apt-get install -y patchelf
 
       # --- .deb package ---
       - name: Install Fastforge
@@ -224,9 +230,11 @@ jobs:
           sed -i "s/^version: .*/version: \"${{ needs.prepare.outputs.version }}\"/" linux/packaging/deb/make_config.yaml
 
       - name: Build .deb package
-        run: |
-          export PATH="$PATH:$HOME/.pub-cache/bin"
-          fastforge package --platform linux --targets deb
+        run: tool/linux_build/run.sh fastforge package --platform linux --targets deb
+
+      # In the build system, which is the oldest one the app supports.
+      - name: Check that nothing in the app needs a newer system
+        run: tool/linux_build/run.sh tool/linux_build/starts_here.sh build/linux/x64/release/bundle
 
       # Bundled libraries carry either no RUNPATH at all or one baked to the CI
       # checkout path, and RUNPATH is not inherited by transitive dependencies,
@@ -263,9 +271,9 @@ jobs:
           normalize build/linux/x64/release/bundle/lib
 
           # Prove $ORIGIN actually expands, rather than trusting that setting it
-          # was enough. libde265 is installed system-wide on this runner, so if
-          # RUNPATH were not working this would silently resolve to /lib and the
-          # defect would reach the smoke jobs again.
+          # was enough. Where libde265 is installed system-wide, a RUNPATH that
+          # does not work would silently resolve to /lib and the defect would
+          # reach the smoke jobs again.
           RESOLVED=$(ldd build/linux/x64/release/bundle/lib/libheif.so.1 |
             awk '/libde265/ {print $3}')
           case "$RESOLVED" in
@@ -781,6 +789,41 @@ jobs:
             --heic assets/test_fixtures/sample-heic.HEIC \
             --expect ok --expect-libheif-under "$PWD/$LIB"
 
+  # The runner is newer than the oldest systems the packages are for
+  # (tool/linux_build/Dockerfile), so those get a container each.
+  smoke-linux-oldest:
+    name: Smoke Linux on ${{ matrix.system }}
+    needs: [prepare, build-linux]
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.system }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["ubuntu:22.04", "debian:12"]
+    steps:
+      - name: Download Debian package
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-deb
+          path: package
+
+      - name: Install and launch
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -y
+          apt-get install -y --no-install-recommends dbus xauth xvfb
+          apt-get install -y --no-install-recommends ./package/*.deb
+          STATUS=0
+          timeout --signal=TERM --kill-after=10s 20s \
+            dbus-run-session -- xvfb-run -a /usr/bin/agelapse || STATUS=$?
+          if [ "$STATUS" -ne 124 ]; then
+            echo "::error::The app exited before the 20-second startup window completed (code $STATUS)."
+            exit 1
+          fi
+
   publish-release:
     name: Publish GitHub Release
     needs:
@@ -790,6 +833,7 @@ jobs:
       - smoke-windows-installer
       - smoke-linux-packages
       - smoke-linux-heic
+      - smoke-linux-oldest
     runs-on: ubuntu-24.04
     permissions:
       contents: write
