@@ -15,6 +15,7 @@ import 'package:path/path.dart' as p;
 import 'package:image/image.dart' as img;
 
 import 'test_utils.dart';
+import 'video_decoder.dart';
 
 /// The codec tag of the video track in the MP4 or MOV file [bytes], like
 /// `avc1`: the type of the first sample entry in its `stsd` box.
@@ -82,8 +83,9 @@ void main() {
       String orientation,
       int width,
       int height,
-      int frameCount,
-    ) async {
+      int frameCount, {
+      bool sixteenBit = false,
+    }) async {
       final stabDir = await DirUtils.getStabilizedDirPath(projectId);
       final orientationDir = Directory(p.join(stabDir, orientation));
       await orientationDir.create(recursive: true);
@@ -100,7 +102,9 @@ void main() {
         );
         img.fill(image, color: color);
 
-        final pngBytes = img.encodePng(image);
+        final pngBytes = img.encodePng(
+          sixteenBit ? image.convert(format: img.Format.uint16) : image,
+        );
         await File(framePath).writeAsBytes(pngBytes);
 
         await DB.instance.addPhoto(
@@ -129,8 +133,9 @@ void main() {
       String orientation,
       int width,
       int height,
-      int frameCount,
-    ) async {
+      int frameCount, {
+      bool sixteenBit = false,
+    }) async {
       final stabDir = await DirUtils.getStabilizedDirPath(projectId);
       final orientationDir = Directory(p.join(stabDir, orientation));
       await orientationDir.create(recursive: true);
@@ -158,7 +163,9 @@ void main() {
           }
         }
 
-        final pngBytes = img.encodePng(image);
+        final pngBytes = img.encodePng(
+          sixteenBit ? image.convert(format: img.Format.uint16) : image,
+        );
         await File(framePath).writeAsBytes(pngBytes);
 
         await DB.instance.addPhoto(
@@ -182,7 +189,8 @@ void main() {
     }
 
     /// Helper to create a project, set codec + settings, compile, and verify output.
-    Future<void> runCodecTest({
+    /// Returns the video.
+    Future<File> runCodecTest({
       required WidgetTester tester,
       required String testName,
       required VideoCodec codec,
@@ -191,6 +199,7 @@ void main() {
       required int width,
       required int height,
       bool transparent = false,
+      bool sixteenBit = false,
       VideoBackground? videoBackground,
       required void Function(int id) setProjectId,
     }) async {
@@ -234,9 +243,23 @@ void main() {
 
       // Create frames
       if (transparent) {
-        await setupTransparentFrames(projectId, orientation, width, height, 3);
+        await setupTransparentFrames(
+          projectId,
+          orientation,
+          width,
+          height,
+          3,
+          sixteenBit: sixteenBit,
+        );
       } else {
-        await setupOpaqueFrames(projectId, orientation, width, height, 3);
+        await setupOpaqueFrames(
+          projectId,
+          orientation,
+          width,
+          height,
+          3,
+          sixteenBit: sixteenBit,
+        );
       }
 
       // Compile video
@@ -289,6 +312,7 @@ void main() {
       if (expectedTag != null) {
         expect(videoTag(await videoFile.readAsBytes()), expectedTag);
       }
+      return videoFile;
     }
 
     // ===== H.264 Tests =====
@@ -383,6 +407,67 @@ void main() {
         setProjectId: (id) => testProjectId = id,
       );
     });
+
+    // ===== Bit Depth Tests =====
+    // FFmpeg does not fail when an encoder lacks the format it is asked for: it
+    // takes another one. So the format is read out of the finished video.
+
+    for (final codec in VideoCodec.values) {
+      for (final sixteenBit in [false, true]) {
+        final photos = sixteenBit ? '16 bit' : '8 bit';
+        testWidgets('${codec.displayName} bit depth, $photos photos', (
+          tester,
+        ) async {
+          final transparent = codec.supportsAlpha;
+          final offered = VideoCodec.availableCodecs(
+            isTransparentVideo: transparent,
+          );
+          if (!offered.contains(codec)) {
+            markTestSkipped(
+              'The app does not offer ${codec.displayName} on '
+              '${Platform.operatingSystem}',
+            );
+            return;
+          }
+          final video = await runCodecTest(
+            tester: tester,
+            testName: '${codec.displayName} $photos',
+            codec: codec,
+            resolution: '1080p',
+            orientation: 'landscape',
+            width: 1920,
+            height: 1080,
+            transparent: transparent,
+            sixteenBit: sixteenBit,
+            videoBackground: transparent
+                ? const VideoBackground.transparent()
+                : null,
+            setProjectId: (id) => testProjectId = id,
+          );
+          final format = await videoPixelFormat(video);
+          if (format == null) {
+            markTestSkipped('No decoder to read the pixel format with');
+            return;
+          }
+          expect(format, switch (codec) {
+            VideoCodec.h264 => 'yuv420p',
+            VideoCodec.hevc when sixteenBit => 'yuv420p10le',
+            // Apple's software encoder, used where the hardware one is missing
+            // or fails, makes 10 bit videos of 8 bit pictures.
+            VideoCodec.hevc when Platform.isMacOS || Platform.isIOS => anyOf(
+              'yuv420p',
+              'yuv420p10le',
+            ),
+            VideoCodec.hevc => 'yuv420p',
+            VideoCodec.prores422 || VideoCodec.prores422hq => 'yuv422p10le',
+            // Made from 10 bit pictures. ProRes does not store that number, and
+            // FFmpeg reads every 4444 video as 12 bit.
+            VideoCodec.prores4444 => 'yuva444p12le',
+            VideoCodec.vp9 => 'yuva420p',
+          });
+        });
+      }
+    }
 
     // ===== ProRes 422 Tests =====
 
