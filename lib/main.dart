@@ -30,6 +30,7 @@ import '../theme/theme.dart';
 import '../services/database_import_ffi.dart';
 import '../services/shared_photo_storage.dart';
 import '../utils/dir_utils.dart';
+import '../utils/navigator_key.dart';
 import '../utils/platform_utils.dart';
 import '../utils/project_utils.dart';
 import '../screens/create_project_page.dart';
@@ -37,9 +38,6 @@ import '../utils/test_mode.dart' as test_config;
 import '../utils/window_utils.dart';
 import 'constants/window_constants.dart';
 import 'styles/styles.dart';
-
-/// Global navigator key for menu bar actions.
-final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
 /// Tracks whether window manager has been initialized (for aggregator test
 /// runs where main() is called multiple times in the same process).

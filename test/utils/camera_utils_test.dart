@@ -31,14 +31,6 @@ void main() {
       expect(CameraUtils.saveImageToFileSystem, isA<Function>());
     });
 
-    test('saveToGallery method exists', () {
-      expect(CameraUtils.saveToGallery, isA<Function>());
-    });
-
-    test('saveImageToGallery method exists', () {
-      expect(CameraUtils.saveImageToGallery, isA<Function>());
-    });
-
     test('savePhoto method exists', () {
       expect(CameraUtils.savePhoto, isA<Function>());
     });
@@ -85,10 +77,6 @@ void main() {
       expect(CameraUtils.readBytesInIsolate is Function, isTrue);
       // ignore: unnecessary_type_check
       expect(CameraUtils.saveImageToFileSystem is Function, isTrue);
-      // ignore: unnecessary_type_check
-      expect(CameraUtils.saveToGallery is Function, isTrue);
-      // ignore: unnecessary_type_check
-      expect(CameraUtils.saveImageToGallery is Function, isTrue);
       // ignore: unnecessary_type_check
       expect(CameraUtils.savePhoto is Function, isTrue);
     });

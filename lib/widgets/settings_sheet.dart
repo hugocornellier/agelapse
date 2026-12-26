@@ -22,9 +22,11 @@ import '../styles/styles.dart';
 import '../models/reminder_time.dart';
 import '../models/video_background.dart';
 import '../models/video_codec.dart';
+import '../utils/camera_roll.dart';
 import '../utils/colour_profile.dart';
 import '../utils/dir_utils.dart';
 import '../utils/linked_source_utils.dart';
+import '../utils/navigator_key.dart';
 import '../utils/platform_utils.dart';
 import '../utils/settings_utils.dart';
 import '../utils/stabilizer_utils/stabilizer_utils.dart';
@@ -122,6 +124,7 @@ class SettingsSheetState extends State<SettingsSheet> {
 
   bool _isDefaultProject = false;
   bool _saveToCameraRoll = false;
+  int _cameraRollTaps = 0;
   bool _cameraMirror = false;
 
   // Android shared photo storage (issue #29).
@@ -3752,11 +3755,31 @@ class SettingsSheetState extends State<SettingsSheet> {
       title: 'Save to camera roll',
       value: _saveToCameraRoll,
       showDivider: true,
-      onChanged: (bool value) async {
-        setState(() => _saveToCameraRoll = value);
-        await _saveGlobalSetting('save_to_camera_roll', value.toString());
-      },
+      onChanged: _setSaveToCameraRoll,
     );
+  }
+
+  /// Turning it on asks for the permission first and is saved after the answer.
+  /// Turning it off while the question is open wins.
+  Future<void> _setSaveToCameraRoll(bool value) async {
+    final tap = ++_cameraRollTaps;
+    setState(() => _saveToCameraRoll = value);
+    if (value) {
+      final access = await CameraRoll.requestAccess();
+      if (tap != _cameraRollTaps) return;
+      if (access == CameraRollAccess.refused) {
+        setStateIfMounted(() => _saveToCameraRoll = false);
+        await _saveGlobalSetting(CameraRoll.settingKey, 'false');
+        final BuildContext? dialogContext = mounted
+            ? context
+            : navigatorKey.currentContext;
+        if (dialogContext != null && dialogContext.mounted) {
+          await CameraRoll.showTurnedOff(dialogContext);
+        }
+        return;
+      }
+    }
+    await _saveGlobalSetting(CameraRoll.settingKey, value.toString());
   }
 
   Widget _buildProjectOrientationDropdown() {

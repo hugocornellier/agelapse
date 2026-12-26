@@ -48,7 +48,8 @@ AgeLapse takes a raw photo, detects a set of landmarks on the person (eyes for f
 - Photos that are already stabilized are left as they are. New photos use the updated models.
 
 #### Bug Fixes
-- "Save to camera roll" works again on iPhone and Android. If you turned it on earlier, new photos are now copied to your gallery. You can turn it off in Settings > Camera.
+- "Save to camera roll" works again on iPhone and Android. If you turned it on earlier, new photos are now copied to your gallery. You can turn it off in Settings > Camera. AgeLapse now asks for permission when it needs it, and tells you if it was refused. On iPhone, copies go to the "AgeLapse Exports" album only if AgeLapse has full access to your photos. Otherwise you find them in Recents.
+- The save button in the photo preview said "Saved to Photos" even when the photo was not saved. It now says what happened.
 - Settings switches that jumped back after a tap, and settings that did not show the saved value (notifications, watermark opacity, framerate).
 
 ### v2.8.0 (December 2026)

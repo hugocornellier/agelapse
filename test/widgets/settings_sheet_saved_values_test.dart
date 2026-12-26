@@ -1,21 +1,24 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:agelapse/services/database_helper.dart';
 import 'package:agelapse/services/theme_provider.dart';
 import 'package:agelapse/theme/theme.dart';
 import 'package:agelapse/utils/dir_utils.dart';
-import 'package:agelapse/utils/platform_utils.dart';
+import 'package:agelapse/utils/navigator_key.dart';
 import 'package:agelapse/utils/test_mode.dart' as test_config;
 import 'package:agelapse/widgets/custom_app_bar.dart';
 import 'package:agelapse/widgets/setting_list_tile.dart';
 import 'package:agelapse/widgets/settings_sheet.dart';
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoSwitch;
-import 'package:flutter/services.dart' show MethodChannel;
+import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 import 'package:provider/provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../helpers/fake_phone.dart';
 
 /// The settings sheet has to show what is saved: when it opens, right after a
 /// tap, and after the sheet has been rebuilt for any other reason.
@@ -30,6 +33,7 @@ void main() {
   late Database db;
   late int projectId;
   late String testDocs;
+  late FakePhone fakePhone;
 
   setUpAll(() async {
     test_config.isTestMode = true;
@@ -52,13 +56,14 @@ void main() {
   });
 
   setUp(() async {
+    fakePhone = FakePhone();
     messenger.setMockMethodCallHandler(paths, (call) async => testDocs);
     await db.delete('Setting');
     projectId = await DB.instance.addProject('Cat', 'cat', 1);
   });
 
   tearDown(() {
-    debugIsMobileOverride = null;
+    fakePhone.remove();
     messenger.setMockMethodCallHandler(paths, null);
   });
 
@@ -99,7 +104,7 @@ void main() {
     bool phone = false,
     String? section,
   }) async {
-    if (phone) debugIsMobileOverride = true;
+    if (phone) fakePhone.install();
     tester.view.physicalSize = const Size(1400, 2400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -108,6 +113,7 @@ void main() {
         create: (_) => ThemeProvider('dark', const MaterialTheme(TextTheme())),
         child: Consumer<ThemeProvider>(
           builder: (context, theme, child) => MaterialApp(
+            navigatorKey: navigatorKey,
             theme: theme.lightTheme,
             darkTheme: theme.darkTheme,
             themeMode: theme.flutterThemeMode,
@@ -264,6 +270,97 @@ void main() {
       expect(shown(tester, title), !before, reason: 'after opening it again');
     });
   }
+
+  group('Save to camera roll, Android 9', () {
+    const title = 'Save to camera roll', key = 'save_to_camera_roll';
+    final notice = find.textContaining('is now off');
+
+    Future<String?> stored(WidgetTester tester) =>
+        saved(tester, key, DB.globalSettingFlag);
+
+    /// Opens the sheet and turns the switch on; the question stays open.
+    Future<void> turnOn(WidgetTester tester) async {
+      fakePhone
+        ..androidVersion = 28
+        ..open = Completer();
+      await openSheet(tester, phone: true);
+      await tapSwitch(tester, title);
+      expect(fakePhone.asked, [storage]);
+      expect(shown(tester, title), isTrue, reason: 'on at once');
+      expect(await stored(tester), isNot('true'), reason: 'not answered yet');
+    }
+
+    Future<void> answer(WidgetTester tester, int answer) async {
+      fakePhone.answer = answer;
+      fakePhone.open!.complete();
+      await settle(tester);
+    }
+
+    testWidgets('allowed: on', (tester) async {
+      await turnOn(tester);
+      await answer(tester, granted);
+      expect(shown(tester, title), isTrue);
+      expect(await stored(tester), 'true');
+      expect(notice, findsNothing);
+    });
+
+    testWidgets('refused: off again, and one dialog', (tester) async {
+      await turnOn(tester);
+      // As after a tap before the sheet had read a stored "on".
+      await tester.runAsync(() => DB.instance.setSettingByTitle(key, 'true'));
+      await answer(tester, denied);
+      expect(shown(tester, title), isFalse);
+      expect(await stored(tester), 'false');
+      expect(notice, findsOneWidget);
+    });
+
+    testWidgets('an error: on, the next photo asks again', (tester) async {
+      fakePhone
+        ..androidVersion = 28
+        ..broken = PlatformException(code: 'boom');
+      await openSheet(tester, phone: true);
+      await tapSwitch(tester, title);
+      expect(shown(tester, title), isTrue);
+      expect(await stored(tester), 'true');
+      expect(notice, findsNothing);
+    });
+
+    testWidgets('on, off, on while asked, then refused: off', (tester) async {
+      await turnOn(tester);
+      await tapSwitch(tester, title);
+      await tapSwitch(tester, title);
+      expect(shown(tester, title), isTrue);
+      expect(await stored(tester), 'false', reason: 'still not answered');
+      await answer(tester, denied);
+      expect(shown(tester, title), isFalse);
+      expect(await stored(tester), 'false');
+      expect(notice, findsOneWidget);
+    });
+
+    for (final (name, reply) in [('allowed', granted), ('refused', denied)]) {
+      testWidgets('turned off while asked, then $name: off, no dialog', (
+        tester,
+      ) async {
+        await turnOn(tester);
+        await tapSwitch(tester, title);
+        await answer(tester, reply);
+        expect(shown(tester, title), isFalse);
+        expect(await stored(tester), 'false');
+        expect(notice, findsNothing);
+      });
+
+      testWidgets('sheet closed while asked, then $name', (tester) async {
+        await turnOn(tester);
+        navigatorKey.currentState!.pop();
+        await settle(tester);
+        expect(find.byType(SettingsSheet), findsNothing);
+        await answer(tester, reply);
+        final allowed = reply == granted;
+        expect(await stored(tester), '$allowed');
+        expect(notice, allowed ? findsNothing : findsOneWidget);
+      });
+    }
+  });
 
   testWidgets('Set as default project: a tap stays, on screen and saved', (
     tester,
