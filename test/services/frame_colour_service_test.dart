@@ -331,10 +331,10 @@ void main() {
     expect(await setting(), '2000');
 
     final isP3 = frameSpace == FrameColour.displayP3;
-    expect(
-      await service.prepareForVideo(framesDir, isCancelled: () => false),
-      isP3,
-    );
+    final video = await service.prepareForVideo([
+      for (final timestamp in [1000, 2000, 3000]) frame(timestamp).path,
+    ], isCancelled: () => false);
+    expect(video?.hasDisplayP3, isP3);
     expect(
       await readFileFrameColour(frame(2000).path),
       isP3 ? FrameColour.srgb : isNull,
@@ -508,8 +508,9 @@ void main() {
       await File(
         p.join(dir.path, '1000.png'),
       ).writeAsBytes(tagFrame(oldFrame, FrameColour.displayP3));
-      Future<bool?> prepare() =>
-          service.prepareForVideo(dir.path, isCancelled: () => false);
+      Future<bool?> prepare() async => (await service.prepareForVideo([
+        for (final f in dir.listSync()) f.path,
+      ], isCancelled: () => false))?.hasDisplayP3;
       expect(await prepare(), frameSpace == FrameColour.displayP3);
 
       // The workers have the real disk. This name is too long for a file next
