@@ -11,8 +11,8 @@ import 'package:path/path.dart' as path;
 /// the replacement.
 ///
 /// Windows cannot replace a file while something reads it. This then waits for
-/// up to 1.5 seconds. After that it throws, or writes into the old file when
-/// [mayOverwrite], which Windows does allow.
+/// up to 1.5 seconds. A file that cannot be replaced is left and this throws,
+/// or it is written into directly when [mayOverwrite], which may still work.
 Future<bool> replaceFile(
   String target,
   Uint8List bytes, {
@@ -32,15 +32,16 @@ Future<bool> replaceFile(
           await temp.rename(target);
           return true;
         } on FileSystemException catch (e) {
-          final isLastWait = wait == 1600;
-          if (!_isInUse(e) || isLastWait && !mayOverwrite) rethrow;
-          if (!isLastWait) {
-            await Future<void>.delayed(Duration(milliseconds: wait));
+          if (e is PathNotFoundException) rethrow;
+          if (wait == 1600 || !_isInUse(e)) {
+            if (!mayOverwrite) rethrow;
+            break;
           }
+          await Future<void>.delayed(Duration(milliseconds: wait));
         }
       }
-      await File(target).writeAsBytes(bytes, flush: true);
       await _deleteQuietly(temp);
+      await File(target).writeAsBytes(bytes, flush: true);
       return true;
     } on FileSystemException catch (e) {
       // [deleteUnfinishedFrames] took it for an old one: the clock was set.
