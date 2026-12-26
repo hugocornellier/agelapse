@@ -7,7 +7,6 @@ import 'package:agelapse/services/database_helper.dart';
 import 'package:agelapse/services/database_import_ffi.dart';
 import 'package:agelapse/utils/colour_profile.dart';
 import 'package:agelapse/utils/dir_utils.dart';
-import 'package:agelapse/utils/settings_utils.dart';
 import 'package:agelapse/utils/test_mode.dart' as test_config;
 import 'package:agelapse/utils/video_utils.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -50,6 +49,7 @@ void main() {
     [180, 200, 90],
   ];
   const videoBackground = [16, 32, 48];
+  const markOpacity = 0.7;
 
   int? projectId;
 
@@ -127,6 +127,9 @@ void main() {
       await DB.instance.setSettingByTitle(key, value, '$id');
     }
     if (c.watermark) {
+      // All projects share these two.
+      await DB.instance.setSettingByTitle('watermark_position', 'lower left');
+      await DB.instance.setSettingByTitle('watermark_opacity', '$markOpacity');
       final mark = File(await DirUtils.getWatermarkFilePath(id));
       await mark.parent.create(recursive: true);
       final white = img.Image(width: 200, height: 120, numChannels: 4);
@@ -195,7 +198,7 @@ void main() {
     );
   }
 
-  void expectPictures(Uint8List pixels, _Case c, double markOpacity) {
+  void expectPictures(Uint8List pixels, _Case c) {
     const w = width ~/ 4, h = height ~/ 4, frameSize = w * h * 4;
     expect(pixels.length % frameSize, 0);
     final count = pixels.length ~/ frameSize;
@@ -269,10 +272,6 @@ void main() {
 
   for (final c in _cases) {
     testWidgets(c.name, (tester) async {
-      if (c.smallPhoto != null && Platform.isLinux) {
-        markTestSkipped('FFmpeg 7.1 and 8.0 can lose photos here');
-        return;
-      }
       final transparent = c.background == _Background.transparent;
       final codecs = VideoCodec.availableCodecs(
         isTransparentVideo: transparent,
@@ -309,8 +308,7 @@ void main() {
         markTestSkipped('No decoder: the pictures were not checked');
         return;
       }
-      final opacity = await SettingsUtil.loadWatermarkOpacity();
-      expectPictures(pictures, c, double.parse(opacity));
+      expectPictures(pictures, c);
     }, timeout: const Timeout(Duration(minutes: 5)));
   }
 }

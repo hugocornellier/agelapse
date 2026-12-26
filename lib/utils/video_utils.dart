@@ -911,8 +911,9 @@ class VideoUtils {
   /// every frame without loss. Frames that have it already pass untouched.
   ///
   /// The frames of a project all have the size of the video, as new settings
-  /// delete the old ones. One that has not is only fitted to it as a safeguard,
-  /// and not by every FFmpeg: 7.1 and 8.0 can lose photos then.
+  /// delete the old ones. One that has not is fitted to it as a safeguard. The
+  /// size has to be named for that: FFmpeg 7.1 and 8.0 may set the graph up
+  /// from a later photo.
   ///
   /// Without [hasLutrgb], [_roughFromDisplayP3] is a scaler of its own, which
   /// has nothing to do for an sRGB frame. One scaler for all of it would make its
