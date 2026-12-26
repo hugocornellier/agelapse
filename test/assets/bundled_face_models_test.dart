@@ -51,8 +51,9 @@ void main() {
   });
 
   test('pubspec.yaml lists the folder as an asset', () {
-    final pubspec = File('pubspec.yaml').readAsStringSync();
-    expect(pubspec, contains('    - $_dir/\n'));
+    // Lines, not text: a Windows checkout ends them with \r\n.
+    final pubspec = File('pubspec.yaml').readAsLinesSync();
+    expect(pubspec, contains('    - $_dir/'));
   });
 
   test('the detection files are the ones of face_detection_tflite 6.10.1, '
