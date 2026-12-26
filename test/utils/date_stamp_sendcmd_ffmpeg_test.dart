@@ -22,12 +22,12 @@ import '../../integration_test/drawtext_render_check.dart';
 /// dated photos must differ from it, so a stamp drawn on no frame or on the
 /// wrong ones cannot pass as equal.
 ///
-/// The inputs, filter graphs and output rate are those of the app's desktop
-/// encode (the same builders); only the encoder is replaced by a lossless
-/// or intra-only one that is deterministic, and each frame is hashed:
-/// raw frames through framemd5 where this ffmpeg has them, else each
-/// sample of an MP4 or MOV file (the bundled builds have neither the raw
-/// encoder nor framemd5).
+/// The inputs, filter graphs, output rate and the options an older ffmpeg
+/// needs are those of the app's desktop encode (the same builders); only the
+/// encoder is replaced by a lossless or intra-only one that is deterministic,
+/// and each frame is hashed: raw frames through framemd5 where this ffmpeg has
+/// them, else each sample of an MP4 or MOV file (the bundled builds have
+/// neither the raw encoder nor framemd5).
 ///
 /// Uses the ffmpeg in AGELAPSE_TEST_FFMPEG, else the bundled binary on
 /// macOS and Windows, else `ffmpeg` on the PATH on Linux. Skipped when it
@@ -37,7 +37,7 @@ void main() {
   final skip = ffmpeg == null ? 'no ffmpeg found' : _sendcmdSkip(ffmpeg);
   late Directory dir;
   late String fontPath;
-  late FilterGraphOption graphOption;
+  late FfmpegCapabilities capabilities;
   late _Hashing hashing;
   final frameDirs = <int, String>{};
 
@@ -49,11 +49,18 @@ void main() {
       p.join('assets', 'fonts', 'Inter', 'Inter-Medium.ttf'),
     ).copy(fontPath);
     final version = await Process.run(ffmpeg!, ['-version']);
-    graphOption = VideoUtils.filterGraphOptionFromVersion('${version.stdout}');
+    final longHelp = FfmpegCapabilities.needsLongHelp('${version.stdout}')
+        ? '${(await Process.run(ffmpeg, ['-hide_banner', '-h', 'long'])).stdout}'
+        : null;
+    capabilities = FfmpegCapabilities.from(
+      versionOutput: '${version.stdout}',
+      longHelp: longHelp,
+    );
     hashing = await _Hashing.pick(ffmpeg);
     // ignore: avoid_print
     print(
-      '${'${version.stdout}'.split('\n').first}; ${graphOption.name}; '
+      '${'${version.stdout}'.split('\n').first}; '
+      '${capabilities.filterGraphOption.name}; '
       '${hashing.name}',
     );
   });
@@ -138,7 +145,12 @@ void main() {
       pixelFormat: 'yuv420p',
       framesInput: colorInput ? 1 : 0,
     );
-    final graph = chain.filterComplex;
+    final (:inputArgs, :graph) = capabilities.withSecondInput(
+      chain.filterComplex,
+      inputCount: colorInput ? 2 : 1,
+      fps: fps,
+    );
+    final graphOption = capabilities.filterGraphOption;
     final map = chain.mapLabel;
     final outPath = p.join(dir.path, 'out.${hashing.ext}');
     String? graphFile;
@@ -154,8 +166,9 @@ void main() {
         ],
         '-r', '$fps', '-f', 'concat', '-safe', '0', //
         '-i', await concatList(count, fps),
+        ...inputArgs,
         ...VideoUtils.filterGraphArgs(graph, graphOption, graphFile),
-        '-map', map, '-fps_mode', 'cfr', '-r', '$outFps', //
+        '-map', map, ...capabilities.frameRateArgs(outFps),
         '-fflags', '+bitexact', '-flags', '+bitexact', '-map_metadata', '-1',
         ...hashing.outputArgs(outPath),
       ];
