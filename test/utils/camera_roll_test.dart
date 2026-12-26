@@ -127,6 +127,15 @@ void main() {
       expect(phone.albums, ['AgeLapse Exports']);
     }, variant: iPhone);
 
+    testWidgets('iPhone answers "limited" to adding: not a refusal', (
+      tester,
+    ) async {
+      phone.answer = limited;
+      expect(await save(tester), CameraRollResult.saved);
+      expect(phone.asked, [photosAddOnly]);
+      expect(phone.albums, [null]);
+    }, variant: iPhone);
+
     testWidgets('iPhone with selected photos only: no album', (tester) async {
       phone.status[photos] = limited;
       expect(await save(tester), CameraRollResult.saved);
