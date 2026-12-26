@@ -204,3 +204,4 @@ jobs:
           bash ci_vtloss/before.sh
           flutter test integration_test/video_encoder_failure_test.dart -d "$SIMULATOR_UDID" --reporter expanded 2>&1 | tee before.log | grep -vE "FFMPEG|\[VIDEO\]" | tail -80
           grep -q "Some tests failed" before.log
+# 1f99b95e
