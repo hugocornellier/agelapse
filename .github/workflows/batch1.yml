@@ -1,0 +1,321 @@
+name: batch1 1x
+
+on:
+  push:
+    branches: ['ci/batch1-*']
+
+concurrency:
+  group: batch1-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  integration-ios:
+    name: Integration iOS
+    runs-on: macos-15
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Select Xcode 26.3
+        run: sudo xcode-select -s /Applications/Xcode_26.3.app/Contents/Developer
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.4
+          cache: true
+
+      - name: Cache CocoaPods
+        uses: actions/cache@v6
+        with:
+          path: ios/Pods
+          key: pods-ios-${{ hashFiles('ios/Podfile.lock', 'pubspec.lock') }}
+          restore-keys: pods-ios-
+
+      - name: Put the test photos into the app
+        run: |
+          perl -pi -e 's/^    # (- assets.test_fixtures.)/    $1/' pubspec.yaml
+          test "$(grep -c '^    - assets/test_fixtures/' pubspec.yaml)" -eq 14
+
+      - name: Install dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
+        with:
+          platform: ios
+
+      - name: Install iOS pods
+        working-directory: ios
+        run: |
+          if pod install 2>/dev/null; then exit 0; fi
+          echo "pod install failed, retrying with --repo-update..."
+          for attempt in 1 2 3; do
+            pod install --repo-update && break
+            echo "pod install attempt $attempt failed, retrying in $((attempt * 15))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 15))
+          done
+
+      - name: Precache iOS artifacts
+        run: flutter precache --ios
+
+      - name: Boot iOS simulator
+        run: |
+          RUNTIME=$(xcrun simctl list runtimes | grep -oE 'com.apple.CoreSimulator.SimRuntime.iOS-[0-9-]+' | tail -1)
+          echo "Using runtime: $RUNTIME"
+          UDID=$(xcrun simctl create "CI-iPhone" "iPhone 16" "$RUNTIME")
+          echo "Created simulator: $UDID"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          echo "SIMULATOR_UDID=$UDID" >> "$GITHUB_ENV"
+
+      - name: Prewarm Xcode build
+        run: |
+          for attempt in 1 2 3; do
+            flutter build ios --simulator --debug --no-codesign && exit 0
+            echo "flutter build ios attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+
+      - name: Set up the video decoder
+        uses: ./.github/actions/video-decoder
+        with:
+          phone-address: localhost
+
+      - name: Run integration test
+        run: |
+          set -o pipefail
+          bash .github/rounds.sh ios 1 "$SIMULATOR_UDID" manual_face_pick_test.dart 2>&1 | tee test-results.log
+
+      - name: Upload test logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-ios
+          path: test-results.log
+
+      - name: Shutdown simulator
+        if: always()
+        run: xcrun simctl shutdown "$SIMULATOR_UDID" 2>/dev/null || true
+
+  integration-android:
+    name: Integration Android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      # The app ships ARM libraries only. Without this the emulator gets an app
+      # it cannot start, and flutter test waits for it until the job times out.
+      ORG_GRADLE_PROJECT_agelapseCiX64: 'true'
+    steps:
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@v1.3.1
+        with:
+          tool-cache: false
+          android: false
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: false
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.4
+          cache: true
+
+      - name: Cache Gradle
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Put the test photos into the app
+        run: |
+          perl -pi -e 's/^    # (- assets.test_fixtures.)/    $1/' pubspec.yaml
+          test "$(grep -c '^    - assets/test_fixtures/' pubspec.yaml)" -eq 14
+
+      - name: Install dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Prewarm Android build
+        run: |
+          for attempt in 1 2 3; do
+            flutter build apk --debug && exit 0
+            echo "flutter build apk attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            bash tool/use_maven_central_mirror.sh
+            sleep $((attempt * 30))
+          done
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Set up the video decoder
+        uses: ./.github/actions/video-decoder
+        with:
+          phone-address: 10.0.2.2
+
+      # The emulator and the script of integration.yml. The script retries a
+      # launch that hangs before any test starts, and keeps the device log.
+      - name: Run integration test on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: default
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -memory 4096
+          disable-animations: true
+          script: bash .github/rounds.sh android 1 emulator-5554 manual_face_pick_test.dart
+
+      - name: Upload Android test logs
+        if: failure() || hashFiles('build/test-results/android/launch-retried') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-android
+          path: build/test-results/android/
+
+  integration-linux:
+    name: Integration Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the dependencies of the unit tests
+        timeout-minutes: 30
+        uses: ./.github/actions/install-linux-deps
+        with:
+          packages: libgtk-3-dev
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.4
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Prewarm unit test build
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            flutter test test/utils/test_mode_test.dart && exit 0
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+
+      - name: Install Linux dependencies
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        uses: ./.github/actions/install-linux-deps
+        with:
+          packages: >-
+            ninja-build libgtk-3-dev
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+            libmpv-dev libheif-dev libpng-dev libturbojpeg0-dev
+            xvfb
+
+      - name: Prefetch media_kit native archives
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/prefetch-media-kit
+        with:
+          platform: linux
+          dest: build/linux/x64/debug
+
+      - name: Prewarm Linux build
+        if: ${{ !cancelled() }}
+        run: |
+          for attempt in 1 2 3; do
+            flutter build linux --debug && exit 0
+            echo "flutter build linux attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+
+      - name: Set up the video decoder
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/video-decoder
+
+      - name: Run integration test
+        if: ${{ !cancelled() }}
+        run: xvfb-run bash .github/rounds.sh linux 1 linux manual_face_pick_test.dart
+
+      - name: Unit tests of the reset
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          bad=0
+          bash .github/rounds.sh linux-unit 1 units test/utils/dir_utils_test.dart test/services/thumbnail_service_test.dart || bad=1
+          bash .github/rounds.sh linux-unit-writes 1 units --plain-name 'still being written' test/services/frame_colour_service_test.dart || bad=1
+          exit $bad
+
+      - name: Mutants
+        if: ${{ !cancelled() }}
+        run: python3 .github/mutants.py
+
+  integration-windows:
+    name: Integration Windows
+    runs-on: windows-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.4
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Prefetch media_kit native archives
+        uses: ./.github/actions/prefetch-media-kit
+        with:
+          platform: windows
+          dest: build/windows/x64
+
+      - name: Prewarm Windows build
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            flutter build windows --debug && exit 0
+            echo "flutter build windows attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+
+      - name: Set up the video decoder
+        uses: ./.github/actions/video-decoder
+
+      - name: Run integration test
+        shell: bash
+        run: |
+          bash .github/rounds.sh windows 1 windows manual_face_pick_test.dart
+
+      - name: Unit tests of the reset
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          bad=0
+          bash .github/rounds.sh windows-unit 1 units test/utils/dir_utils_test.dart test/services/thumbnail_service_test.dart || bad=1
+          bash .github/rounds.sh windows-unit-writes 1 units --plain-name 'still being written' test/services/frame_colour_service_test.dart || bad=1
+          exit $bad
