@@ -250,29 +250,66 @@ void main() {
       // These tests verify the encoder strings contain expected substrings
       // without depending on the specific platform the test runs on.
 
-      test('encoderApple returns videotoolbox for h264 with sw fallback', () {
-        expect(VideoCodec.h264.encoderApple, contains('h264_videotoolbox'));
-        expect(VideoCodec.h264.encoderApple, contains('-allow_sw 1'));
+      // Never `-allow_sw 1` first: it lets the file header come from another
+      // encoder than the frames, which no player can decode.
+      test('encodersApple tries hardware, then software, then either', () {
+        expect(VideoCodec.h264.encodersApple, [
+          'h264_videotoolbox -allow_sw 0',
+          'h264_videotoolbox -require_sw 1',
+          'h264_videotoolbox -allow_sw 1',
+        ]);
       });
 
-      test('encoderApple returns videotoolbox for hevc with sw fallback', () {
-        expect(VideoCodec.hevc.encoderApple, contains('hevc_videotoolbox'));
-        expect(VideoCodec.hevc.encoderApple, contains('-allow_sw 1'));
+      test('encodersApple does the same for hevc', () {
+        expect(VideoCodec.hevc.encodersApple, [
+          'hevc_videotoolbox -allow_sw 0',
+          'hevc_videotoolbox -require_sw 1',
+          'hevc_videotoolbox -allow_sw 1',
+        ]);
       });
 
-      test('encoderApple returns prores_ks for prores variants', () {
-        expect(VideoCodec.prores422.encoderApple, contains('prores_ks'));
-        expect(VideoCodec.prores422.encoderApple, contains('standard'));
-        expect(VideoCodec.prores422hq.encoderApple, contains('prores_ks'));
-        expect(VideoCodec.prores422hq.encoderApple, contains('hq'));
+      test('isVideoToolbox tells VideoToolbox encoders from the others', () {
+        for (final codec in [VideoCodec.h264, VideoCodec.hevc]) {
+          expect(codec.encodersApple.every(VideoCodec.isVideoToolbox), isTrue);
+          expect(VideoCodec.isVideoToolbox(codec.encoderDesktop), isFalse);
+        }
+        expect(
+          VideoCodec.isVideoToolbox(VideoCodec.prores422.encodersApple.single),
+          isFalse,
+        );
       });
 
-      test('encoderApple returns prores_ks 4444 with alpha for prores4444', () {
-        expect(VideoCodec.prores4444.encoderApple, contains('prores_ks'));
-        expect(VideoCodec.prores4444.encoderApple, contains('4444'));
-        expect(VideoCodec.prores4444.encoderApple, contains('-alpha_bits 16'));
-        expect(VideoCodec.prores4444.encoderApple, contains('-vendor apl0'));
+      test('encodersApple returns prores_ks for prores variants', () {
+        expect(
+          VideoCodec.prores422.encodersApple.single,
+          contains('prores_ks'),
+        );
+        expect(VideoCodec.prores422.encodersApple.single, contains('standard'));
+        expect(
+          VideoCodec.prores422hq.encodersApple.single,
+          contains('prores_ks'),
+        );
+        expect(VideoCodec.prores422hq.encodersApple.single, contains('hq'));
       });
+
+      test(
+        'encodersApple returns prores_ks 4444 with alpha for prores4444',
+        () {
+          expect(
+            VideoCodec.prores4444.encodersApple.single,
+            contains('prores_ks'),
+          );
+          expect(VideoCodec.prores4444.encodersApple.single, contains('4444'));
+          expect(
+            VideoCodec.prores4444.encodersApple.single,
+            contains('-alpha_bits 16'),
+          );
+          expect(
+            VideoCodec.prores4444.encodersApple.single,
+            contains('-vendor apl0'),
+          );
+        },
+      );
 
       test('encoderDesktop returns libx264 for h264', () {
         expect(VideoCodec.h264.encoderDesktop, 'libx264');
@@ -294,8 +331,8 @@ void main() {
         expect(() => VideoCodec.prores4444.encoderAndroid, throwsStateError);
       });
 
-      test('encoderApple throws for vp9', () {
-        expect(() => VideoCodec.vp9.encoderApple, throwsStateError);
+      test('encodersApple throws for vp9', () {
+        expect(() => VideoCodec.vp9.encodersApple, throwsStateError);
       });
 
       test('encoderAndroid matches encoderDesktop for shared codecs', () {
@@ -313,7 +350,7 @@ void main() {
         for (final codec in VideoCodec.values.where(
           (c) => c != VideoCodec.vp9,
         )) {
-          expect(codec.encoderApple, isNotEmpty);
+          expect(codec.encodersApple, isNotEmpty);
         }
         // Desktop encoders (h264, hevc, vp9 only)
         for (final codec in [
