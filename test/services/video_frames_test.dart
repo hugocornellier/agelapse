@@ -50,6 +50,7 @@ void main() {
       final frames = await prepare([frame(), frame(), frame(colour: null)]);
       expect(frames.pixelFormat, 'rgb24');
       expect(frames.hasDisplayP3, isFalse);
+      expect(frames.kinds, isEmpty);
     });
 
     test('have the depth and transparency of any of them', () async {
@@ -89,6 +90,7 @@ void main() {
       ], isCancelled: () => false);
       expect(frames?.pixelFormat, 'rgb48');
       expect(frames?.hasDisplayP3, !Platform.isLinux);
+      expect(frames?.kinds, hasLength(Platform.isLinux ? 0 : 2));
     });
 
     test('are Display P3 when any is', () async {
@@ -99,8 +101,34 @@ void main() {
       ]);
       expect(frames.hasDisplayP3, isTrue);
       expect(frames.pixelFormat, 'rgb48');
+      expect(frames.kinds, {
+        p.join(dir.path, '0.png'): (displayP3: false, highBitDepth: false),
+        p.join(dir.path, '1.png'): (displayP3: true, highBitDepth: true),
+        p.join(dir.path, '2.png'): (displayP3: false, highBitDepth: false),
+      });
       final unmarked = p.join(dir.path, '2.png');
       expect(await readFileFrameColour(unmarked), FrameColour.srgb);
     }, skip: Platform.isLinux ? 'frames there are sRGB' : false);
+
+    // A photo can also be deleted later, just before FFmpeg starts. What is
+    // converted goes by the place of a photo in the video.
+    test('can be fewer than were looked at', () {
+      const p3 = (displayP3: true, highBitDepth: false);
+      const srgb = (displayP3: false, highBitDepth: false);
+      const frames = VideoFrames(
+        hasDisplayP3: true,
+        hasAlpha: true,
+        highBitDepth: true,
+        kinds: {'a': srgb, 'b': p3, 'c': srgb, 'd': p3},
+      );
+      final left = frames.only(['b', 'c', 'new', 'd']);
+      expect(left.kinds.values, [p3, srgb, srgb, p3]);
+      expect(left.hasDisplayP3, isTrue);
+      expect(left.pixelFormat, 'rgba64');
+      expect(frames.only(['a', 'c']).hasDisplayP3, isFalse);
+
+      const plain = VideoFrames(highBitDepth: true);
+      expect(plain.only(['a']), same(plain));
+    });
   });
 }

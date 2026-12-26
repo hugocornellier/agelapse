@@ -30,7 +30,7 @@ config-opts:
   - --enable-muxer=mp4,webm
   - --enable-demuxer=concat,image2,image_png_pipe
   - --enable-filter=split,format,scale,crop,gblur,overlay,colorchannelmixer
-  - --enable-filter=color,drawtext,sendcmd,setparams
+  - --enable-filter=lutrgb,color,drawtext,sendcmd,setparams
   - --enable-protocol=file
   - --enable-indev=lavfi
   - --extra-libs=-lstdc++ -lm

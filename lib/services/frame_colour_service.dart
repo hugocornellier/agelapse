@@ -20,6 +20,9 @@ typedef _Frame = ({
   ({bool hasAlpha, bool highBitDepth})? format,
 });
 
+/// What a frame of a video is, as far as its colours have to be converted.
+typedef FrameKind = ({bool displayP3, bool highBitDepth});
+
 /// What the frames of one video are, all taken together.
 ///
 /// They need not be alike. A RAW or 10 bit photo makes a 16 bit frame next to
@@ -29,6 +32,7 @@ class VideoFrames {
     this.hasDisplayP3 = false,
     this.hasAlpha = false,
     this.highBitDepth = false,
+    this.kinds = const {},
   });
 
   /// Whether any frame is in Display P3.
@@ -39,6 +43,24 @@ class VideoFrames {
 
   /// Whether any frame has more than 8 bits per channel.
   final bool highBitDepth;
+
+  /// Every frame by its path, in the order of the video. Empty if none is in
+  /// Display P3.
+  final Map<String, FrameKind> kinds;
+
+  /// The same for a video of [paths]. It has one kind for each of them, as they
+  /// are counted: a frame that nothing is known of is taken for sRGB.
+  VideoFrames only(List<String> paths) {
+    if (kinds.isEmpty) return this;
+    const srgb = (displayP3: false, highBitDepth: false);
+    final left = {for (final path in paths) path: kinds[path] ?? srgb};
+    return VideoFrames(
+      hasDisplayP3: left.values.any((kind) => kind.displayP3),
+      hasAlpha: hasAlpha,
+      highBitDepth: highBitDepth,
+      kinds: left,
+    );
+  }
 
   /// The FFmpeg pixel format that holds every frame without loss. The app
   /// writes no frames with a palette, whose transparency would not show here.
@@ -279,6 +301,14 @@ class FrameColourService {
       hasDisplayP3: hasDisplayP3,
       hasAlpha: frames.values.any((f) => f.format?.hasAlpha ?? false),
       highBitDepth: frames.values.any((f) => f.format?.highBitDepth ?? false),
+      kinds: {
+        if (hasDisplayP3)
+          for (final MapEntry(key: path, value: frame) in frames.entries)
+            path: (
+              displayP3: frame.colour == FrameColour.displayP3,
+              highBitDepth: frame.format?.highBitDepth ?? false,
+            ),
+      },
     );
     if (p3.isEmpty) return found(hasDisplayP3: false);
 

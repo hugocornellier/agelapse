@@ -136,6 +136,9 @@ jobs:
             --enable-filter=color \
             --enable-filter=drawtext \
             --enable-filter=sendcmd \
+            --enable-filter=lutrgb \
+            --enable-filter=premultiply \
+            --enable-filter=unpremultiply \
             --enable-libfreetype \
             --enable-libharfbuzz \
             --enable-protocol=file \
@@ -191,6 +194,9 @@ jobs:
             --enable-filter=color \
             --enable-filter=drawtext \
             --enable-filter=sendcmd \
+            --enable-filter=lutrgb \
+            --enable-filter=premultiply \
+            --enable-filter=unpremultiply \
             --enable-libfreetype \
             --enable-libharfbuzz \
             --enable-protocol=file \
