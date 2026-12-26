@@ -5,6 +5,8 @@ library;
 
 import 'dart:convert';
 
+import 'package:path/path.dart' as p;
+
 import 'async_mutex.dart';
 
 import '../utils/photo_folder_name.dart';
@@ -869,7 +871,7 @@ class TrashQueue {
   /// File names of [projectId]'s photos waiting for their dialog.
   Set<String> namesFor(int projectId) => {
     for (final e in _byPath.values)
-      if (e.projectId == projectId) e.path.split('/').last,
+      if (e.projectId == projectId) p.basename(e.path),
   };
 
   /// Everything queued, in order, and an empty queue.
@@ -884,7 +886,7 @@ class TrashQueue {
   List<PendingTrash> removeFor(int projectId, String name) {
     final out = [
       for (final e in _byPath.values)
-        if (e.projectId == projectId && e.path.endsWith('/$name')) e,
+        if (e.projectId == projectId && p.basename(e.path) == name) e,
     ];
     for (final e in out) {
       _byPath.remove(e.path);
