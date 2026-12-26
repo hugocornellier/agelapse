@@ -323,14 +323,13 @@ jobs:
       - name: Setup Flatpak
         run: |
           sudo flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          sudo flatpak install -y flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
-          sudo flatpak install -y flathub org.freedesktop.Platform.ffmpeg-full//24.08
+          sudo flatpak install -y flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
 
       - name: Cache Flatpak builder
         uses: actions/cache@v6
         with:
           path: flatpak/.flatpak-builder
-          key: flatpak-builder-${{ hashFiles('flatpak/com.hugocornellier.agelapse.yaml') }}
+          key: flatpak-builder-${{ hashFiles('flatpak/com.hugocornellier.agelapse.yaml', 'flatpak/ffmpeg.yaml') }}
           restore-keys: flatpak-builder-
 
       - name: Build Flatpak
@@ -341,10 +340,19 @@ jobs:
 
           # Build the Flatpak
           cd flatpak
-          flatpak-builder --repo=repo --force-clean --ccache build-dir com.hugocornellier.agelapse.yaml
+          # Again when a source could not be downloaded.
+          for attempt in 1 2 3; do
+            flatpak-builder --repo=repo --force-clean --ccache build-dir com.hugocornellier.agelapse.yaml && break
+            echo "flatpak-builder attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
 
-          # Create distributable .flatpak file
-          flatpak build-bundle repo \
+          # Create distributable .flatpak file. It says where the runtime is, for
+          # systems that do not have Flathub set up.
+          flatpak build-bundle \
+            --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            repo \
             "$GITHUB_WORKSPACE/dist/agelapse-linux-${{ needs.prepare.outputs.version }}-x64.flatpak" \
             com.hugocornellier.agelapse
 
@@ -650,11 +658,7 @@ jobs:
           fi
 
           FLATPAK_FILE=$(realpath "$FLATPAK_FILE")
-          flatpak remote-add --user --if-not-exists \
-            flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user -y --noninteractive flathub \
-            org.freedesktop.Platform//24.08 \
-            org.freedesktop.Platform.ffmpeg-full//24.08
+          # Nothing but the app, as on a user's machine: it brings its runtime.
           flatpak install --user -y --noninteractive "$FLATPAK_FILE"
 
           flatpak info --user com.hugocornellier.agelapse
@@ -662,10 +666,22 @@ jobs:
             'test -x /app/agelapse
              test -x /app/bin/agelapse
              test -d /app/data/flutter_assets
-             test -d /app/lib/ffmpeg
              test -f /app/share/applications/com.hugocornellier.agelapse.desktop
-             command -v ffmpeg
-             ffmpeg -hide_banner -version'
+             /app/bin/ffmpeg -hide_banner -version'
+
+          # A date stamp drawn and encoded by the app's FFmpeg, in 8 bits and for
+          # HEVC also 10, and read by the runtime, which plays the videos.
+          for VIDEO in 'libx264 yuv420p mp4' 'libx265 yuv420p mp4' \
+            'libx265 yuv420p10le mp4' 'libvpx-vp9 yuv420p webm'; do
+            read -r ENCODER PIXELS TYPE <<<"$VIDEO"
+            flatpak run --command=sh com.hugocornellier.agelapse -euxc \
+              "/app/bin/ffmpeg -v error -y -f lavfi -i color=s=640x360:r=10:d=1 \
+                 -filter_complex '[0:v]drawtext=text=2026-01-01:fontcolor=white:fontfile=/app/data/flutter_assets/assets/fonts/Inter/Inter-Medium.ttf[v]' \
+                 -map '[v]' -c:v $ENCODER -pix_fmt $PIXELS /tmp/stamp.$TYPE
+               /usr/bin/ffmpeg -v error -xerror -i /tmp/stamp.$TYPE -f null -
+               /usr/bin/ffprobe -v error -show_entries stream=pix_fmt -of csv=p=0 \
+                 /tmp/stamp.$TYPE | grep -x $PIXELS"
+          done
 
           set +e
           timeout --signal=TERM --kill-after=10s 20s \

@@ -6,7 +6,7 @@
   <summary>Create stabilized aging timelapses</summary>
 
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>LicenseRef-proprietary</project_license>
+  <project_license>GPL-3.0-only</project_license>
 
   <developer id="com.hugocornellier">
     <name>Hugo Cornellier</name>

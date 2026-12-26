@@ -12,10 +12,7 @@ sudo apt install flatpak flatpak-builder
 flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 
 # Install the SDK and runtime
-flatpak install flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
-
-# Install the FFmpeg extension
-flatpak install flathub org.freedesktop.Platform.ffmpeg-full//24.08
+flatpak install flathub org.freedesktop.Platform//26.08 org.freedesktop.Sdk//26.08
 ```
 
 ## Building
@@ -63,36 +60,43 @@ flatpak run com.hugocornellier.agelapse
 flatpak-builder --repo=repo --force-clean build-dir com.hugocornellier.agelapse.yaml
 
 # Create a single-file bundle
-flatpak build-bundle repo agelapse.flatpak com.hugocornellier.agelapse
+flatpak build-bundle \
+  --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+  repo agelapse.flatpak com.hugocornellier.agelapse
 ```
 
 ## Publishing to Flathub
 
 1. Fork https://github.com/flathub/flathub
 2. Create a new branch
-3. Copy `com.hugocornellier.agelapse.yaml` to the repo root
-4. Modify paths to use git sources instead of local files
-5. Submit a Pull Request
-6. Wait for review (typically 1-2 weeks)
+3. Copy `com.hugocornellier.agelapse.flathub.yaml` to the repo root as
+   `com.hugocornellier.agelapse.yaml`, with `ffmpeg.yaml` next to it
+4. Submit a Pull Request
+5. Wait for review (typically 1-2 weeks)
 
-### Flathub-specific manifest changes
+The Flathub manifest fetches everything from URLs. After a release, point its
+bundle at that release and update the hashes. `generate-hashes.sh` prints them.
+It needs 2.9.0 or later: older versions ask for an encoder `ffmpeg.yaml` does
+not have.
 
-For Flathub submission, the manifest needs to fetch sources from git/URLs instead of local paths:
+## FFmpeg
 
-```yaml
-sources:
-  # Replace local bundle with a release tarball or git archive
-  - type: archive
-    url: https://github.com/hugocornellier/agelapse/releases/download/v2.2.1/agelapse-linux-bundle.tar.gz
-    sha256: <calculate-after-upload>
-```
+AgeLapse exports videos with its own FFmpeg, built by `ffmpeg.yaml` and
+installed as `/app/bin/ffmpeg`. The one in the runtime cannot draw date stamps,
+and its H.264 and HEVC encoders change from one runtime to the next.
+It holds only what the app uses. An export that needs another filter, encoder
+or format has to add it to `ffmpeg.yaml` too.
+
+Videos are played, and RAW photos read, with the libraries of the runtime.
 
 ## Files in this directory
 
 - `com.hugocornellier.agelapse.yaml` - Main Flatpak manifest
+- `com.hugocornellier.agelapse.flathub.yaml` - The same for Flathub
+- `ffmpeg.yaml` - FFmpeg, x264 and x265, used by both manifests
 - `com.hugocornellier.agelapse.desktop` - Desktop entry file
 - `com.hugocornellier.agelapse.metainfo.xml` - AppStream metadata (for software centers)
-- `agelapse.sh` - Wrapper script that sets up FFmpeg paths
+- `agelapse.sh` - Wrapper script that starts the app
 - `icons/` - Application icons (128x128, 256x256)
 - `bundle/` - Flutter build output (created by build script)
 
@@ -102,7 +106,7 @@ sources:
 - [ ] Camera works (requires real webcam)
 - [ ] Can import photos from ~/Pictures
 - [ ] Can export video to ~/Downloads
-- [ ] FFmpeg encoding works (check logs)
+- [ ] FFmpeg encoding works, with a date stamp and a watermark (check logs)
 - [ ] HEIC import works
 - [ ] Notifications work
 - [ ] File picker works
@@ -110,16 +114,16 @@ sources:
 ## Troubleshooting
 
 ### FFmpeg not found
-The FFmpeg extension should be automatically mounted at `/app/lib/ffmpeg`. Check:
+The app uses `/app/bin/ffmpeg`. Check:
 ```bash
-flatpak run --command=ls com.hugocornellier.agelapse /app/lib/ffmpeg/bin/
+flatpak run --command=/app/bin/ffmpeg com.hugocornellier.agelapse -version
 ```
 
 ### Permission denied errors
 Check that the manifest has the required permissions:
 - `--filesystem=xdg-download:rw` for Downloads
 - `--device=all` for camera
-- `--filesystem=home:ro` for importing photos
+- `--filesystem=xdg-pictures:ro` for importing photos
 
 ### Check app logs
 ```bash
