@@ -152,6 +152,32 @@ void main() {
       expect(store.unfinishedCompiles(2), 0);
     });
   });
+
+  test('keeps the reason of a failed job until the next one ends', () async {
+    Future<void> run(int projectId, CompileOutcome outcome) async {
+      runner.started.clear();
+      final result = coordinator.compile(projectId, reason: 'test');
+      await _until(() => runner.started.contains(projectId));
+      runner.finish(projectId, outcome);
+      expect(await result, outcome);
+    }
+
+    runner.failureMessages[1] = 'FFmpeg is not installed';
+    await run(1, CompileOutcome.failed);
+    expect(coordinator.failureMessage(1), 'FFmpeg is not installed');
+    expect(coordinator.failureMessage(2), isNull);
+
+    runner.failureMessages.clear();
+    await run(1, CompileOutcome.failed);
+    expect(coordinator.failureMessage(1), isNull);
+
+    runner.failureMessages[1] = 'FFmpeg is not installed';
+    await run(1, CompileOutcome.failed);
+    await run(2, CompileOutcome.published);
+    expect(coordinator.failureMessage(1), 'FFmpeg is not installed');
+    await run(1, CompileOutcome.published);
+    expect(coordinator.failureMessage(1), isNull);
+  });
 }
 
 /// Stands in for the crash guard's notes file.
@@ -180,6 +206,7 @@ class _FakeRunner {
   final List<int> started = [];
   final List<String> events = [];
   final Set<int> throwFor = {};
+  final Map<int, String> failureMessages = {};
   final Map<int, Completer<CompileOutcome>> _running = {};
   Duration stopDelay = Duration.zero;
 
@@ -198,6 +225,7 @@ class _FakeRunner {
       if (!completer.isCompleted) completer.complete(CompileOutcome.cancelled);
     });
     final outcome = await completer.future;
+    job.failureMessage = failureMessages[id];
     if (outcome == CompileOutcome.cancelled) events.add('stop $id');
     return outcome;
   }

@@ -1102,7 +1102,10 @@ class StabilizationService {
           case CompileOutcome.diskFull:
             _stopWithoutSpace();
           case CompileOutcome.failed:
-            return _VideoCompileResult.failed('the video could not be encoded');
+            return _VideoCompileResult.failed(
+              VideoCompileCoordinator.instance.failureMessage(projectId) ??
+                  'the video could not be encoded',
+            );
         }
       }
 
