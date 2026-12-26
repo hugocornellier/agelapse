@@ -50,12 +50,19 @@ void main() {
     projectId = null;
   });
 
-  /// A project with [photoCount] stabilized frames, one per day, each a
-  /// different solid colour.
+  /// The colour of photo [i]: one step of 12 from its neighbours in red and
+  /// green, so that a decoded frame shows which photo it is.
+  List<int> photoColour(int i) => [(i + 1) * 12, 255 - (i + 1) * 12, 128];
+
+  /// A project with [photos] stabilized frames, one per day, each a
+  /// different solid colour. With [solidBackground] the left half of every
+  /// frame is transparent and the video background is a solid colour.
   Future<int> setUpProject(
     WidgetTester tester, {
     required int fps,
+    int photos = photoCount,
     bool dateStamp = false,
+    bool solidBackground = false,
   }) async {
     await launchApp(tester);
     final id = await DB.instance.addProject(
@@ -85,18 +92,35 @@ void main() {
         pid,
       );
     }
+    if (solidBackground) {
+      await DB.instance.setSettingByTitle(
+        'background_color',
+        '#TRANSPARENT',
+        pid,
+      );
+      await DB.instance.setSettingByTitle('video_background', '#102030', pid);
+    }
 
     final dir = Directory(
       p.join(await DirUtils.getStabilizedDirPath(id), orientation),
     );
     await dir.create(recursive: true);
     const int dayMs = 86400000;
-    for (int i = 0; i < photoCount; i++) {
+    for (int i = 0; i < photos; i++) {
       final ts = (1700000000000 + i * dayMs).toString();
-      final image = img.Image(width: 1920, height: 1080);
-      img.fill(
+      final image = img.Image(
+        width: 1920,
+        height: 1080,
+        numChannels: solidBackground ? 4 : 3,
+      );
+      final [r, g, b] = photoColour(i);
+      img.fillRect(
         image,
-        color: img.ColorRgb8((i + 1) * 12, 255 - (i + 1) * 12, 128),
+        x1: solidBackground ? 960 : 0,
+        y1: 0,
+        x2: 1919,
+        y2: 1079,
+        color: img.ColorRgba8(r, g, b, 255),
       );
       final bytes = img.encodePng(image);
       await File(p.join(dir.path, '$ts.png')).writeAsBytes(bytes);
@@ -121,7 +145,7 @@ void main() {
     return id;
   }
 
-  Future<_Mp4Timing> compileAndRead(int id) async {
+  Future<(_Mp4Timing, File)> compileVideo(int id) async {
     final published = await VideoUtils.createTimelapseFromProjectId(id, null);
     expect(published, isTrue, reason: 'compile should publish a video');
     final videoPath = await DirUtils.getVideoOutputPath(
@@ -129,7 +153,56 @@ void main() {
       orientation,
       codec: VideoCodec.h264,
     );
-    return _Mp4Timing.parse(await File(videoPath).readAsBytes());
+    final video = File(videoPath);
+    return (_Mp4Timing.parse(await video.readAsBytes()), video);
+  }
+
+  Future<_Mp4Timing> compileAndRead(int id) async =>
+      (await compileVideo(id)).$1;
+
+  /// Decodes [video] and checks that its frames show the photos in order,
+  /// [framesPerPhoto] frames each, beside the solid background. Only where
+  /// ffmpeg can decode a video: the bundled ones cannot.
+  Future<void> expectPhotos(
+    File video, {
+    required int photos,
+    required int framesPerPhoto,
+  }) async {
+    if (!Platform.isLinux) return;
+    const width = 32, height = 18;
+    final decoded = await Process.run('ffmpeg', [
+      '-v', 'error', '-i', video.path, '-fps_mode', 'passthrough', //
+      '-vf',
+      'scale=$width:$height:flags=area:in_color_matrix=bt709:in_range=tv,'
+          'format=rgb24',
+      '-f', 'rawvideo', '-', //
+    ], stdoutEncoding: null);
+    final pixels = decoded.stdout as List<int>;
+    const frameSize = width * height * 3;
+    expect(pixels.length % frameSize, 0, reason: '${decoded.stderr}');
+
+    // The middle of a half of the picture, away from the date stamp.
+    List<int> at(int frame, int x) {
+      final start = frame * frameSize + (height ~/ 2 * width + x) * 3;
+      return pixels.sublist(start, start + 3);
+    }
+
+    final shown = <int>[];
+    for (var f = 0; f < pixels.length ~/ frameSize; f++) {
+      final [r, g, _] = at(f, 24);
+      shown.add(((r + 255 - g) / 24).round() - 1);
+      final background = at(f, 8);
+      for (var c = 0; c < 3; c++) {
+        expect(
+          background[c],
+          closeTo([16, 32, 48][c], 8),
+          reason: 'background of frame $f: $background',
+        );
+      }
+    }
+    expect(shown, [
+      for (var i = 0; i < photos; i++) ...List.filled(framesPerPhoto, i),
+    ], reason: 'the photo that each frame shows');
   }
 
   void expectTiming(
@@ -137,13 +210,14 @@ void main() {
     required int fps,
     required int outFps,
     required int framesPerPhoto,
+    int photos = photoCount,
   }) {
     expect(
       timing.sampleCount,
-      photoCount * framesPerPhoto,
+      photos * framesPerPhoto,
       reason:
-          '$photoCount photos at $fps photos/s should be '
-          '${photoCount * framesPerPhoto} frames at $outFps fps',
+          '$photos photos at $fps photos/s should be '
+          '${photos * framesPerPhoto} frames at $outFps fps',
     );
     expect(
       timing.sampleDeltas.toSet(),
@@ -173,7 +247,7 @@ void main() {
           : samplesLength,
       reason:
           'track duration should be the frames times their duration, '
-          'so the video is exactly $photoCount/$fps s long',
+          'so the video is exactly $photos/$fps s long',
     );
   }
 
@@ -213,6 +287,47 @@ void main() {
     },
     timeout: const Timeout(Duration(minutes: 5)),
   );
+
+  // Over a solid background the last photo had a single frame below 10
+  // photos/s, and 3 photos at 1 photo/s (21 of 30 frames) had no video at all.
+  const solidCases =
+      <({int photos, int fps, int outFps, int framesPerPhoto, bool stamp})>[
+        (photos: 3, fps: 1, outFps: 10, framesPerPhoto: 10, stamp: false),
+        (photos: 1, fps: 1, outFps: 10, framesPerPhoto: 10, stamp: false),
+        (photos: 7, fps: 2, outFps: 10, framesPerPhoto: 5, stamp: false),
+        // Photos that do not last a whole number of milliseconds.
+        (photos: 4, fps: 3, outFps: 12, framesPerPhoto: 4, stamp: false),
+        (photos: 8, fps: 7, outFps: 14, framesPerPhoto: 2, stamp: true),
+        // One frame per photo, never affected.
+        (photos: 3, fps: 14, outFps: 14, framesPerPhoto: 1, stamp: false),
+      ];
+
+  for (final c in solidCases) {
+    testWidgets('solid background, ${c.photos} photo(s) at ${c.fps} photos/s'
+        '${c.stamp ? ' with date stamps' : ''}: '
+        '${c.framesPerPhoto} frame(s) for every photo', (tester) async {
+      final id = await setUpProject(
+        tester,
+        fps: c.fps,
+        photos: c.photos,
+        dateStamp: c.stamp,
+        solidBackground: true,
+      );
+      final (timing, video) = await compileVideo(id);
+      expectTiming(
+        timing,
+        fps: c.fps,
+        outFps: c.outFps,
+        framesPerPhoto: c.framesPerPhoto,
+        photos: c.photos,
+      );
+      await expectPhotos(
+        video,
+        photos: c.photos,
+        framesPerPhoto: c.framesPerPhoto,
+      );
+    }, timeout: const Timeout(Duration(minutes: 5)));
+  }
 }
 
 /// The parts of an MP4's first video track needed to check frame timing:
