@@ -472,6 +472,14 @@ jobs:
         run: |
           xvfb-run bash -c 'openbox & sleep 2; flutter test integration_test/window_test.dart -d linux --reporter expanded'
 
+      # The app must start on a system without libmpv too. The build is done,
+      # so nothing after this needs it.
+      - name: Run libmpv test without libmpv
+        if: matrix.group == 'video'
+        run: |
+          sudo rm /usr/lib/x86_64-linux-gnu/libmpv.so*
+          xvfb-run flutter test integration_test/linux_libmpv_test.dart -d linux --reporter expanded
+
   integration-windows:
     name: Integration Windows ${{ matrix.group }} (${{ matrix.flutter-channel }})
     runs-on: windows-latest

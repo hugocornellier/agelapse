@@ -22,6 +22,7 @@ import 'crash_loop_guard_test.dart' as crash_loop_guard_tests;
 import 'frame_colour_test.dart' as frame_colour_tests;
 import 'mixed_frames_test.dart' as mixed_frames_tests;
 import 'date_stamp_large_library_test.dart' as date_stamp_large_library_tests;
+import 'linux_libmpv_test.dart' as linux_libmpv_tests;
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -39,4 +40,5 @@ void main() {
   frame_colour_tests.main();
   mixed_frames_tests.main();
   date_stamp_large_library_tests.main();
+  linux_libmpv_tests.main();
 }
