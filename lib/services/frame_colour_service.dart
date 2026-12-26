@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as path;
 
@@ -13,6 +14,41 @@ import 'isolate_pool.dart';
 import 'log_service.dart';
 import 'model_loading/model_service.dart';
 import 'stabilization_settings.dart';
+
+typedef _Frame = ({
+  FrameColour? colour,
+  ({bool hasAlpha, bool highBitDepth})? format,
+});
+
+/// What the frames of one video are, all taken together.
+///
+/// They need not be alike. A RAW or 10 bit photo makes a 16 bit frame next to
+/// the 8 bit ones of JPEGs, and Display P3 photos sit next to sRGB ones.
+class VideoFrames {
+  const VideoFrames({
+    this.hasDisplayP3 = false,
+    this.hasAlpha = false,
+    this.highBitDepth = false,
+  });
+
+  /// Whether any frame is in Display P3.
+  final bool hasDisplayP3;
+
+  /// Whether any frame has transparency.
+  final bool hasAlpha;
+
+  /// Whether any frame has more than 8 bits per channel.
+  final bool highBitDepth;
+
+  /// The FFmpeg pixel format that holds every frame without loss. The app
+  /// writes no frames with a palette, whose transparency would not show here.
+  String get pixelFormat => switch ((hasAlpha, highBitDepth)) {
+    (false, false) => 'rgb24',
+    (true, false) => 'rgba',
+    (false, true) => 'rgb48',
+    (true, true) => 'rgba64',
+  };
+}
 
 /// Keeps the colour spaces of stabilized frames known.
 ///
@@ -222,21 +258,26 @@ class FrameColourService {
     if (result.error != null) throw FileSystemException(result.error!);
   }
 
-  /// Makes the frames in [framesDir] ready for one video, and returns whether
-  /// any is in Display P3, or null when the disk is too full for it.
+  /// Makes the frames in [paths] ready for one video, and returns what they are,
+  /// or null when the disk is too full for it.
   ///
   /// FFmpeg gives a frame that does not say what it is the colour space of the
   /// frame before it, so either all of them say it or none is in Display P3.
-  Future<bool?> prepareForVideo(
-    String framesDir, {
+  Future<VideoFrames?> prepareForVideo(
+    List<String> paths, {
     required bool Function() isCancelled,
   }) async {
-    final frames = await _scan(framesDir);
+    final frames = await _scan(paths);
     final p3 = [
       for (final f in frames.entries)
-        if (f.value == FrameColour.displayP3) f.key,
+        if (f.value.colour == FrameColour.displayP3) f.key,
     ];
-    if (p3.isEmpty) return false;
+    VideoFrames found({required bool hasDisplayP3}) => VideoFrames(
+      hasDisplayP3: hasDisplayP3,
+      hasAlpha: frames.values.any((f) => f.format?.hasAlpha ?? false),
+      highBitDepth: frames.values.any((f) => f.format?.highBitDepth ?? false),
+    );
+    if (p3.isEmpty) return found(hasDisplayP3: false);
 
     // Display P3 frames on Linux come from a project made elsewhere.
     final becomesSrgb =
@@ -245,7 +286,7 @@ class FrameColourService {
         ? p3
         : [
             for (final f in frames.entries)
-              if (f.value == null) f.key,
+              if (f.value.colour == null) f.key,
           ];
     var isDiskFull = false;
     await _forEach(wrong, () => isCancelled() || isDiskFull, (frame) async {
@@ -256,21 +297,28 @@ class FrameColourService {
         LogService.instance.log('[COLOUR] Could not mark a frame: $e');
       }
     });
-    return isDiskFull ? null : !becomesSrgb;
+    return isDiskFull ? null : found(hasDisplayP3: !becomesSrgb);
   }
 
   // Not a closure in [prepareForVideo]: it would take the variables there along
   // to the isolate, and those cannot all be sent.
-  static Future<Map<String, FrameColour?>> _scan(String framesDir) =>
-      Isolate.run(() => _readFrameColours(framesDir));
+  static Future<Map<String, _Frame>> _scan(List<String> paths) =>
+      Isolate.run(() => _readFrames(paths));
 
-  static Future<Map<String, FrameColour?>> _readFrameColours(
-    String framesDir,
-  ) async => {
-    await for (final entry in Directory(framesDir).list())
-      if (entry is File && entry.path.toLowerCase().endsWith('.png'))
-        entry.path: await readFileFrameColour(entry.path),
-  };
+  static Future<Map<String, _Frame>> _readFrames(List<String> paths) async {
+    final frames = <String, _Frame>{};
+    for (final path in paths) {
+      try {
+        frames[path] = _readFrame(await readFrameHead(path));
+      } on PathNotFoundException {
+        // Its photo was deleted just now. The video is made without it.
+      }
+    }
+    return frames;
+  }
+
+  static _Frame _readFrame(Uint8List head) =>
+      (colour: readFrameColour(head), format: readFrameFormat(head));
 
   /// Puts [profile] on a thumbnail, which has the colour numbers of the photo.
   Future<void> _markThumbnail(String thumbnail, ColourProfile profile) async {

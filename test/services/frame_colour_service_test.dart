@@ -345,10 +345,10 @@ void main() {
     expect(await setting(), '2000');
 
     final isP3 = frameSpace == FrameColour.displayP3;
-    expect(
-      await service.prepareForVideo(framesDir, isCancelled: () => false),
-      isP3,
-    );
+    final video = await service.prepareForVideo([
+      for (final timestamp in [1000, 2000, 3000]) frame(timestamp).path,
+    ], isCancelled: () => false);
+    expect(video?.hasDisplayP3, isP3);
     expect(
       await readFileFrameColour(frame(2000).path),
       isP3 ? FrameColour.srgb : isNull,
@@ -522,8 +522,9 @@ void main() {
       await File(
         p.join(dir.path, '1000.png'),
       ).writeAsBytes(tagFrame(oldFrame, FrameColour.displayP3));
-      Future<bool?> prepare() =>
-          service.prepareForVideo(dir.path, isCancelled: () => false);
+      Future<bool?> prepare() async => (await service.prepareForVideo([
+        for (final f in dir.listSync()) f.path,
+      ], isCancelled: () => false))?.hasDisplayP3;
       expect(await prepare(), frameSpace == FrameColour.displayP3);
 
       // The workers have the real disk. This name is too long for a file next
@@ -574,6 +575,39 @@ void main() {
         ),
         CompileOutcome.diskFull,
       );
+    });
+
+    test('a compile that cannot mark the frames says so too', () async {
+      final temp = await Directory.systemTemp.createTemp('frames');
+      addTearDown(() => temp.delete(recursive: true));
+      // As above: the workers fail because of a name that is too long, and
+      // their error has the text of a full disk, here from the folder.
+      final docs = Directory(p.join(temp.path, 'no space left on device'));
+      await docs.create();
+      final outcome = await IOOverrides.runWithIOOverrides(() async {
+        framesDir = p.join(
+          await DirUtils.getStabilizedDirPath(projectId),
+          'portrait',
+        );
+        expect(p.isWithin(docs.path, framesDir), isTrue);
+        await addPhotos(2);
+        await DB.instance.setSettingByTitle(
+          FrameColourService.repairedSetting,
+          'true',
+          '$projectId',
+        );
+        final marked = tagFrame(oldFrame, FrameColour.displayP3);
+        await frame(1000).writeAsBytes(marked);
+        await frame(2000).delete();
+        await File(
+          p.join(framesDir, '${'2000'.padLeft(245, '0')}.png'),
+        ).writeAsBytes(frameSpace == FrameColour.displayP3 ? oldFrame : marked);
+        return VideoCompileCoordinator.instance.compile(
+          projectId,
+          reason: 'test',
+        );
+      }, _TempIn(docs));
+      expect(outcome, CompileOutcome.diskFull);
     });
   });
 
@@ -639,6 +673,43 @@ void main() {
       contains('-color_primaries bt709 -color_trc bt709 -colorspace bt709'),
     );
   });
+
+  test('a video is made for all its frames, not only the first', () async {
+    await addPhotos(3);
+    await DB.instance.setSettingByTitle(
+      FrameColourService.repairedSetting,
+      'true',
+      '$projectId',
+    );
+    await frame(3000).writeAsBytes(
+      tagFrame(
+        img.encodePng(
+          img.Image(
+            width: 8,
+            height: 6,
+            format: img.Format.uint16,
+            numChannels: 4,
+          ),
+        ),
+        frameSpace,
+      ),
+    );
+    expect(
+      await compileLog(),
+      contains(
+        'Frames: rgba64, displayP3=${frameSpace == FrameColour.displayP3}',
+      ),
+    );
+  });
+}
+
+final class _TempIn extends IOOverrides {
+  _TempIn(this.dir);
+
+  final Directory dir;
+
+  @override
+  Directory getSystemTempDirectory() => dir;
 }
 
 final class _WhenOpened extends IOOverrides {
