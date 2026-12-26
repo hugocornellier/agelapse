@@ -1136,6 +1136,17 @@ class DB {
     );
   }
 
+  /// Forgets that no faces were found in the photo, so that it is looked at
+  /// again. Faces that were found stay, with the one that was chosen.
+  Future<int> clearNoFacesSentinel(String timestamp, int projectId) async {
+    final db = await database;
+    return await db.delete(
+      faceDetectionCacheTable,
+      where: "timestamp = ? AND projectID = ? AND orientation = 'no_faces'",
+      whereArgs: [timestamp, projectId],
+    );
+  }
+
   /// Marks a photo as deleted without removing the row. The photo is hidden
   /// from all user-facing queries and from the video pipeline, but its files,
   /// face-detection cache, and transform cache remain so a fast restore is

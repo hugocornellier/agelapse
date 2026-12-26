@@ -90,6 +90,7 @@ class GalleryPhotoOperations {
     }
 
     // Reset DB
+    await DB.instance.clearNoFacesSentinel(timestamp, projectId);
     await DB.instance.resetPhotoStabilizationState(
       timestamp: timestamp,
       projectId: projectId,

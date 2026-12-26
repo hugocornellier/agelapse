@@ -174,6 +174,10 @@ class FaceStabilizer {
   Float32List? _currentEmbedding;
   int? _currentSelectedFaceIndex;
 
+  /// Whether the isolates have run since the photo in hand was started. If they
+  /// no longer do, a cancellation has killed them.
+  bool _hadIsolates = false;
+
   // Cached transform-cache settings hash. Invariant for the life of a
   // stabilizer instance (all inputs are set once in [initializeProjectSettings]
   // and don't change per-photo). Computed lazily on first use.
@@ -291,6 +295,7 @@ class FaceStabilizer {
   }) async {
     try {
       token?.throwIfCancelled();
+      _hadIsolates = IsolatePool.instance.isInitialized;
       await _ensureReady();
 
       if (_isEyeBasedProject) {
@@ -1456,6 +1461,8 @@ class FaceStabilizer {
     // standalone dimensions decode.
     final bool useRawInitialPass =
         projectType == "face" && IsolatePool.instance.isInitialized;
+    // A run elsewhere may have started them since.
+    if (useRawInitialPass) _hadIsolates = true;
     final (int, int)? dims;
     if (useRawInitialPass) {
       dims = await StabUtils.prepareSourceMatAndGetDims(
@@ -1511,19 +1518,14 @@ class FaceStabilizer {
       // useCachedSrc: the source Mat was already decoded and cached on this
       // sticky worker by prepareSourceMatAndGetDims above, so the warp reuses
       // it instead of decoding the source bytes a second time.
-      initialRaw = await StabUtils.generateStabilizedRawCVAsync(
-        srcBytes,
-        rotationDegrees,
-        scaleFactor,
-        translateX,
-        translateY,
-        canvasWidth,
-        canvasHeight,
+      initialRaw = await _generateCachedPassRaw(
+        srcBytes: srcBytes,
+        rotation: rotationDegrees,
+        scale: scaleFactor,
+        tx: translateX,
+        ty: translateY,
         token: token,
         srcId: srcId,
-        backgroundColorBGR: backgroundColorBGR,
-        preserveBitDepth: lossless,
-        useCachedSrc: true,
       );
       if (initialRaw == null) {
         return StabilizationResult(success: false);
@@ -1614,15 +1616,6 @@ class FaceStabilizer {
     required Point<double> goalRightEye,
     required bool markNoFacesFound,
   }) async {
-    if (markNoFacesFound) {
-      await DB.instance.setPhotoNoFacesFound(
-        path.basenameWithoutExtension(rawPhotoPath),
-        projectId,
-      );
-      unawaited(
-        _emitThumbnailFailure(rawPhotoPath, ThumbnailStatus.noFacesFound),
-      );
-    }
     final eyesXY = _estimatedEyesAfterTransform(
       imgWidth,
       imgHeight,
@@ -1642,6 +1635,16 @@ class FaceStabilizer {
       rotationDegrees: rotationDegrees,
       scaleFactor: scaleFactor,
     );
+    // A saved frame clears the mark.
+    if (!success && markNoFacesFound) {
+      await DB.instance.setPhotoNoFacesFound(
+        path.basenameWithoutExtension(rawPhotoPath),
+        projectId,
+      );
+      unawaited(
+        _emitThumbnailFailure(rawPhotoPath, ThumbnailStatus.noFacesFound),
+      );
+    }
     _lastScoreWasEstimated = true;
     return _FinalizedStabilizationResult(
       success: success,
@@ -1918,8 +1921,8 @@ class FaceStabilizer {
     required double ty,
     required CancellationToken? token,
     required String srcId,
-  }) {
-    return StabUtils.generateStabilizedRawCVAsync(
+  }) async {
+    final raw = await StabUtils.generateStabilizedRawCVAsync(
       srcBytes,
       rotation,
       scale,
@@ -1933,6 +1936,10 @@ class FaceStabilizer {
       preserveBitDepth: lossless,
       useCachedSrc: true,
     );
+    if (_hadIsolates && !IsolatePool.instance.isInitialized) {
+      throw const CancelledException();
+    }
+    return raw;
   }
 
   /// SLOW MODE: Full affine refinement with rotation, scale, and translation passes.
@@ -2616,6 +2623,8 @@ class FaceStabilizer {
       if (result == "NoSpaceLeftError") {
         LogService.instance.log("User is out of space...");
         userRanOutOfSpaceCallbackIn();
+        // Not a failure of this photo: it is done again once there is space.
+        throw const CancelledException('No storage space');
       }
       return (false, null);
     }
@@ -2722,9 +2731,16 @@ class FaceStabilizer {
         );
         return;
       }
-      final thumbnailBytes = isTransparent
-          ? await StabUtils.thumbnailPngFromPngBytes(bytes)
-          : await StabUtils.thumbnailJpgFromPngBytes(bytes);
+      Uint8List thumbnailBytes;
+      try {
+        thumbnailBytes = isTransparent
+            ? await StabUtils.thumbnailPngFromPngBytes(bytes)
+            : await StabUtils.thumbnailJpgFromPngBytes(bytes);
+      } on CancelledException {
+        // The frame is saved, and what is there may be the thumbnail of an
+        // older one.
+        thumbnailBytes = bytes;
+      }
       await replaceFile(stabThumbnailPath, thumbnailBytes, mayOverwrite: true);
 
       ThumbnailService.instance.emit(
