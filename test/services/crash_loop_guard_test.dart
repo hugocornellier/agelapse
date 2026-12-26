@@ -436,54 +436,116 @@ void main() {
       expect(storage.projects, isEmpty);
     });
 
-    test(
-      'a video asked for by one check is not asked for by the next',
-      () async {
-        final storage = _Storage();
-        // Every launch leaves during the check of a damaged video.
-        Future<bool> asks({int projectId = 1}) async {
-          final guard = _launch(storage);
-          late bool asked;
-          await guard.runVideoCheck(projectId, () async {
-            asked = await guard.mayAskForVideo(projectId);
-          });
-          return asked;
-        }
-
-        expect(await asks(), isTrue);
-        expect(await asks(projectId: 2), isTrue);
-        // The compile this launch did was the one asked for.
-        expect(await asks(), isFalse);
-        // So only something else, such as a new photo, can bring another.
-        expect(await asks(), isTrue);
-        expect(await checks(_launch(storage)), isTrue);
-        expect(await asks(), isTrue, reason: 'a check since then finished');
-      },
-    );
-
-    test('nor within one launch, and it is noted before it is asked', () async {
+    test('the first look away after one ended is no death', () async {
       final storage = _Storage();
       final guard = _launch(storage);
-      final asked = <bool>[];
-      final noted = <Object?>[];
-      for (var i = 0; i < 4; i++) {
-        await guard.runVideoCheck(1, () async {
-          asked.add(await guard.mayAskForVideo(1));
-          noted.add(storage.projects['1']['videoAskedFor']);
-        });
-      }
-      expect(asked, [true, false, true, false]);
-      expect(noted, [true, null, true, null]);
+      expect(await checks(guard), isTrue);
+      await guard.appInFront(false);
+      await guard.appInFront(true);
+      expect(storage.projects, isEmpty);
     });
 
-    test('nor does it ask after the app died during the next', () async {
-      var storage = _Storage();
-      final guard = _launch(storage);
-      await guard.runVideoCheck(1, () => guard.mayAskForVideo(1));
-      expect(storage.projects['1'], {'videoAskedFor': true});
-      storage = await checkCrash(storage);
-      expect(storage.projects['1'], isNot(contains('videoAskedFor')));
-    });
+    // Compiles are only guarded on mobile, videos are checked on macOS too.
+    for (final guardCompiles in [true, false]) {
+      group('that ask for a new video (compiles guarded: $guardCompiles)', () {
+        late _Storage storage;
+        setUp(() => storage = _Storage());
+
+        CrashLoopGuard launch([String version = _version]) =>
+            _launch(storage, version: version, guardCompiles: guardCompiles);
+
+        /// Publishes a video, and leaves during its check with a fault known.
+        /// Returns whether a new one is asked for.
+        Future<bool> asks(CrashLoopGuard guard, [int projectId = 1]) =>
+            guard.runCompile(projectId, () async {
+              late bool asked;
+              await guard.compileFinished(projectId);
+              expect(storage.projects['$projectId'], isNull);
+              await guard.runVideoCheck(projectId, () async {
+                asked = await guard.mayAskForVideo(projectId);
+                // Saved before the video is asked for.
+                expect(
+                  storage.projects['$projectId']?['videoAskedFor'],
+                  asked ? isTrue : isNull,
+                );
+              });
+              return asked;
+            });
+
+        Future<void> publishUnchecked(CrashLoopGuard guard) =>
+            guard.runCompile(1, () => guard.compileFinished(1));
+
+        test('ask for one, not for another once they have it', () async {
+          expect(await asks(launch()), isTrue);
+          expect(await asks(launch(), 2), isTrue);
+          expect(await asks(launch()), isFalse);
+          // So only something else, such as a new photo, can bring another.
+          expect(await asks(launch()), isTrue);
+        });
+
+        test('the same within one launch', () async {
+          final guard = launch();
+          expect(await asks(guard), isTrue);
+          expect(await asks(guard), isFalse);
+          expect(await asks(guard), isTrue);
+        });
+
+        test('have it once it is published, checked or not', () async {
+          expect(await asks(launch()), isTrue);
+          await publishUnchecked(launch());
+          expect(storage.projects, isEmpty);
+          expect(await asks(launch()), isTrue);
+
+          final guard = launch();
+          await publishUnchecked(guard);
+          expect(await asks(guard), isTrue);
+          await publishUnchecked(guard);
+          expect(await asks(guard), isTrue);
+
+          await publishUnchecked(launch());
+          expect(await asks(launch('9.9.9+99')), isTrue);
+        });
+
+        test('still wait for it after a compile that failed', () async {
+          expect(await asks(launch()), isTrue);
+          await launch().runCompile(1, () async {});
+          expect(await asks(launch()), isFalse);
+        });
+
+        test('have it while checks are switched off', () async {
+          expect(await asks(launch()), isTrue);
+          final notes = jsonDecode(storage.contents!) as Map<String, dynamic>;
+          notes['projects']['1'].addAll({
+            'checksUnfinished': 2,
+            'checkAppVersion': _version,
+          });
+          storage.contents = jsonEncode(notes);
+          final guard = launch();
+          await publishUnchecked(guard);
+          expect(await checks(guard), isFalse);
+          expect(storage.projects['1'], isNot(contains('videoAskedFor')));
+          await publishUnchecked(launch('9.9.9+99'));
+          expect(await asks(launch('9.9.9+99')), isTrue);
+        });
+
+        test('have it although the app died during its check', () async {
+          expect(await asks(launch()), isTrue);
+          storage = await checkCrash(storage);
+          expect(storage.projects['1'], isNot(contains('videoAskedFor')));
+        });
+
+        test('do not ask when that cannot be noted', () async {
+          storage.failWrites = true;
+          for (var i = 0; i < 4; i++) {
+            expect(await asks(launch()), isFalse);
+          }
+          final guard = launch();
+          expect(await asks(guard), isFalse);
+          storage.failWrites = false;
+          expect(await asks(guard), isTrue);
+        });
+      });
+    }
   });
 
   group('robustness', () {

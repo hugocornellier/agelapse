@@ -719,6 +719,30 @@ void main() {
         );
         expect(newVideoAsked, asked);
       }
+
+      // Nor is one that was published without a check still waited for.
+      expect(newVideoAsked, 1);
+      expect(await run([good], encoders: ['prores_ks'], found: found), 1);
+      expect(steps, ['encode 1', 'publish']);
+      expect(found.contents, isNot(contains('videoAskedFor')));
+      await run([lostOne, good], duringEncode: leave, found: found);
+      expect(newVideoAsked, 1);
+    });
+
+    test('notes that cannot be saved ask for none, and refuse none', () async {
+      void leave() {
+        if (tried.length == 2) job.token.cancel();
+      }
+
+      final found = _MemoryStore()..failWrites = true;
+      for (var i = 0; i < 3; i++) {
+        expect(
+          await run([lostOne, good], duringEncode: leave, found: found),
+          1,
+        );
+        expect(newVideoAsked, 0);
+      }
+      expect(await run([lostOne, good], found: found), 2);
     });
 
     test('without a cancel no new video is asked for', () async {
@@ -731,6 +755,7 @@ void main() {
       ]) {
         await run(attempts);
         expect(newVideoAsked, 0);
+        expect(notes.contents, isNot(contains('videoAskedFor')));
       }
     });
 
@@ -808,10 +833,14 @@ void main() {
 /// Notes that live as long as the test.
 class _MemoryStore implements CrashGuardStore {
   String? contents;
+  bool failWrites = false;
 
   @override
   Future<String?> read() async => contents;
 
   @override
-  Future<void> write(String contents) async => this.contents = contents;
+  Future<void> write(String contents) async {
+    if (failWrites) throw const FileSystemException('write failed');
+    this.contents = contents;
+  }
 }

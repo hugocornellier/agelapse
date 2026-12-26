@@ -108,8 +108,8 @@ class CrashLoopGuard {
   /// Projects whose video is being checked, with the deaths before that.
   final Map<int, int> _checking = {};
 
-  /// Those of them whose video was made because the last check asked for it.
-  final Set<int> _checkingAnswer = {};
+  /// Projects whose video in place was made because a check asked for it.
+  final Set<int> _madeOnRequest = {};
   bool _appInFront = true;
   String? _currentVersion;
   Future<void>? _started;
@@ -238,11 +238,23 @@ class CrashLoopGuard {
   }
 
   /// Removes the note of [projectId]'s running compile early: its video is in
-  /// place, and what the job does from here on is not the compile's.
+  /// place, and what the job does from here on is not the compile's. If a
+  /// check asked for that video, it has it now, checked or not.
   Future<void> compileFinished(int projectId) async {
-    if (!_active || !_guardsCompiles) return;
+    if (!_active) return;
     await start();
-    _compileEnded(projectId);
+    final onRequest = _notes[projectId]?.videoAskedFor ?? false;
+    if (onRequest) {
+      _madeOnRequest.add(projectId);
+      _notesFor(projectId).videoAskedFor = false;
+    } else {
+      _madeOnRequest.remove(projectId);
+    }
+    if (_guardsCompiles) {
+      _compileEnded(projectId);
+    } else if (!onRequest) {
+      return;
+    }
     _dropIfEmpty(projectId);
     await _persist();
   }
@@ -274,15 +286,12 @@ class CrashLoopGuard {
       return;
     }
     _checking[projectId] = notes.checksUnfinished;
-    if (notes.videoAskedFor) _checkingAnswer.add(projectId);
-    notes.videoAskedFor = false;
     _noteChecks();
     await _persist();
     try {
       await check();
     } finally {
       _checking.remove(projectId);
-      _checkingAnswer.remove(projectId);
       final notes = _notesFor(projectId);
       notes.checksUnfinished = 0;
       notes.checkAppVersion = null;
@@ -294,13 +303,16 @@ class CrashLoopGuard {
   /// Whether a check of [projectId]'s video that was cut short may have the
   /// next launch make the video again. Not if this video was made for that
   /// reason: where every encode has the same fault, and the user never stays
-  /// until the check is done, each launch would compile.
+  /// until the check is done, each launch would compile. Nor if the request
+  /// cannot be noted, as that would be forgotten.
   Future<bool> mayAskForVideo(int projectId) async {
     if (!_active) return true;
-    if (_checkingAnswer.contains(projectId)) return false;
-    _notesFor(projectId).videoAskedFor = true;
-    await _persist();
-    return true;
+    if (_madeOnRequest.contains(projectId)) return false;
+    final notes = _notesFor(projectId);
+    notes.videoAskedFor = true;
+    if (await _persist()) return true;
+    notes.videoAskedFor = false;
+    return false;
   }
 
   /// Whether the user has the app in front of them. While they do not, the
@@ -382,9 +394,9 @@ class CrashLoopGuard {
   }
 
   /// Saves the notes. Returns once a write that includes every change made
-  /// before the call has finished. Writes run one at a time, and one write
+  /// before the call has finished, and whether it went well. Writes run one at a time, and one write
   /// covers every change made while it waited.
-  Future<void> _persist() async {
+  Future<bool> _persist() async {
     final wanted = ++_changes;
     await _writeLock.protect(() async {
       if (_changesWritten >= wanted) return;
@@ -396,6 +408,7 @@ class CrashLoopGuard {
         _log('Could not save notes: $e');
       }
     });
+    return _changesWritten >= wanted;
   }
 
   String _encode() => jsonEncode({
@@ -455,7 +468,8 @@ class _ProjectNotes {
   /// The app version that started those checks.
   String? checkAppVersion;
 
-  /// Whether the last check was cut short and asked for a new video.
+  /// Whether a check was cut short and asked for a video that has not been
+  /// made yet.
   bool videoAskedFor = false;
 
   /// Photos being stabilized right now, with how many runs have each.
