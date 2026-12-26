@@ -1,0 +1,60 @@
+name: winunits
+on:
+  push:
+    branches: ['ci/winunits-*']
+concurrency:
+  group: winunits-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  units:
+    name: Units ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Line endings on this runner
+        shell: bash
+        run: |
+          git config --show-origin --get-all core.autocrlf || echo "core.autocrlf unset"
+          git ls-files --eol pubspec.yaml lib/services/face_stabilizer.dart
+          git ls-files --eol | awk '{print $1,$2}' | sort | uniq -c
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        timeout-minutes: 30
+        uses: ./.github/actions/install-linux-deps
+        with:
+          packages: libgtk-3-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.4
+          cache: true
+          pub-cache: false
+          cache-key: 'flutter-:os:-:channel:-:version:-:arch:-:hash:'
+      - name: Install dependencies
+        run: flutter pub get --enforce-lockfile
+      - name: Prefetch native artifacts
+        uses: ./.github/actions/prefetch-native-artifacts
+        with:
+          target: ${{ runner.os == 'Windows' && 'windows' || 'linux' }}
+      - name: Prewarm unit test build
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            flutter test test/utils/test_mode_test.dart && exit 0
+            echo "unit test build attempt $attempt failed, retrying in $((attempt * 30))s..."
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+      - name: Probe
+        shell: bash
+        run: flutter test --no-pub -r expanded test/services/linked_subfolder_sync_test.dart
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.os }}
+          path: round*.log
