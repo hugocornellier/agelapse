@@ -272,10 +272,6 @@ void main() {
 
   for (final c in _cases) {
     testWidgets(c.name, (tester) async {
-      if (c.smallPhoto != null && Platform.isLinux) {
-        markTestSkipped('FFmpeg 7.1 and 8.0 can lose photos here');
-        return;
-      }
       final transparent = c.background == _Background.transparent;
       final codecs = VideoCodec.availableCodecs(
         isTransparentVideo: transparent,
