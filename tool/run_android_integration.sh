@@ -70,7 +70,8 @@ run_attempt() {
   : > "$log"
   timeout --foreground -k 60 "$SUITE_TIMEOUT" \
     flutter test "integration_test/${suite}.dart" \
-    -d emulator-5554 --reporter expanded > "$log" 2>&1 &
+    -d emulator-5554 --dart-define=VIDEO_DECODER="${VIDEO_DECODER:-}" \
+    --reporter expanded > "$log" 2>&1 &
   RUN_PID=$!
   tail -n +1 -f --pid="$RUN_PID" "$log" &
   TAIL_PID=$!

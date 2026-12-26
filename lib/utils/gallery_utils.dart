@@ -19,6 +19,7 @@ import '../services/thumbnail_service.dart';
 import '../services/user_data_jobs.dart';
 import '../models/import_preview_item.dart';
 import 'camera_utils.dart';
+import 'colour_profile.dart';
 import 'dir_utils.dart';
 import 'export_naming_utils.dart';
 import 'image_format_utils.dart';
@@ -264,7 +265,11 @@ class GalleryUtils {
           frame.image.dispose();
         }
         if (byteData != null) {
-          return byteData.buffer.asUint8List();
+          // The pixels come out as they are in the file, without its profile.
+          return embedColourProfile(
+            byteData.buffer.asUint8List(),
+            readColourProfile(avifBytes),
+          );
         }
         LogService.instance.log('[AVIF] flutter_avif produced null PNG bytes');
       } else {

@@ -1,12 +1,10 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:isolate';
 import 'dart:math';
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'cancellation_token.dart';
-import 'isolate_manager.dart';
 import 'isolate_pool.dart';
 import 'log_service.dart';
 import 'model_loading/model_service.dart';
@@ -14,7 +12,9 @@ import 'stabilization_settings.dart';
 import 'thumbnail_service.dart';
 import 'package:pose_detection/pose_detection.dart' as pose;
 import 'package:path/path.dart' as path;
+import '../utils/atomic_file.dart';
 import '../utils/camera_utils.dart';
+import '../utils/colour_profile.dart';
 import '../utils/dir_utils.dart';
 import '../utils/format_decode_utils.dart';
 import '../utils/settings_utils.dart';
@@ -1714,6 +1714,7 @@ class FaceStabilizer {
         initialRaw['width'] as int,
         initialRaw['height'] as int,
         initialRaw['matType'] as int,
+        profile: initialRaw['profile'] as ColourProfile,
       );
     }
 
@@ -1975,6 +1976,7 @@ class FaceStabilizer {
         raw['height'] as int,
         raw['matType'] as int,
         pngCompression: 1,
+        profile: raw['profile'] as ColourProfile,
       );
     }
 
@@ -2605,7 +2607,7 @@ class FaceStabilizer {
     // ProRes 4444 / VP9 transparent video export (regression fix v2.6.0).
     final Uint8List pngBytes = imageBytes;
 
-    final String result = await saveBytesToPngFileInIsolate(
+    final String result = await saveBytesToPngFile(
       pngBytes,
       path.setExtension(stabilizedPhotoPath, '.png'),
     );
@@ -2681,7 +2683,14 @@ class FaceStabilizer {
   Future<void> createStabThumbnail(
     String stabilizedPhotoPath, {
     Uint8List? imageBytes,
-  }) async {
+  }) => ThumbnailService.instance.track(
+    _createStabThumbnail(stabilizedPhotoPath, imageBytes),
+  );
+
+  Future<void> _createStabThumbnail(
+    String stabilizedPhotoPath,
+    Uint8List? imageBytes,
+  ) async {
     // Check if transparent background is enabled
     final bgColor = await SettingsUtil.loadBackgroundColor(
       projectId.toString(),
@@ -2716,7 +2725,7 @@ class FaceStabilizer {
       final thumbnailBytes = isTransparent
           ? await StabUtils.thumbnailPngFromPngBytes(bytes)
           : await StabUtils.thumbnailJpgFromPngBytes(bytes);
-      await File(stabThumbnailPath).writeAsBytes(thumbnailBytes);
+      await replaceFile(stabThumbnailPath, thumbnailBytes, mayOverwrite: true);
 
       ThumbnailService.instance.emit(
         ThumbnailEvent(
@@ -3510,45 +3519,19 @@ class FaceStabilizer {
     return (translateX, translateY);
   }
 
-  static Future<String> saveBytesToPngFileInIsolate(
+  /// Not in an isolate that a cancellation can kill, see [IsolatePool].
+  static Future<String> saveBytesToPngFile(
     Uint8List imageBytes,
     String saveToPath,
   ) async {
-    Future<void> saveImageIsolateOperation(Map<String, dynamic> params) async {
-      SendPort sendPort = params['sendPort'];
-      Uint8List bytes = params['imageBytes'];
-      String saveToPath = params['saveToPath'];
-      try {
-        await File(saveToPath).writeAsBytes(bytes);
-        sendPort.send("success");
-      } catch (e) {
-        if (e is FileSystemException && e.osError?.errorCode == 28) {
-          // If user runs out of space...
-          LogService.instance.log("No space left on device error caught => $e");
-          sendPort.send("NoSpaceLeftError");
-        } else {
-          LogService.instance.log("Error caught => $e");
-          sendPort.send("Error");
-        }
-      }
-    }
-
     await DirUtils.createDirectoryIfNotExists(saveToPath);
-    ReceivePort receivePort = ReceivePort();
-    var params = {
-      'sendPort': receivePort.sendPort,
-      'saveToPath': saveToPath,
-      'imageBytes': imageBytes,
-    };
-    final isolate = await Isolate.spawn(saveImageIsolateOperation, params);
-    IsolateManager.instance.register(isolate);
-
     try {
-      return await receivePort.first;
-    } finally {
-      receivePort.close();
-      IsolateManager.instance.unregister(isolate);
-      isolate.kill(priority: Isolate.immediate);
+      await replaceFile(saveToPath, imageBytes, mayOverwrite: true);
+      return 'success';
+    } catch (e) {
+      LogService.instance.log('Could not save a frame: $e');
+      final isDiskFull = e is FileSystemException && e.osError?.errorCode == 28;
+      return isDiskFull ? 'NoSpaceLeftError' : 'Error';
     }
   }
 

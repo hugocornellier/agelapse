@@ -6,6 +6,7 @@ import 'package:agelapse/services/database_helper.dart';
 import 'package:agelapse/services/database_import_ffi.dart';
 import 'package:agelapse/services/face_stabilizer.dart';
 import 'package:agelapse/services/log_service.dart';
+import 'package:agelapse/services/model_loading/model_service.dart';
 import 'package:agelapse/services/stabilization_progress.dart';
 import 'package:agelapse/services/stabilization_service.dart';
 import 'package:agelapse/services/stabilization_state.dart';
@@ -189,6 +190,9 @@ void _registerScenarios(List<_Scenario> scenarios) {
           markTestSkipped('Test fixtures not available: $fixtureLoadError');
           return;
         }
+
+        final models = ModelService.packForProjectType(scenario.projectType);
+        if (models != null) await downloadModels(models);
 
         testProjectId = await DB.instance.addProject(
           'Manual face pick',

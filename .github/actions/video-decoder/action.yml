@@ -1,0 +1,54 @@
+name: Set up the video decoder
+description: >-
+  Installs a full FFmpeg with which the integration tests look at the videos of
+  the app, whose own FFmpeg cannot decode them. It is not put on the PATH, so
+  the app cannot use it by mistake.
+inputs:
+  phone-address:
+    description: >-
+      For tests on a phone: the address of this computer as seen from the
+      phone. Starts integration_test/video_decoder.dart.
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Install a full FFmpeg
+      shell: bash
+      # The FFmpeg builds of imageio-ffmpeg, as PyPI has them for every runner.
+      run: |
+        dir="$RUNNER_TEMP/video-decoder"
+        mkdir -p "$dir"
+        cat > "$dir/requirements.txt" <<'EOF'
+        imageio-ffmpeg==0.8.2 \
+          --hash=sha256:f9cbd6416cf0238f0e94167d91b3326b22d4588eeae1fd788c2e7cac9fc0c7c5 \
+          --hash=sha256:113f7c0b6ea4bbc67005ddb0d8b63ed27a35b01c13c79ea9c459442f627aa4f3 \
+          --hash=sha256:4749aa8d7c46c0c194373e97d0dba0b8cee66cd1c4fcea84a91ac37d46f79dc1 \
+          --hash=sha256:c5d528e1daa9c17c71d7a600c31e1a0983ca739a20dd014159b2b7431b0b1ea7
+        EOF
+        python=$(command -v python3 || command -v python)
+        for attempt in 1 2 3; do
+          "$python" -m pip install --no-deps --only-binary=:all: --require-hashes \
+            --target "$dir/packages" --upgrade -r "$dir/requirements.txt" && break
+          [ "$attempt" -eq 3 ] && exit 1
+          sleep $((attempt * 15))
+        done
+        ffmpeg=$(PYTHONPATH="$dir/packages" "$python" -c \
+          'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())' | tr -d '\r')
+        "$ffmpeg" -hide_banner -version | sed -n 1p
+        echo "VIDEO_DECODER_FFMPEG=$ffmpeg" >> "$GITHUB_ENV"
+
+    - name: Start the decoder for the phone
+      if: inputs.phone-address != ''
+      shell: bash
+      env:
+        PHONE_ADDRESS: ${{ inputs.phone-address }}
+      run: |
+        log="$RUNNER_TEMP/video-decoder/server.log"
+        nohup dart integration_test/video_decoder.dart > "$log" 2>&1 &
+        for _ in $(seq 60); do
+          grep -q 'Decoding videos' "$log" && break
+          sleep 1
+        done
+        cat "$log"
+        grep -q 'Decoding videos' "$log"
+        echo "VIDEO_DECODER=http://$PHONE_ADDRESS:8421" >> "$GITHUB_ENV"

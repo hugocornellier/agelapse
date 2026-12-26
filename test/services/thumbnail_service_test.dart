@@ -6,6 +6,79 @@ import 'package:agelapse/services/thumbnail_service.dart';
 import '../helpers/mock_services.dart';
 
 void main() {
+  group('waitForWrites()', () {
+    final service = ThumbnailService.instance;
+
+    test('waits for every thumbnail that is being made', () async {
+      final writes = [Completer<void>(), Completer<void>()];
+      final done = <String>[];
+      for (final write in writes) {
+        unawaited(service.track(write.future));
+      }
+      final waiting = service.waitForWrites().then((_) => done.add('waited'));
+      for (final write in writes) {
+        await Future<void>.delayed(Duration.zero);
+        done.add('written');
+        write.complete();
+      }
+      await waiting;
+      expect(done, ['written', 'written', 'waited']);
+    });
+
+    test('goes on after one that failed, and does not hide it', () async {
+      final write = Completer<void>();
+      final tracked = expectLater(
+        service.track(write.future),
+        throwsStateError,
+      );
+      final waiting = service.waitForWrites();
+      write.completeError(StateError(''));
+      await Future.wait([waiting, tracked]);
+    });
+
+    test('a write that starts while one waits is for the next one', () async {
+      final first = Completer<void>(), second = Completer<void>();
+      final firstTracked = service.track(first.future);
+      final waiting = service.waitForWrites();
+      final secondTracked = service.track(second.future);
+      first.complete();
+      await waiting;
+      var isOver = false;
+      final next = service.waitForWrites().then((_) => isOver = true);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(isOver, isFalse);
+      second.complete();
+      await Future.wait([next, firstTracked, secondTracked]);
+    });
+
+    testWidgets('waits for none that is done, and not forever', (tester) async {
+      await service.track(Future.value());
+      await service.waitForWrites();
+      final write = Completer<void>();
+      final tracked = service.track(write.future);
+      var isOver = false;
+      final waiting = service.waitForWrites().then((_) => isOver = true);
+      await tester.pump(const Duration(seconds: 4));
+      expect(isOver, isFalse);
+      await tester.pump(const Duration(seconds: 1));
+      expect(isOver, isTrue);
+      // The next one does not wait for it again, only for a new one.
+      isOver = false;
+      unawaited(service.waitForWrites().then((_) => isOver = true));
+      await tester.pump();
+      expect(isOver, isTrue);
+      final next = Completer<void>();
+      final nextTracked = service.track(next.future);
+      isOver = false;
+      final nextWaiting = service.waitForWrites().then((_) => isOver = true);
+      write.complete();
+      await tester.pump();
+      expect(isOver, isFalse);
+      next.complete();
+      await Future.wait([waiting, tracked, nextWaiting, nextTracked]);
+    });
+  });
+
   group('ThumbnailStatus', () {
     test('has all expected values', () {
       expect(ThumbnailStatus.values, hasLength(3));

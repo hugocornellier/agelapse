@@ -13,6 +13,7 @@ import '../services/database_helper.dart';
 import '../services/log_service.dart';
 import '../services/shared_photo_storage.dart';
 import '../services/thumbnail_service.dart';
+import 'colour_profile.dart';
 import 'dir_utils.dart';
 import 'format_decode_utils.dart';
 import 'image_processing_isolate.dart';
@@ -298,6 +299,12 @@ class CameraUtils {
                   outputPath: thumbnailPath,
                 );
             if (thumbnailResult == null) return false;
+            try {
+              await carryFileColourProfile(rawPhotoPath, thumbnailPath);
+            } on FileSystemException catch (e) {
+              // Only its colours are off: no reason to lose the photo.
+              LogService.instance.log('[Capture] thumbnail colours: $e');
+            }
             orientation =
                 thumbnailResult.originalHeight > thumbnailResult.originalWidth
                 ? "portrait"

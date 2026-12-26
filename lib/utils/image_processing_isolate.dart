@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:opencv_dart/opencv_dart.dart' as cv;
 
 import '../services/log_service.dart';
+import 'colour_profile.dart';
 
 /// Input parameters for isolated image processing.
 /// All fields must be transferable across isolate boundaries.
@@ -95,6 +96,9 @@ ImageProcessingOutput processImageIsolateEntry(ImageProcessingInput input) {
       }
     }
 
+    // OpenCV drops the colour profile, so put it on everything made below.
+    final profile = readColourProfile(input.preDecodedBytes ?? input.bytes);
+
     // Track if we need to re-encode the full image
     bool needsReencode = false;
 
@@ -136,14 +140,14 @@ ImageProcessingOutput processImageIsolateEntry(ImageProcessingInput input) {
         if (!success) {
           return const ImageProcessingOutput.failure('Failed to encode PNG');
         }
-        processedBytes = encoded;
+        processedBytes = embedColourProfile(encoded, profile);
       } else {
         // Default to JPEG for all other formats
         final (success, encoded) = cv.imencode('.jpg', rawImage);
         if (!success) {
           return const ImageProcessingOutput.failure('Failed to encode JPEG');
         }
-        processedBytes = encoded;
+        processedBytes = embedColourProfile(encoded, profile);
       }
     }
 
@@ -184,7 +188,7 @@ ImageProcessingOutput processImageIsolateEntry(ImageProcessingInput input) {
     return ImageProcessingOutput(
       success: true,
       processedBytes: processedBytes,
-      thumbnailBytes: thumbBytes,
+      thumbnailBytes: embedColourProfile(thumbBytes, profile),
       width: width,
       height: height,
     );

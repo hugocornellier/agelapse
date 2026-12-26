@@ -20,15 +20,23 @@ enum CompileOutcome {
   /// FFmpeg failed or the result didn't pass its checks. The previous video
   /// is untouched.
   failed,
+
+  /// There is no room to correct the colours of the frames. The previous video
+  /// is untouched.
+  diskFull,
 }
 
 /// One compile request, as seen by the code that runs it.
 class CompileJob {
-  CompileJob(this.id, this.projectId, this.reason);
+  CompileJob(this.id, this.projectId, this.reason, {this.onColourProgress});
 
   final int id;
   final int projectId;
   final String reason;
+
+  /// Gets how many photos are done while the colours of an older project's
+  /// frames are corrected, which comes before the encode.
+  final void Function(int done, int total)? onColourProgress;
 
   /// Cancelled when the job is superseded or the app asks to stop. The encode
   /// listens to it to stop FFmpeg.
@@ -85,9 +93,15 @@ class VideoCompileCoordinator {
   Future<CompileOutcome> compile(
     int projectId, {
     void Function(int frame)? onProgress,
+    void Function(int done, int total)? onColourProgress,
     required String reason,
   }) async {
-    final job = CompileJob(++_nextJobId, projectId, reason);
+    final job = CompileJob(
+      ++_nextJobId,
+      projectId,
+      reason,
+      onColourProgress: onColourProgress,
+    );
     _cancelOutstanding('superseded by job ${job.id} ($reason)');
     _waiting.add(job);
     final previous = _tail;

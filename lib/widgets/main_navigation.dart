@@ -594,6 +594,9 @@ class MainNavigationState extends State<MainNavigation>
     }
     if (!mounted) return;
 
+    // There may be room again.
+    if (_userRanOutOfSpace) setState(() => _userRanOutOfSpace = false);
+
     // Delegate to service; progress comes via stream subscription
     await StabilizationService.instance.startStabilization(
       widget.projectId,
@@ -756,6 +759,7 @@ class MainNavigationState extends State<MainNavigation>
       currentFrame: _currentFrame,
       unstabilizedPhotoCount: _unstabilizedPhotoCount,
       photoIndex: _photoIndex,
+      colourProgress: _stabProgress.colourProgress,
       stabCallback: () => _startStabilization(userAction: true),
       cancelStabCallback: _cancelStabilizationProcess,
       goToPage: _onItemTapped,
@@ -993,6 +997,7 @@ class MainNavigationState extends State<MainNavigation>
         recompileVideoCallback: _recompileVideo,
         minutesRemaining: minutesRemaining,
         stabilizingBatchSize: _unstabilizedPhotoCount,
+        colourProgress: _stabProgress.colourProgress,
         userRanOutOfSpace: _userRanOutOfSpace,
         stabUpdateStream: _stabUpdateController.stream,
       );
