@@ -253,15 +253,26 @@ void main() {
       // Never `-allow_sw 1` first: it lets the file header come from another
       // encoder than the frames, which no player can decode.
       test('encodersApple tries hardware, then software, then either', () {
-        expect(VideoCodec.h264.encodersApple, [
+        expect(VideoCodec.h264.encodersApple(VideoCodec.h264.pixelFormat), [
           'h264_videotoolbox -allow_sw 0',
           'h264_videotoolbox -require_sw 1',
           'h264_videotoolbox -allow_sw 1',
         ]);
       });
 
-      test('encodersApple does the same for hevc', () {
-        expect(VideoCodec.hevc.encodersApple, [
+      // Without a profile, VideoToolbox's software encoder makes 10 bit video
+      // with wrong colours of 8 bit pictures.
+      test('encodersApple asks for 8 bit hevc, but not in the last try', () {
+        expect(VideoCodec.hevc.encodersApple('yuv420p'), [
+          'hevc_videotoolbox -allow_sw 0 -profile:v main',
+          'hevc_videotoolbox -require_sw 1 -profile:v main',
+          'hevc_videotoolbox -allow_sw 1',
+        ]);
+      });
+
+      test('encodersApple leaves the profile of 10 bit hevc to FFmpeg', () {
+        final pixFmt = VideoCodec.hevc.pixelFormatForSource(highBitDepth: true);
+        expect(VideoCodec.hevc.encodersApple(pixFmt), [
           'hevc_videotoolbox -allow_sw 0',
           'hevc_videotoolbox -require_sw 1',
           'hevc_videotoolbox -allow_sw 1',
@@ -270,42 +281,76 @@ void main() {
 
       test('isVideoToolbox tells VideoToolbox encoders from the others', () {
         for (final codec in [VideoCodec.h264, VideoCodec.hevc]) {
-          expect(codec.encodersApple.every(VideoCodec.isVideoToolbox), isTrue);
+          expect(
+            codec
+                .encodersApple(codec.pixelFormat)
+                .every(VideoCodec.isVideoToolbox),
+            isTrue,
+          );
           expect(VideoCodec.isVideoToolbox(codec.encoderDesktop), isFalse);
         }
         expect(
-          VideoCodec.isVideoToolbox(VideoCodec.prores422.encodersApple.single),
+          VideoCodec.isVideoToolbox(
+            VideoCodec.prores422
+                .encodersApple(VideoCodec.prores422.pixelFormat)
+                .single,
+          ),
           isFalse,
         );
       });
 
       test('encodersApple returns prores_ks for prores variants', () {
         expect(
-          VideoCodec.prores422.encodersApple.single,
+          VideoCodec.prores422
+              .encodersApple(VideoCodec.prores422.pixelFormat)
+              .single,
           contains('prores_ks'),
         );
-        expect(VideoCodec.prores422.encodersApple.single, contains('standard'));
         expect(
-          VideoCodec.prores422hq.encodersApple.single,
+          VideoCodec.prores422
+              .encodersApple(VideoCodec.prores422.pixelFormat)
+              .single,
+          contains('standard'),
+        );
+        expect(
+          VideoCodec.prores422hq
+              .encodersApple(VideoCodec.prores422hq.pixelFormat)
+              .single,
           contains('prores_ks'),
         );
-        expect(VideoCodec.prores422hq.encodersApple.single, contains('hq'));
+        expect(
+          VideoCodec.prores422hq
+              .encodersApple(VideoCodec.prores422hq.pixelFormat)
+              .single,
+          contains('hq'),
+        );
       });
 
       test(
         'encodersApple returns prores_ks 4444 with alpha for prores4444',
         () {
           expect(
-            VideoCodec.prores4444.encodersApple.single,
+            VideoCodec.prores4444
+                .encodersApple(VideoCodec.prores4444.pixelFormat)
+                .single,
             contains('prores_ks'),
           );
-          expect(VideoCodec.prores4444.encodersApple.single, contains('4444'));
           expect(
-            VideoCodec.prores4444.encodersApple.single,
+            VideoCodec.prores4444
+                .encodersApple(VideoCodec.prores4444.pixelFormat)
+                .single,
+            contains('4444'),
+          );
+          expect(
+            VideoCodec.prores4444
+                .encodersApple(VideoCodec.prores4444.pixelFormat)
+                .single,
             contains('-alpha_bits 16'),
           );
           expect(
-            VideoCodec.prores4444.encodersApple.single,
+            VideoCodec.prores4444
+                .encodersApple(VideoCodec.prores4444.pixelFormat)
+                .single,
             contains('-vendor apl0'),
           );
         },
@@ -332,7 +377,10 @@ void main() {
       });
 
       test('encodersApple throws for vp9', () {
-        expect(() => VideoCodec.vp9.encodersApple, throwsStateError);
+        expect(
+          () => VideoCodec.vp9.encodersApple(VideoCodec.vp9.pixelFormat),
+          throwsStateError,
+        );
       });
 
       test('encoderAndroid matches encoderDesktop for shared codecs', () {
@@ -350,7 +398,7 @@ void main() {
         for (final codec in VideoCodec.values.where(
           (c) => c != VideoCodec.vp9,
         )) {
-          expect(codec.encodersApple, isNotEmpty);
+          expect(codec.encodersApple(codec.pixelFormat), isNotEmpty);
         }
         // Desktop encoders (h264, hevc, vp9 only)
         for (final codec in [
