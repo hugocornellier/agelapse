@@ -6,9 +6,11 @@ import 'package:agelapse/theme/theme.dart';
 import 'package:agelapse/utils/dir_utils.dart';
 import 'package:agelapse/utils/platform_utils.dart';
 import 'package:agelapse/utils/test_mode.dart' as test_config;
+import 'package:agelapse/widgets/custom_app_bar.dart';
 import 'package:agelapse/widgets/setting_list_tile.dart';
 import 'package:agelapse/widgets/settings_sheet.dart';
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoSwitch;
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -20,8 +22,14 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  // The phone layout asks the system for the app's folders.
+  const paths = MethodChannel('plugins.flutter.io/path_provider');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
   late Database db;
   late int projectId;
+  late String testDocs;
 
   setUpAll(() async {
     test_config.isTestMode = true;
@@ -30,6 +38,7 @@ void main() {
     final docs = await DirUtils.getAppDocumentsDirPath();
     // Never anywhere near the user's real data.
     expect(p.isWithin(Directory.systemTemp.path, docs), isTrue);
+    testDocs = docs;
     await DB.instance.createTablesIfNotExist();
     db = await DB.instance.database;
   });
@@ -43,11 +52,15 @@ void main() {
   });
 
   setUp(() async {
+    messenger.setMockMethodCallHandler(paths, (call) async => testDocs);
     await db.delete('Setting');
     projectId = await DB.instance.addProject('Cat', 'cat', 1);
   });
 
-  tearDown(() => debugIsMobileOverride = null);
+  tearDown(() {
+    debugIsMobileOverride = null;
+    messenger.setMockMethodCallHandler(paths, null);
+  });
 
   /// Lets real file and database work finish, then draws.
   Future<void> settle(WidgetTester tester) async {
@@ -79,7 +92,7 @@ void main() {
     return rows!.isEmpty ? null : rows.single['value'] as String?;
   }
 
-  /// Opens the sheet inside an app that follows the theme like the real one.
+  /// Opens the sheet the way the app does, in an app that follows the theme.
   /// [phone] builds the phone layout, where every section is on one page.
   Future<void> openSheet(
     WidgetTester tester, {
@@ -100,18 +113,19 @@ void main() {
             themeMode: theme.flutterThemeMode,
             home: child,
           ),
-          child: Scaffold(
-            body: SettingsSheet(
-              projectId: projectId,
-              stabCallback: () async {},
-              cancelStabCallback: () async {},
-              refreshSettings: () async {},
-              clearRawAndStabPhotos: () {},
-              recompileVideoCallback: () async {},
-            ),
-          ),
+          child: const Scaffold(),
         ),
       ),
+    );
+    CustomAppBarState.showSettingsModal(
+      tester.element(find.byType(Scaffold)),
+      projectId,
+      () async {},
+      () async {},
+      () async {},
+      () {},
+      () async {},
+      null,
     );
     await settle(tester);
     if (section != null) {
@@ -176,11 +190,13 @@ void main() {
       expect(shown(tester, 'Save to camera roll'), isTrue);
     });
 
-    testWidgets('mirror front camera turned off', (tester) async {
-      await saveForProject(tester, 'camera_mirror', 'false');
-      await openSheet(tester, section: 'Camera');
-      expect(shown(tester, 'Mirror front camera'), isFalse);
-    });
+    for (final on in [true, false]) {
+      testWidgets('mirror front camera ${on ? 'on' : 'off'}', (tester) async {
+        await saveForProject(tester, 'camera_mirror', '$on');
+        await openSheet(tester, section: 'Camera');
+        expect(shown(tester, 'Mirror front camera'), on);
+      });
+    }
   });
 
   /// Title, key, whether one value is shared by all projects, section,
@@ -220,7 +236,16 @@ void main() {
       await openSheet(tester, phone: phone, section: phone ? null : section);
       final before = shown(tester, title);
 
-      await tapSwitch(tester, title);
+      // On screen at once, before the save is done.
+      await tester.ensureVisible(switchOf(title));
+      await tester.tap(switchOf(title));
+      await tester.pump();
+      expect(shown(tester, title), !before);
+      rebuild(tester);
+      await tester.pump();
+      expect(shown(tester, title), !before, reason: 'while it is saved');
+
+      await settle(tester);
       expect(shown(tester, title), !before);
       expect(await saved(tester, key, scope), '${!before}');
 
@@ -264,27 +289,46 @@ void main() {
     );
   });
 
-  testWidgets('Add date stamp to exports: Cancel puts the switch back', (
-    tester,
-  ) async {
-    await openSheet(tester, section: 'Date Stamp');
-    const title = 'Add date stamp to exports';
-    expect(shown(tester, title), isFalse);
+  // These two ask first.
+  for (final (title, key, section) in const [
+    ('Add date stamp to exports', 'export_date_stamp_enabled', 'Date Stamp'),
+    ('RAW photo support', 'lossless_storage', 'Advanced'),
+  ]) {
+    testWidgets('$title: Cancel puts the switch back, going on keeps it', (
+      tester,
+    ) async {
+      // A cat project would first ask to download the cat models.
+      projectId = (await tester.runAsync(
+        () => DB.instance.addProject('Me', 'face', 1),
+      ))!;
+      // RAW support is on by default on computers.
+      await saveForProject(tester, key, 'false');
+      await openSheet(tester, section: section);
+      expect(shown(tester, title), isFalse);
 
-    await tapSwitch(tester, title);
-    await tester.tap(find.text('Cancel'));
-    await settle(tester);
-    expect(shown(tester, title), isFalse);
-    expect(
-      await saved(tester, 'export_date_stamp_enabled', '$projectId'),
-      isNot('true'),
-    );
-  });
+      await tapSwitch(tester, title);
+      await tester.tap(find.text('Cancel'));
+      await settle(tester);
+      expect(shown(tester, title), isFalse);
+      expect(await saved(tester, key, '$projectId'), 'false');
+
+      await tapSwitch(tester, title);
+      await tester.tap(find.text('Proceed Anyway'));
+      await settle(tester);
+      expect(shown(tester, title), isTrue);
+      expect(await saved(tester, key, '$projectId'), 'true');
+      rebuild(tester);
+      await settle(tester);
+      expect(shown(tester, title), isTrue, reason: 'after a rebuild');
+    });
+  }
 
   testWidgets('framerate: still the new one after leaving the section', (
     tester,
   ) async {
     const title = 'Framerate (FPS)';
+    // 14, the default, is not in the list: that shows a text field.
+    await saveForProject(tester, 'framerate', '24');
     await openSheet(tester, section: 'Output & Video');
     await pick(tester, title, 30);
     expect(dropdown<int>(tester, title).value, 30);

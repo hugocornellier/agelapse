@@ -2521,8 +2521,6 @@ class SettingsSheetState extends State<SettingsSheet> {
 
                 await resetStabStatusAndRestartStabilization();
               });
-            } else if (mounted) {
-              setState(() {}); // Revert switch visual state
             }
           },
         ),

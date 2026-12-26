@@ -235,7 +235,10 @@ final _loaders = <_Loader>[
     'video_background',
     SettingsUtil.loadVideoBackground,
     saved: '#112233',
-    loaded: VideoBackground.fromString('#112233'),
+    // Two of these are never equal, so look at what is in it.
+    loaded: isA<VideoBackground>()
+        .having((b) => b.solidColorHex, 'solidColorHex', '#112233')
+        .having((b) => b.keepTransparent, 'keepTransparent', isFalse),
     byDefault: const VideoBackground.transparent(),
   ),
   _Loader(
