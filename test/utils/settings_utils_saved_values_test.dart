@@ -228,7 +228,8 @@ final _loaders = <_Loader>[
     'video_codec',
     SettingsUtil.loadVideoCodec,
     saved: 'hevc',
-    loaded: VideoCodec.hevc,
+    // HEVC is off on Windows, see VideoCodec.availableCodecs.
+    loaded: Platform.isWindows ? VideoCodec.h264 : VideoCodec.hevc,
     byDefault: VideoCodec.h264,
   ),
   _Loader(
