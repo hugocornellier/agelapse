@@ -1,91 +1,18 @@
-name: Dev CI
+name: batch1 10x
 
 on:
   push:
-    branches-ignore: [main]
-  pull_request:
-    branches-ignore: [main]
-  workflow_dispatch:
-    inputs:
-      platform:
-        description: 'Platform for integration test'
-        required: true
-        type: choice
-        options:
-          - macos
-          - ios
-          - android
-          - linux
-          - windows
-      test_file:
-        description: 'Test file in integration_test/ (e.g. ffmpeg_binary_test.dart)'
-        required: true
-        type: string
-      flutter_channel:
-        description: 'Flutter channel'
-        required: false
-        type: choice
-        options:
-          - stable
-          - beta
-        default: stable
+    branches: ['ci/batch1-*']
 
 concurrency:
-  group: dev-ci-${{ github.ref }}-${{ inputs.platform || 'push' }}
+  group: batch1-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  # ── Quick checks (auto on every push) ──────────────────────────────────
-  quick-checks:
-    name: Format, Analyze & Unit Tests
-    if: github.event_name != 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-
-      # Unit tests build window_manager's native library, which needs GTK.
-      - name: Install Linux dependencies
-        timeout-minutes: 30
-        uses: ./.github/actions/install-linux-deps
-        with:
-          packages: libgtk-3-dev
-
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: 3.50.4
-          cache: true
-
-      - name: Install dependencies
-        run: flutter pub get --enforce-lockfile
-
-      - name: Verify formatting
-        run: bash tool/check_format.sh
-
-      - name: Analyze
-        run: flutter analyze --fatal-infos .
-
-      # The first test run builds OpenCV from a source download. Retrying one
-      # small test covers that download without ever retrying the real suite.
-      - name: Prewarm unit test build
-        run: |
-          for attempt in 1 2 3; do
-            flutter test test/utils/test_mode_test.dart && exit 0
-            echo "unit test build attempt $attempt failed, retrying in $((attempt * 30))s..."
-            [ "$attempt" -eq 3 ] && exit 1
-            sleep $((attempt * 30))
-          done
-
-      - name: Run unit tests
-        run: flutter test
-
-  # ── Integration: macOS (manual) ────────────────────────────────────────
   integration-macos:
     name: Integration macOS
-    if: github.event_name == 'workflow_dispatch' && inputs.platform == 'macos'
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v7
 
@@ -94,8 +21,8 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          channel: ${{ inputs.flutter_channel }}
-          flutter-version: ${{ inputs.flutter_channel == 'stable' && '3.50.4' || '' }}
+          channel: stable
+          flutter-version: 3.50.4
           cache: true
 
       - name: Cache CocoaPods
@@ -108,7 +35,7 @@ jobs:
       - name: Install dependencies
         # Stable must reproduce pubspec.lock. Moving beta channels may replace
         # Flutter SDK-pinned packages that cannot share stable's exact lock.
-        run: flutter pub get ${{ inputs.flutter_channel == 'stable' && '--enforce-lockfile' || '' }}
+        run: flutter pub get --enforce-lockfile
 
       - name: Prefetch media_kit native archives
         uses: ./.github/actions/prefetch-media-kit
@@ -140,14 +67,12 @@ jobs:
         uses: ./.github/actions/video-decoder
 
       - name: Run integration test
-        run: flutter test "integration_test/${{ inputs.test_file }}" -d macos --reporter expanded
+        run: bash .github/rounds.sh macos 10 macos mixed_frames_test.dart frame_colour_test.dart manual_face_pick_test.dart
 
-  # ── Integration: iOS (manual) ──────────────────────────────────────────
   integration-ios:
     name: Integration iOS
-    if: github.event_name == 'workflow_dispatch' && inputs.platform == 'ios'
     runs-on: macos-15
-    timeout-minutes: 120
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v7
 
@@ -156,8 +81,8 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          channel: ${{ inputs.flutter_channel }}
-          flutter-version: ${{ inputs.flutter_channel == 'stable' && '3.50.4' || '' }}
+          channel: stable
+          flutter-version: 3.50.4
           cache: true
 
       - name: Cache CocoaPods
@@ -167,8 +92,13 @@ jobs:
           key: pods-ios-${{ hashFiles('ios/Podfile.lock', 'pubspec.lock') }}
           restore-keys: pods-ios-
 
+      - name: Put the test photos into the app
+        run: |
+          perl -pi -e 's/^    # (- assets.test_fixtures.)/    $1/' pubspec.yaml
+          test "$(grep -c '^    - assets/test_fixtures/' pubspec.yaml)" -eq 14
+
       - name: Install dependencies
-        run: flutter pub get ${{ inputs.flutter_channel == 'stable' && '--enforce-lockfile' || '' }}
+        run: flutter pub get --enforce-lockfile
 
       - name: Prefetch media_kit native archives
         uses: ./.github/actions/prefetch-media-kit
@@ -217,7 +147,7 @@ jobs:
       - name: Run integration test
         run: |
           set -o pipefail
-          flutter test "integration_test/${{ inputs.test_file }}" -d "$SIMULATOR_UDID" --dart-define=VIDEO_DECODER="$VIDEO_DECODER" --reporter expanded 2>&1 | tee test-results.log
+          bash .github/rounds.sh ios 10 "$SIMULATOR_UDID" mixed_frames_test.dart frame_colour_test.dart manual_face_pick_test.dart 2>&1 | tee test-results.log
 
       - name: Upload test logs
         if: failure()
@@ -230,12 +160,10 @@ jobs:
         if: always()
         run: xcrun simctl shutdown "$SIMULATOR_UDID" 2>/dev/null || true
 
-  # ── Integration: Android (manual) ──────────────────────────────────────
   integration-android:
     name: Integration Android
-    if: github.event_name == 'workflow_dispatch' && inputs.platform == 'android'
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 300
     env:
       # The app ships ARM libraries only. Without this the emulator gets an app
       # it cannot start, and flutter test waits for it until the job times out.
@@ -261,8 +189,8 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
-          channel: ${{ inputs.flutter_channel }}
-          flutter-version: ${{ inputs.flutter_channel == 'stable' && '3.50.4' || '' }}
+          channel: stable
+          flutter-version: 3.50.4
           cache: true
 
       - name: Cache Gradle
@@ -274,8 +202,13 @@ jobs:
           key: gradle-${{ runner.os }}-${{ hashFiles('android/**/*.gradle*') }}
           restore-keys: gradle-${{ runner.os }}-
 
+      - name: Put the test photos into the app
+        run: |
+          perl -pi -e 's/^    # (- assets.test_fixtures.)/    $1/' pubspec.yaml
+          test "$(grep -c '^    - assets/test_fixtures/' pubspec.yaml)" -eq 14
+
       - name: Install dependencies
-        run: flutter pub get ${{ inputs.flutter_channel == 'stable' && '--enforce-lockfile' || '' }}
+        run: flutter pub get --enforce-lockfile
 
       - name: Prewarm Android build
         run: |
@@ -308,7 +241,7 @@ jobs:
           target: default
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -memory 4096
           disable-animations: true
-          script: bash tool/run_android_integration.sh "${{ inputs.test_file }}"
+          script: bash .github/rounds.sh android 10 emulator-5554 mixed_frames_test.dart frame_colour_test.dart manual_face_pick_test.dart
 
       - name: Upload Android test logs
         if: failure() || hashFiles('build/test-results/android/launch-retried') != ''
@@ -317,16 +250,49 @@ jobs:
           name: test-logs-android
           path: build/test-results/android/
 
-  # ── Integration: Linux (manual) ────────────────────────────────────────
   integration-linux:
     name: Integration Linux
-    if: github.event_name == 'workflow_dispatch' && inputs.platform == 'linux'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v7
 
+      - name: Install the dependencies of the unit tests
+        timeout-minutes: 30
+        uses: ./.github/actions/install-linux-deps
+        with:
+          packages: libgtk-3-dev
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.4
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Prewarm unit test build
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            flutter test test/utils/test_mode_test.dart && exit 0
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+
+      - name: Whole unit suite
+        id: suite
+        run: bash .github/rounds.sh linux-suite 10 units
+
+      - name: Unit tests
+        if: ${{ !cancelled() && steps.suite.outcome == 'success' }}
+        shell: bash
+        run: bash .github/rounds.sh linux-unit 10 units test/screens/gallery_export_handler_test.dart test/services/frame_colour_service_test.dart test/services/cancelled_file_work_test.dart test/services/model_loading/model_service_test.dart test/services/stabilization_progress_test.dart test/services/video_frames_test.dart test/utils/atomic_file_test.dart test/utils/colour_profile_test.dart test/utils/date_stamp_sendcmd_ffmpeg_test.dart test/utils/frame_encoder_test.dart test/utils/ffmpeg_capabilities_test.dart test/services/video_compile_coordinator_test.dart test/utils/dir_utils_test.dart test/services/thumbnail_service_test.dart test/utils/video_utils_test.dart test/utils/zip_import_test.dart test/widgets/progress_widget_test.dart
+
       - name: Install Linux dependencies
+        if: ${{ !cancelled() && steps.suite.outcome == 'success' }}
         timeout-minutes: 30
         uses: ./.github/actions/install-linux-deps
         with:
@@ -336,22 +302,15 @@ jobs:
             libmpv-dev libheif-dev libpng-dev libturbojpeg0-dev
             xvfb
 
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: ${{ inputs.flutter_channel }}
-          flutter-version: ${{ inputs.flutter_channel == 'stable' && '3.50.4' || '' }}
-          cache: true
-
-      - name: Install dependencies
-        run: flutter pub get ${{ inputs.flutter_channel == 'stable' && '--enforce-lockfile' || '' }}
-
       - name: Prefetch media_kit native archives
+        if: ${{ !cancelled() && steps.suite.outcome == 'success' }}
         uses: ./.github/actions/prefetch-media-kit
         with:
           platform: linux
           dest: build/linux/x64/debug
 
       - name: Prewarm Linux build
+        if: ${{ !cancelled() && steps.suite.outcome == 'success' }}
         run: |
           for attempt in 1 2 3; do
             flutter build linux --debug && exit 0
@@ -360,26 +319,58 @@ jobs:
             sleep $((attempt * 30))
           done
 
-      - name: Run integration test
-        run: xvfb-run flutter test "integration_test/${{ inputs.test_file }}" -d linux --reporter expanded
+      - name: Set up the video decoder
+        if: ${{ !cancelled() && steps.suite.outcome == 'success' }}
+        uses: ./.github/actions/video-decoder
 
-  # ── Integration: Windows (manual) ──────────────────────────────────────
+      - name: Run integration test
+        if: ${{ !cancelled() && steps.suite.outcome == 'success' }}
+        run: xvfb-run bash .github/rounds.sh linux 10 linux mixed_frames_test.dart frame_colour_test.dart manual_face_pick_test.dart
+
+      - name: Date stamps with a real FFmpeg
+        if: ${{ !cancelled() && steps.suite.outcome == 'success' }}
+        run: bash .github/rounds.sh linux-unit-with-ffmpeg 10 unit test/utils/date_stamp_sendcmd_ffmpeg_test.dart
+
+      - name: Run the frame timing test with FFmpeg 4.4
+        if: ${{ !cancelled() && steps.suite.outcome == 'success' }}
+        run: |
+          for attempt in 1 2 3; do
+            printf '%s\n' 'FROM ubuntu:22.04' \
+              'RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg' |
+              timeout 300 docker build -t ffmpeg-4.4 - && break
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+          docker run -d --name ffmpeg-4.4 -v "$HOME:$HOME" -v /tmp:/tmp ffmpeg-4.4 sleep infinity
+          mkdir "$RUNNER_TEMP/ffmpeg-4.4"
+          cat > "$RUNNER_TEMP/ffmpeg-4.4/ffmpeg" <<'EOF'
+          #!/bin/sh
+          exec docker exec -i -e HOME=/tmp -u "$(id -u):$(id -g)" -w "$PWD" ffmpeg-4.4 ffmpeg "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/ffmpeg-4.4/ffmpeg"
+          export PATH="$RUNNER_TEMP/ffmpeg-4.4:$PATH"
+          ffmpeg -version | grep '^ffmpeg version 4\.4'
+          bad=0
+          # Decoded with FFmpeg 4.4 itself, as on a computer that has only that one.
+          env -u VIDEO_DECODER_FFMPEG xvfb-run bash .github/rounds.sh linux-ffmpeg44 1 linux video_frame_timing_test.dart mixed_frames_test.dart frame_colour_test.dart manual_face_pick_test.dart || bad=1
+          AGELAPSE_TEST_FFMPEG="$RUNNER_TEMP/ffmpeg-4.4/ffmpeg" bash .github/rounds.sh linux-ffmpeg44 1 unit test/utils/date_stamp_sendcmd_ffmpeg_test.dart || bad=1
+          exit $bad
+
   integration-windows:
     name: Integration Windows
-    if: github.event_name == 'workflow_dispatch' && inputs.platform == 'windows'
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v7
 
       - uses: subosito/flutter-action@v2
         with:
-          channel: ${{ inputs.flutter_channel }}
-          flutter-version: ${{ inputs.flutter_channel == 'stable' && '3.50.4' || '' }}
+          channel: stable
+          flutter-version: 3.50.4
           cache: true
 
       - name: Install dependencies
-        run: flutter pub get ${{ inputs.flutter_channel == 'stable' && '--enforce-lockfile' || '' }}
+        run: flutter pub get --enforce-lockfile
 
       - name: Prefetch media_kit native archives
         uses: ./.github/actions/prefetch-media-kit
@@ -403,14 +394,43 @@ jobs:
       - name: Run integration test
         shell: bash
         run: |
-          TEST_OUTPUT=$(mktemp)
-          EXIT_CODE=0
-          flutter test "integration_test/${{ inputs.test_file }}" -d windows --reporter expanded 2>&1 | tee "$TEST_OUTPUT" || EXIT_CODE=$?
-          if [ "$EXIT_CODE" -ne 0 ]; then
-            if grep -q "tests passed" "$TEST_OUTPUT" && ! grep -q "failed" "$TEST_OUTPUT"; then
-              echo "::warning::Tests exited $EXIT_CODE but all tests passed (process teardown crash, ignored)"
-            else
-              exit 1
-            fi
-          fi
-          rm -f "$TEST_OUTPUT"
+          bash .github/rounds.sh windows 10 windows mixed_frames_test.dart frame_colour_test.dart manual_face_pick_test.dart
+
+  units-windows:
+    name: Unit tests Windows
+    runs-on: windows-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.4
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Set up the video decoder
+        uses: ./.github/actions/video-decoder
+
+      - name: Prewarm unit test build
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            flutter test test/utils/test_mode_test.dart && exit 0
+            [ "$attempt" -eq 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
+
+      - name: Unit tests
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash .github/rounds.sh windows-unit 10 units test/screens/gallery_export_handler_test.dart test/services/frame_colour_service_test.dart test/services/cancelled_file_work_test.dart test/services/model_loading/model_service_test.dart test/services/stabilization_progress_test.dart test/services/video_frames_test.dart test/utils/atomic_file_test.dart test/utils/colour_profile_test.dart test/utils/date_stamp_sendcmd_ffmpeg_test.dart test/utils/frame_encoder_test.dart test/utils/ffmpeg_capabilities_test.dart test/services/video_compile_coordinator_test.dart test/utils/dir_utils_test.dart test/services/thumbnail_service_test.dart test/utils/video_utils_test.dart test/utils/zip_import_test.dart test/widgets/progress_widget_test.dart
+
+      - name: Whole unit suite once, only the six old ones may be red
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash .github/known_red.sh
