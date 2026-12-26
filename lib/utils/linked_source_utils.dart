@@ -205,7 +205,7 @@ class LinkedSourceUtils {
       final filename = path.basename(normalizedSource);
       return LinkedSourcePlacement(
         absolutePath: normalizedSource,
-        relativePath: relativePath,
+        relativePath: relativePathForDatabase(relativePath),
         filename: filename,
       );
     }
@@ -247,6 +247,11 @@ class LinkedSourceUtils {
       filename: path.basename(targetPath),
     );
   }
+
+  /// [relativePath] as the database keeps it: with "/" on Windows too, which
+  /// is what the folder sync looks for.
+  static String relativePathForDatabase(String relativePath) =>
+      Platform.isWindows ? relativePath.replaceAll('\\', '/') : relativePath;
 
   static String buildSequentialFilename(String filename, int suffix) {
     final base = path.basenameWithoutExtension(filename);

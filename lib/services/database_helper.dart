@@ -248,6 +248,7 @@ class DB {
     await _ensureFaceDetectionCacheColumns();
     await _ensureTransformCacheColumns();
     await _dropLegacyTransformCacheHitCount();
+    await _fixLinkedSourceSeparators();
     await db.execute(
       'CREATE INDEX IF NOT EXISTS idx_photos_project_ts ON $photoTable(projectID, timestamp);',
     );
@@ -934,6 +935,24 @@ class DB {
         );
       }
     }
+  }
+
+  /// Up to 2.8.0, a photo imported by hand from a subfolder of the linked
+  /// folder was stored on Windows with "\" in its path, and the folder sync,
+  /// which looks for "/", did not know it.
+  ///
+  /// Runs on every system, since the project may have been moved here from
+  /// Windows. On the others "\" can also be part of a name; such a path has "/"
+  /// before the name, or is the name itself, so it is left alone.
+  Future<void> _fixLinkedSourceSeparators() async {
+    final db = await database;
+    await db.execute(
+      'UPDATE $photoTable '
+      "SET sourceRelativePath = replace(sourceRelativePath, '\\', '/') "
+      "WHERE instr(sourceRelativePath, '\\') > 0 "
+      "AND instr(sourceRelativePath, '/') = 0 "
+      "AND instr(sourceFilename, '\\') = 0;",
+    );
   }
 
   Future<void> _dropLegacyTransformCacheHitCount() async {
