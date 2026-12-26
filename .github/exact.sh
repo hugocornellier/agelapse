@@ -7,10 +7,10 @@ run() { # NAME expected(pass|chart) FILES...
   tr '\r' '\n' < x.log > "exact-$name.txt"
   if [ $code -ne 0 ] && [ "${RUNNER_OS:-}" = Windows ] && grep -q "All tests passed" "exact-$name.txt"; then echo "teardown crash, ignored"; code=0; fi
   echo "===== $name exit $code (wanted: $want)"
-  grep -aE "^[0-9:]+ \+|LONG|filters probe|No decoder|got \[|Skip" "exact-$name.txt" | cut -c1-260 | awk '!s[$0]++' | head -150
+  grep -aE "^[0-9:]+ \+|LONG|MEASURE|filters probe|No decoder|got \[|Skip" "exact-$name.txt" | cut -c1-260 | awk '!s[$0]++' | head -250
   if [ $want = pass ]; then [ $code -eq 0 ] || { tail -150 "exact-$name.txt" | cut -c1-400; bad=1; }
   else # the two charts with Display P3 must fail, and nothing else
-    failed=$(grep -aE "^[0-9:]+ \+.* \[E\]" "exact-$name.txt" | sed -E 's/^[0-9:]+ [^:]*: //' | sort -u)
+    failed=$(grep -aE "^[0-9:]+ \+.* \[E\]" "exact-$name.txt" | sed -E 's/^[0-9:]+ [^:]*: //; s/ *\[E\].*//' | sort -u)
     echo "failed tests: $failed"
     [ "$(echo "$failed" | grep -c .)" = 2 ] && [ "$(echo "$failed" | grep -cE "photos in (Display P3|both)$")" = 2 ] || { echo "NOT THE TWO CHARTS WITH DISPLAY P3"; bad=1; }
   fi
@@ -40,16 +40,19 @@ install)
 desktop) # the old FFmpeg first: the export falls back, and only the chart is off
   run old chart flutter test integration_test/frame_colour_test.dart -d "$2" --reporter expanded
   bash "$0" install "$2" || exit 1
-  for t in frame_colour_test mixed_frames_test exact_long_test; do run new-$t pass flutter test integration_test/$t.dart -d "$2" --reporter expanded; done
+  for t in frame_colour_test mixed_frames_test exact_long_test exact_measure_test; do run new-$t pass flutter test integration_test/$t.dart -d "$2" --reporter expanded; done
   if [ "$2" = macos ]; then find build/macos -name ffmpeg -type f -exec shasum -a 256 {} \; ; fi;;
 linux)
-  for t in frame_colour_test mixed_frames_test exact_long_test; do run new-$t pass xvfb-run flutter test integration_test/$t.dart -d linux --reporter expanded; done;;
+  bash tool/check_format.sh || { echo NOT FORMATTED; bad=1; }
+  flutter analyze --fatal-infos . || { echo NOT ANALYSED; exit 1; }
+  run unit pass xvfb-run flutter test --reporter expanded
+  for t in frame_colour_test mixed_frames_test exact_long_test exact_measure_test; do run new-$t pass xvfb-run flutter test integration_test/$t.dart -d linux --reporter expanded; done;;
 ios)
-  for t in frame_colour_test mixed_frames_test exact_long_test; do run new-$t pass flutter test integration_test/$t.dart -d "$SIMULATOR_UDID" --dart-define=VIDEO_DECODER="$VIDEO_DECODER" --reporter expanded; done
+  for t in frame_colour_test mixed_frames_test exact_long_test exact_measure_test; do run new-$t pass flutter test integration_test/$t.dart -d "$SIMULATOR_UDID" --dart-define=VIDEO_DECODER="$VIDEO_DECODER" --reporter expanded; done
   sed -i '' 's/bool hasLutrgb = true/bool hasLutrgb = false/' lib/utils/video_utils.dart; git diff --stat lib
   run scaler chart flutter test integration_test/frame_colour_test.dart -d "$SIMULATOR_UDID" --dart-define=VIDEO_DECODER="$VIDEO_DECODER" --reporter expanded;;
 android)
-  for t in frame_colour_test mixed_frames_test exact_long_test; do run new-$t pass bash tool/run_android_integration.sh $t.dart; done
+  for t in frame_colour_test mixed_frames_test exact_long_test exact_measure_test; do run new-$t pass env SUITE_TIMEOUT=70m bash tool/run_android_integration.sh $t.dart; done
   sed -i 's/bool hasLutrgb = true/bool hasLutrgb = false/' lib/utils/video_utils.dart; git diff --stat lib
   run scaler chart bash tool/run_android_integration.sh frame_colour_test.dart;;
 esac

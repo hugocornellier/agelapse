@@ -906,6 +906,9 @@ class VideoUtils {
     '0',
   ];
 
+  /// Throwaway: for the measurements.
+  static bool debugScalerOnly = false;
+
   /// The filters that make every frame alike, so that the rest of the graph
   /// sees no change. The pixel format is the richest of them all, which holds
   /// every frame without loss. Frames that have it already pass untouched.
@@ -929,7 +932,9 @@ class VideoUtils {
     final format = 'format=${frames.pixelFormat}';
     final alike = 'scale=$width:$height,$format';
     if (!frames.hasDisplayP3) return alike;
-    final convert = hasLutrgb ? _fromDisplayP3(frames) : _roughFromDisplayP3;
+    final convert = hasLutrgb && !debugScalerOnly
+        ? _fromDisplayP3(frames)
+        : _roughFromDisplayP3;
     return '$alike,$convert,$format';
   }
 
