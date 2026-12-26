@@ -431,6 +431,7 @@ void main() {
       final pixels = await decodeVideo(video);
       if (pixels == null) return;
       const width = 1920 ~/ 4, height = 1080 ~/ 4, size = width * height * 4;
+      final limit = _h264Limit(3, onMac: 5);
       expect(pixels.length, greaterThanOrEqualTo(3 * size));
       expect(pixels.length % size, 0);
       for (var start = 0; start < pixels.length; start += size) {
@@ -439,16 +440,16 @@ void main() {
           return pixels.sublist(i, i + 3);
         }
 
-        expectNear(at(width ~/ 2, height ~/ 2), inSrgb, 3);
+        expectNear(at(width ~/ 2, height ~/ 2), inSrgb, limit);
         for (final x in [30, width - 30]) {
           for (final y in [30, height ~/ 2, height - 30]) {
-            expectNear(at(x, y), around, 3);
+            expectNear(at(x, y), around, limit);
           }
         }
         if (background != null) continue;
         // The curve of the photo, although the video says BT.709.
         for (final (i, v) in greys.indexed) {
-          expectNear(at(165 + i * 50, 35), [v, v, v], 3);
+          expectNear(at(165 + i * 50, 35), [v, v, v], limit);
         }
       }
     }, timeout: const Timeout(Duration(minutes: 5)));
@@ -488,6 +489,15 @@ void main() {
     }, timeout: const Timeout(Duration(minutes: 5)));
   }
 }
+
+/// How far a colour in an H.264 video may be off.
+///
+/// The H.264 encoder of a Mac is a little rougher than the others: a dark grey
+/// of 32 comes out as 28, and the first picture of a video of flat colours is up
+/// to 7 off. It was the same in 2.8.0, and Apple's software encoder is not. A
+/// photo whose colours were not converted is 12 off.
+int _h264Limit(int limit, {required int onMac}) =>
+    Platform.isMacOS ? onMac : limit;
 
 /// Primaries, transfer and matrix of BT.709, and limited range.
 const _bt709 = (primaries: 1, transfer: 1, matrix: 1, isLimited: true);
