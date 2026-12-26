@@ -150,7 +150,7 @@ void main() {
         '-hide_banner', '-nostdin', '-y', //
         if (colorInput) ...[
           '-f', 'lavfi', //
-          '-i', 'color=c=0x336699:s=96x64:r=$outFps',
+          '-i', VideoUtils.solidColorSource('#336699', 96, 64, fps),
         ],
         '-r', '$fps', '-f', 'concat', '-safe', '0', //
         '-i', await concatList(count, fps),
@@ -260,18 +260,7 @@ void main() {
       );
 
       final perPhoto = VideoUtils.outputFps(fps) ~/ fps;
-      if (layout == _Layout.color) {
-        // The solid color input ends the video when the last photo starts,
-        // so that photo has one frame below 10 photos/s (as in the app;
-        // the same with or without a stamp).
-        expect(
-          bare.length,
-          inInclusiveRange((count - 1) * perPhoto + 1, count * perPhoto),
-          reason: where,
-        );
-      } else {
-        expect(bare, hasLength(count * perPhoto), reason: where);
-      }
+      expect(bare, hasLength(count * perPhoto), reason: where);
       expect(viaChain, hasLength(bare.length), reason: where);
       expect(viaSendcmd, hasLength(bare.length), reason: where);
       final dated = List.filled(count, false);
