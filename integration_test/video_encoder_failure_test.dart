@@ -138,12 +138,15 @@ void main() {
   Future<File> videoOf(int id, VideoCodec codec) async =>
       File(await DirUtils.getVideoOutputPath(id, 'portrait', codec: codec));
 
+  // The first decode of an app waits 30 s on a Mac whose hardware decoder is
+  // gone, as on a CI runner after some hundred exports.
   Future<String?> check(File video, int frames) async =>
       (await VideoFrameCheck.check(
         video,
         frames,
         CancellationToken(),
         Duration.zero,
+        shortest: const Duration(minutes: 2),
       )).problem;
 
   testWidgets('the frame check tells damaged videos from good ones', (
