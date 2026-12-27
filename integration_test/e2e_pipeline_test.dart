@@ -354,8 +354,7 @@ void main() {
 
     group('FFmpeg binary sanity', () {
       testWidgets('bundled FFmpeg binary exists and runs', (tester) async {
-        app.main();
-        await tester.pumpAndSettle(const Duration(seconds: 2));
+        await launchApp(tester);
 
         if (Platform.isMacOS) {
           final exeDir = p.dirname(Platform.resolvedExecutable);
