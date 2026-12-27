@@ -435,7 +435,7 @@ void main() {
       final pixels = await decodeVideo(video);
       if (pixels == null) return;
       const width = 1920 ~/ 4, height = 1080 ~/ 4, size = width * height * 4;
-      final limit = _h264Limit(3, onMac: 5);
+      final limit = _h264Limit(3, onApple: 5);
       expect(pixels.length, greaterThanOrEqualTo(3 * size));
       expect(pixels.length % size, 0);
       for (var start = 0; start < pixels.length; start += size) {
@@ -496,12 +496,12 @@ void main() {
 
 /// How far a colour in an H.264 video may be off.
 ///
-/// The H.264 encoder of a Mac is a little rougher than the others: a dark grey
-/// of 32 comes out as 28, and the first picture of a video of flat colours is up
-/// to 7 off. It was the same in 2.8.0, and Apple's software encoder is not. A
-/// photo whose colours were not converted is 12 off.
-int _h264Limit(int limit, {required int onMac}) =>
-    Platform.isMacOS ? onMac : limit;
+/// The videos of a Mac and of an iPhone simulator are read by the FFmpeg of a
+/// Mac, whose ARM build is less exact when it makes RGB: a #102030 that is
+/// stored correctly reads as 12, 31, 44, and after the hardware encoder of a Mac
+/// a grey of 32 reads as 28. A photo whose colours were not converted is 12 off.
+int _h264Limit(int limit, {required int onApple}) =>
+    Platform.isMacOS || Platform.isIOS ? onApple : limit;
 
 /// Primaries, transfer and matrix of BT.709, and limited range.
 const _bt709 = (primaries: 1, transfer: 1, matrix: 1, isLimited: true);
