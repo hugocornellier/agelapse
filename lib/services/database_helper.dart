@@ -545,6 +545,8 @@ class DB {
     'enable_watermark': 'false',
     'watermark_position': 'lower left',
     'daily_notification_time': 'not set',
+    // Per project. 'enable_notifications' above is global and wins over it.
+    'project_notifications_enabled': 'true',
     'opened_nonempty_gallery': 'false',
     'has_taken_first_photo': 'false',
     'has_viewed_first_video': 'false',

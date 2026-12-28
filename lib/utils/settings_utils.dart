@@ -63,6 +63,11 @@ class SettingsUtil {
   static Future<bool> loadNotificationSetting() async =>
       _loadBoolSetting('enable_notifications', DB.globalSettingFlag, true);
 
+  /// Whether this project gets reminders while the global
+  /// [loadNotificationSetting] is on.
+  static Future<bool> loadProjectNotificationSetting(String projectId) async =>
+      _loadBoolSetting('project_notifications_enabled', projectId, true);
+
   static Future<String> loadWatermarkPosition() => _loadSetting(
     'watermark_position',
     DB.globalSettingFlag,

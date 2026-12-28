@@ -71,10 +71,13 @@ class ReminderStatus {
 }
 
 class ReminderProject {
-  const ReminderProject(this.id, this.name);
+  const ReminderProject(this.id, this.name, {this.remindersOn = true});
 
   final int id;
   final String name;
+
+  /// The project's own switch. The global one still wins over it.
+  final bool remindersOn;
 }
 
 /// What a project's reminder should be right now, from
@@ -174,7 +177,13 @@ class ReminderScheduler {
   }) : _activeOverride = active,
        _clock = clock ?? DateTime.now;
 
-  static final ReminderScheduler instance = ReminderScheduler._();
+  static ReminderScheduler _instance = ReminderScheduler._();
+
+  static ReminderScheduler get instance => _instance;
+
+  /// Replaces [instance], so a widget test can run against a fake backend.
+  @visibleForTesting
+  static set instance(ReminderScheduler scheduler) => _instance = scheduler;
 
   /// The most days of one-off reminders a project gets while today is
   /// skipped.
@@ -217,7 +226,8 @@ class ReminderScheduler {
   }
 
   /// Days of one-offs per skipping project, so that every project skipping
-  /// at once still fits under iOS's limit.
+  /// at once still fits under iOS's limit. [projectCount] leaves out projects
+  /// whose reminders are off, since they have nothing pending.
   @visibleForTesting
   static int skipWindowDays(int projectCount) =>
       (_pendingLimit ~/ (projectCount < 1 ? 1 : projectCount)).clamp(
@@ -238,6 +248,9 @@ class ReminderScheduler {
       _isOneOff(id) ? (id - _oneOffIdBase) ~/ _oneOffIdStride : id;
 
   static bool _isOneOff(int id) => id >= _oneOffIdBase;
+
+  static int _remindingCount(List<ReminderProject> projects) =>
+      projects.where((p) => p.remindersOn).length;
 
   /// Today's photo decides whether today's reminder fires, so a photo change
   /// reschedules its project at once, through the same queue as everything
@@ -260,8 +273,8 @@ class ReminderScheduler {
       if (!await _store.notificationsEnabled()) return;
       final projects = await _store.projects();
       final project = projects.where((p) => p.id == projectId).firstOrNull;
-      if (project == null) return;
-      final plan = await _plan(project, projects.length);
+      if (project == null || !project.remindersOn) return;
+      final plan = await _plan(project, _remindingCount(projects));
       if (_applied[projectId] == plan.key) return;
       await _apply(project, plan, await _pendingOrNull());
     } catch (e) {
@@ -297,9 +310,9 @@ class ReminderScheduler {
     return result;
   }
 
-  /// Makes the OS match the database: reminders for every project when
-  /// notifications are enabled, none otherwise, and no reminder for a project
-  /// that no longer exists. Never throws.
+  /// Makes the OS match the database: reminders for every project that has
+  /// them on when notifications are enabled, none otherwise, and no reminder
+  /// for a project that no longer exists. Never throws.
   Future<void> reconcile() async {
     if (!_active) return;
     await _ensureReady();
@@ -323,10 +336,10 @@ class ReminderScheduler {
           try {
             await _scheduleNow(
               project,
-              projectCount: projects.length,
+              projectCount: _remindingCount(projects),
               pending: before,
             );
-            scheduled++;
+            if (project.remindersOn) scheduled++;
           } catch (e) {
             _log('reconcile: project ${project.id} failed: $e');
           }
@@ -354,7 +367,8 @@ class ReminderScheduler {
   }
 
   /// Schedules [projectId]'s reminder, or cancels it when notifications are
-  /// off. Throws [ReminderException], and nothing else, when it could not.
+  /// off, globally or for the project. Throws [ReminderException], and nothing
+  /// else, when it could not.
   Future<void> scheduleProject(int projectId) async {
     if (!_active) return;
     await _ensureReady();
@@ -368,7 +382,7 @@ class ReminderScheduler {
         }
         await _scheduleNow(
           project,
-          projectCount: projects.length,
+          projectCount: _remindingCount(projects),
           pending: await _pendingOrNull(),
         );
       } on ReminderException {
@@ -465,14 +479,14 @@ class ReminderScheduler {
   }
 
   /// Schedules [project]'s reminder as [_plan] decides, or cancels it when
-  /// notifications are off. [pending] is the OS's pending ids, or null when
-  /// unknown.
+  /// notifications are off, globally or for the project. [pending] is the
+  /// OS's pending ids, or null when unknown.
   Future<void> _scheduleNow(
     ReminderProject project, {
     required int projectCount,
     required Set<int>? pending,
   }) async {
-    if (!await _store.notificationsEnabled()) {
+    if (!project.remindersOn || !await _store.notificationsEnabled()) {
       await _cancelQuietly(project.id, pending: pending);
       _log('schedule: reminders are off, cancelled project ${project.id}');
       return;
@@ -793,6 +807,12 @@ class _DbReminderStore implements ReminderStore {
         ReminderProject(
           row['id'] as int,
           (row['name'] as String?) ?? 'Project',
+          remindersOn:
+              await DB.instance.getSettingValueByTitle(
+                'project_notifications_enabled',
+                row['id'].toString(),
+              ) ==
+              'true',
         ),
     ];
   }
@@ -817,6 +837,11 @@ class _DbReminderStore implements ReminderStore {
 /// scheduler against the OS (integration_test/reminder_device_test.dart).
 @visibleForTesting
 ReminderBackend platformReminderBackend() => _PluginReminderBackend();
+
+/// The app's real settings store, for tests that run the scheduler against a
+/// real database.
+@visibleForTesting
+ReminderStore databaseReminderStore() => _DbReminderStore();
 
 class _PluginReminderBackend implements ReminderBackend {
   final FlutterLocalNotificationsPlugin _plugin =

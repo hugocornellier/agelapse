@@ -138,6 +138,7 @@ class SettingsSheetState extends State<SettingsSheet> {
   String _linkedSourceDisplayPath = '';
   TimeOfDay _selectedTime = const TimeOfDay(hour: 17, minute: 0);
   bool notificationsEnabled = false;
+  bool _projectNotificationsEnabled = true;
   String dailyNotificationTime = "not set";
   ReminderStatus? _reminderStatus;
   String projectOrientation = "Portrait";
@@ -346,6 +347,9 @@ class SettingsSheetState extends State<SettingsSheet> {
         SettingsUtil.loadDailyNotificationTime(widget.projectId.toString()),
         SettingsUtil.loadGridModeIndex(widget.projectId.toString()),
         SettingsUtil.loadCameraMirror(widget.projectId.toString()),
+        SettingsUtil.loadProjectNotificationSetting(
+          widget.projectId.toString(),
+        ),
       ]);
 
       _saveToCameraRoll = results[0] as bool;
@@ -353,6 +357,7 @@ class SettingsSheetState extends State<SettingsSheet> {
       dailyNotificationTime = results[2] as String;
       _gridModeIndex = results[3] as int;
       _cameraMirror = results[4] as bool;
+      _projectNotificationsEnabled = results[5] as bool;
 
       final reminderTime = ReminderTime.parse(dailyNotificationTime);
       _selectedTime = TimeOfDay(
@@ -1115,10 +1120,14 @@ class SettingsSheetState extends State<SettingsSheet> {
   /// One line under the reminder time: when the next reminder is due, or why
   /// none will arrive. Null when there is nothing useful to say yet.
   String? _reminderStatusText(BuildContext context) {
+    if (!notificationsEnabled) {
+      return 'Daily reminders are off for all projects.';
+    }
+    if (!_projectNotificationsEnabled) {
+      return 'Daily reminders are off for this project.';
+    }
     final status = _reminderStatus;
-    if (!notificationsEnabled ||
-        status == null ||
-        identical(status, ReminderStatus.inactive)) {
+    if (status == null || identical(status, ReminderStatus.inactive)) {
       return null;
     }
     if (!status.permission.notificationsAllowed) {
@@ -1140,6 +1149,18 @@ class SettingsSheetState extends State<SettingsSheet> {
     return 'Next reminder: ${laterToday && !skipped ? 'today' : 'tomorrow'} '
         'at ${_selectedTime.format(context)}.'
         '${skipped ? " Today's photo is already taken." : ''}$timing';
+  }
+
+  /// Brings back the reminders of every project that has them on, asking for
+  /// permission first. For the two reminder switches.
+  Future<void> _restoreReminders() async {
+    final permission = await ReminderScheduler.instance.ensurePermissions(
+      request: true,
+    );
+    await ReminderScheduler.instance.reconcile();
+    if (!permission.notificationsAllowed) {
+      _showReminderSnackBar(_notificationsBlockedMessage, openSettings: true);
+    }
   }
 
   void _showReminderSnackBar(String message, {bool openSettings = false}) {
@@ -1269,7 +1290,7 @@ class SettingsSheetState extends State<SettingsSheet> {
           _buildCameraSettings,
           () => _settingsFuture,
         ),
-      if (!video && isMobile)
+      if (!video && (isMobile || notif))
         _Section(
           'Notifications',
           Icons.notifications_outlined,
@@ -2274,7 +2295,7 @@ class SettingsSheetState extends State<SettingsSheet> {
     return Column(
       children: [
         BoolSettingSwitch(
-          title: 'Enable notifications',
+          title: 'Daily reminders (all projects)',
           value: notificationsEnabled,
           showDivider: true,
           onChanged: (value) async {
@@ -2283,19 +2304,34 @@ class SettingsSheetState extends State<SettingsSheet> {
             });
             await _saveGlobalSetting('enable_notifications', value.toString());
             if (value) {
-              // The toggle is global, so every project's reminder comes
-              // back, not only this one's.
-              final permission = await ReminderScheduler.instance
-                  .ensurePermissions(request: true);
-              await ReminderScheduler.instance.reconcile();
-              if (!permission.notificationsAllowed) {
-                _showReminderSnackBar(
-                  _notificationsBlockedMessage,
-                  openSettings: true,
-                );
-              }
+              await _restoreReminders();
             } else {
               await ReminderScheduler.instance.cancelAll();
+            }
+            await _refreshReminderStatus();
+          },
+        ),
+        BoolSettingSwitch(
+          title: 'Reminder for this project',
+          value: _projectNotificationsEnabled,
+          enabled: notificationsEnabled,
+          showDivider: true,
+          onChanged: (value) async {
+            setState(() {
+              _projectNotificationsEnabled = value;
+              // Unknown until the change below has been applied.
+              _reminderStatus = null;
+            });
+            await _saveProjectSetting(
+              'project_notifications_enabled',
+              value.toString(),
+            );
+            // Every project, not only this one: how many have reminders on
+            // decides how many days ahead each may schedule.
+            if (value) {
+              await _restoreReminders();
+            } else {
+              await ReminderScheduler.instance.reconcile();
             }
             await _refreshReminderStatus();
           },
